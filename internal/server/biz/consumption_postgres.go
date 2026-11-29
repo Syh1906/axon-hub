@@ -10,7 +10,7 @@ import (
 // column expressions and aliases, never user input.
 func postgresConsumptionUsage(requestID, projectID, alias string) *sql.SelectTable {
 	fields := "request_id, project_id, channel_id, model_id, prompt_tokens, completion_tokens, total_tokens, prompt_cached_tokens, prompt_write_cached_tokens, total_cost, billed_cost, billing_group_id"
-	return sql.Table("LATERAL (SELECT id, statistics_standard_cost, " + fields + " FROM usage_logs WHERE request_id = " + requestID + " AND project_id = " + projectID +
+	return sql.Table("LATERAL (SELECT id, CASE WHEN statistics_standard_ready THEN statistics_standard_cost END AS statistics_standard_cost, " + fields + " FROM usage_logs WHERE request_id = " + requestID + " AND project_id = " + projectID +
 		" UNION ALL SELECT source_id AS id, NULL AS statistics_standard_cost, " + fields + " FROM usage_archives WHERE kind = 'usage' AND request_id = " + requestID + " AND project_id = " + projectID + " OFFSET 0) AS " + alias).Unquote().As(alias)
 }
 

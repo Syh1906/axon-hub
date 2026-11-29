@@ -11,7 +11,7 @@ import (
 const channelUsageBatchSize = 512
 
 func queryChannelTodayUsageModels(ctx context.Context, client *ent.Client, id int, start, end time.Time) ([]*objects.ChannelTodayModelUsage, error) {
-	return readStatisticsSnapshot(ctx, client, false, func(client *ent.Client) ([]*objects.ChannelTodayModelUsage, error) {
+	return readStatisticsSnapshot(ctx, client, true, func(client *ent.Client) ([]*objects.ChannelTodayModelUsage, error) {
 		return queryChannelTodayUsageModelsSnapshot(ctx, client, id, start, end)
 	})
 }

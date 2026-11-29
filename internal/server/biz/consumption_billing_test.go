@@ -377,7 +377,7 @@ SELECT $1,$1,$2,$3,$4,'pending','pending','{}' FROM generate_series(1,256)`,
 		require.NoError(t, f.client.Driver().Exec(f.ctx, stmt, []any{}, nil))
 	}
 	ids := []int{f.channel.ID, other.ID}
-	q, args := channelUsageModelAggregate(f.client.Driver().Dialect(), ids, start, end).Query()
+	q, args := channelUsageModelAggregate(f.client.Driver().Dialect(), ids, start, end, nil).Query()
 	var cursor sql.Rows
 	require.NoError(t, f.client.Driver().Query(f.ctx, "EXPLAIN (ANALYZE, TIMING OFF) "+q, args, &cursor))
 	var plan []string

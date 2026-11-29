@@ -129,6 +129,13 @@ func testStatisticsConcurrentPreparation(t *testing.T, fixture func(*testing.T) 
 					PricingEvidence: &objects.CostPricingEvidence{ModeSubtotal: lo.ToPtr(decimal.NewFromInt(3))}}}).SaveX(ctx)
 			}
 			start, end := at.Truncate(24*time.Hour), at.Truncate(24*time.Hour).Add(24*time.Hour)
+			if scenario == "standard cost correction" {
+				models, err := queryChannelTodayUsageModels(ctx, f.client, f.channel.ID, start, end)
+				require.NoError(t, err)
+				require.Len(t, models, 1)
+				require.Equal(t, 3., *models[0].StandardCost)
+				require.False(t, f.client.UsageLog.Query().OnlyX(ctx).StatisticsStandardReady, "页面应直接使用当前账单依据，后台再写回")
+			}
 			reached, resume := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			column := "statistics_ready"
@@ -156,8 +163,7 @@ func testStatisticsConcurrentPreparation(t *testing.T, fixture func(*testing.T) 
 					return err
 				}
 				if scenario == "standard cost correction" {
-					_, err := queryChannelTodayUsageModels(ctx, client, f.channel.ID, start, end)
-					return err
+					return backfillChannelStandardCosts(ctx, client, start, end)
 				}
 				_, err := queryChannelAttemptGroups(ctx, client, f.project.ID, ConsumptionFilter{}, []int{f.channel.ID}, &start, end)
 				return err

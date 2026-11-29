@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"slices"
 
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/channelmodelpriceversion"
@@ -10,6 +11,42 @@ import (
 	"github.com/looplj/axonhub/llm"
 	"github.com/shopspring/decimal"
 )
+
+// 在账单原有的写入中保存明细能确定的标准费用。部分更正只带变动字段，
+// 缺少当时的价格依据时，由统计读取同一版本的完整账单。
+func updateWrittenStandardCost(m *ent.UsageLogMutation) {
+	create := m.Op().Is(ent.OpCreate)
+	if !create && !m.Op().Is(ent.OpUpdate|ent.OpUpdateOne) {
+		return
+	}
+	items, setItems := m.CostItems()
+	_, appended := m.AppendedCostItems()
+	if !create && !appended {
+		changed := append(m.Fields(), m.ClearedFields()...)
+		changed = append(changed, m.AddedFields()...)
+		if !slices.ContainsFunc(changed, func(field string) bool {
+			return field == usagelog.FieldCostSnapshot || slices.Contains(channelUsageFields, field)
+		}) {
+			return
+		}
+	}
+	_, hasTotal := m.TotalCost()
+	if hasTotal && setItems && !appended {
+		ready, _ := m.StatisticsStandardReady()
+		if _, supplied := m.StatisticsStandardCost(); supplied && ready {
+			return
+		}
+		if cost, known := standardCostFromItems(items); known {
+			m.SetStatisticsStandardCost(cost.InexactFloat64())
+			m.SetStatisticsStandardReady(true)
+			return
+		}
+	}
+	m.ClearStatisticsStandardCost()
+	_, snapshot := m.CostSnapshot()
+	reference, _ := m.CostPriceReferenceID()
+	m.SetStatisticsStandardReady(m.TotalCostCleared() || create && (!hasTotal || !snapshot && reference == ""))
+}
 
 // ModeSubtotal is the historical amount after mode/context pricing but before
 // the channel/key multiplier. It remains usable even when the multiplier is zero.
@@ -47,32 +84,24 @@ func standardCostFromItems(items []objects.CostItem) (decimal.Decimal, bool) {
 
 // Callers have already authorized and bounded these usage records. Only legacy
 // records without item evidence need their immutable historical price versions.
-func loadStandardCostVersionsInto(ctx context.Context, client *ent.Client, logs []*ent.UsageLog, result map[string]objects.ModelPrice, loaded map[string]bool) error {
-	missing := make(map[int]*ent.UsageLog)
-	for _, row := range logs {
-		if _, ok := standardCostFromItems(row.CostItems); !ok && row.TotalCost != nil {
-			missing[row.ID] = row
-		}
+func (v historicalPriceVersions) load(ctx context.Context, client *ent.Client, missing map[int]*ent.UsageLog) error {
+	keys := make([]int, 0, len(missing))
+	for id := range missing {
+		keys = append(keys, id)
 	}
-	if len(missing) > 0 {
-		ids := make([]int, 0, len(missing))
-		for id := range missing {
-			ids = append(ids, id)
-		}
-		snapshots, err := client.UsageLog.Query().Where(usagelog.IDIn(ids...)).Select(usagelog.FieldID, usagelog.FieldCostSnapshot).All(ctx)
-		if err != nil {
-			return err
-		}
-		for _, row := range snapshots {
-			missing[row.ID].CostSnapshot = row.CostSnapshot
-		}
+	snapshots, err := client.UsageLog.Query().Where(usagelog.IDIn(keys...)).Select(usagelog.FieldID, usagelog.FieldCostSnapshot).All(ctx)
+	if err != nil {
+		return err
+	}
+	for _, row := range snapshots {
+		missing[row.ID].CostSnapshot = row.CostSnapshot
 	}
 	refs := map[string]struct{}{}
 	for _, row := range missing {
 		if row.CostSnapshot.CurrentPrice() != nil {
 			continue
 		}
-		if row.CostPriceReferenceID != "" && !loaded[row.CostPriceReferenceID] {
+		if row.CostPriceReferenceID != "" && !v.loaded[row.CostPriceReferenceID] {
 			refs[row.CostPriceReferenceID] = struct{}{}
 		}
 	}
@@ -89,10 +118,10 @@ func loadStandardCostVersionsInto(ctx context.Context, client *ent.Client, logs 
 		return err
 	}
 	for _, id := range ids {
-		loaded[id] = true
+		v.loaded[id] = true
 	}
 	for _, version := range versions {
-		result[version.ReferenceID] = version.Price
+		v.prices[version.ReferenceID] = version.Price
 	}
 	return nil
 }

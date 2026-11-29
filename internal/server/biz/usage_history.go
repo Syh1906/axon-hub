@@ -25,6 +25,7 @@ func usageHistory(db string) *sql.Selector {
 	for i, field := range fields {
 		liveCols[i] = live.C(field)
 		if field == "statistics_standard_cost" {
+			liveCols[i] = sql.As("CASE WHEN "+live.C("statistics_standard_ready")+" THEN "+live.C(field)+" END", field)
 			archivedCols[i] = "NULL AS statistics_standard_cost"
 			continue
 		}

@@ -143,10 +143,16 @@ func getUpToOrZero(v *int64) int64 {
 // ComputeUsageCost calculates total cost and cost items breakdown for the given usage and model price.
 // The now parameter is used for time-based schedule matching.
 func ComputeUsageCost(usage *llm.Usage, price objects.ModelPrice, now time.Time, images ...[]objects.ImageOutput) ([]objects.CostItem, decimal.Decimal) {
+	items, total, _ := computeUsageCostAmounts(usage, price, now, images...)
+	return items, total
+}
+
+// 保留应用渠道倍率前的合计，零倍率账单也能记录标准费用。
+func computeUsageCostAmounts(usage *llm.Usage, price objects.ModelPrice, now time.Time, images ...[]objects.ImageOutput) ([]objects.CostItem, decimal.Decimal, decimal.Decimal) {
 	effectiveItems := effectiveModelPriceItems(usage, price, now)
 	items, total := computeUsageCostWithItems(usage, effectiveItems, images...)
 	if price.Multiplier == nil || price.Multiplier.Equal(decimal.NewFromInt(1)) {
-		return items, total
+		return items, total, total
 	}
 	for idx := range items {
 		items[idx].Subtotal = items[idx].Subtotal.Mul(*price.Multiplier)
@@ -155,7 +161,7 @@ func ComputeUsageCost(usage *llm.Usage, price objects.ModelPrice, now time.Time,
 			tier.Subtotal = tier.Subtotal.Mul(*price.Multiplier)
 		}
 	}
-	return items, total.Mul(*price.Multiplier)
+	return items, total.Mul(*price.Multiplier), total
 }
 
 func effectiveModelPriceItems(usage *llm.Usage, price objects.ModelPrice, now time.Time) []objects.ModelPriceItem {

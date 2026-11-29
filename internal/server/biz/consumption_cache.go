@@ -122,6 +122,13 @@ func (s *ConsumptionService) RegisterScheduledTasks(ctx context.Context, schedul
 		if err := s.aggregateCacheWindows(ctx, time.Now()); err != nil {
 			log.Error(ctx, "aggregate consumption cache effectiveness", log.Cause(err))
 		}
+		if _, err := authz.RunAsHost(ctx, s.client, "channel-standard-costs", func(ctx context.Context) (struct{}, error) {
+			now := time.Now().In(s.system.TimeLocation(ctx))
+			start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+			return struct{}{}, backfillChannelStandardCosts(ctx, s.client, start, start.AddDate(0, 0, 1))
+		}); err != nil {
+			log.Warn(ctx, "backfill channel standard costs", log.Cause(err))
+		}
 	})
 }
 

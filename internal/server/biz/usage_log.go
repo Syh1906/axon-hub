@@ -31,12 +31,21 @@ type UsageLogService struct {
 	OnUsageLogCreated func()
 }
 
-func (s *UsageLogService) computeUsageCost(ctx context.Context, channelID int, modelID string, usage *llm.Usage, snapshots ...*objects.RequestCostSnapshot) ([]objects.CostItem, *float64, string) {
+type usageLogPricing struct {
+	items       []objects.CostItem
+	total       *float64
+	standard    *float64
+	referenceID string
+}
+
+func (s *UsageLogService) computeUsageCost(ctx context.Context, channelID int, modelID string, usage *llm.Usage, snapshots ...*objects.RequestCostSnapshot) usageLogPricing {
+	var result usageLogPricing
 	if len(snapshots) > 0 && snapshots[0] != nil {
-		return s.computeSnapshotUsageCost(ctx, usage, snapshots[0])
+		result.items, result.total, result.referenceID = s.computeSnapshotUsageCost(ctx, usage, snapshots[0])
+		return result
 	}
 	if usage == nil {
-		return nil, nil, ""
+		return result
 	}
 
 	ch := s.ChannelService.GetEnabledChannel(channelID)
@@ -46,11 +55,12 @@ func (s *UsageLogService) computeUsageCost(ctx context.Context, channelID int, m
 			log.String("model_id", modelID),
 		)
 
-		return nil, nil, ""
+		return result
 	}
 	if ch.Settings != nil && ch.Settings.CacheWriteBilling != nil {
 		snapshot := captureRequestCostSnapshot(ctx, s.entFromContext(ctx), ch, modelID, nil)
-		return s.computeSnapshotUsageCost(ctx, usage, snapshot)
+		result.items, result.total, result.referenceID = s.computeSnapshotUsageCost(ctx, usage, snapshot)
+		return result
 	}
 
 	if log.DebugEnabled(ctx) {
@@ -62,13 +72,15 @@ func (s *UsageLogService) computeUsageCost(ctx context.Context, channelID int, m
 	}
 
 	if modelPrice, ok := ch.cachedModelPrices[modelID]; ok {
-		items, total := ComputeUsageCost(usage, modelPrice.Price, time.Now())
+		items, total, standard := computeUsageCostAmounts(usage, modelPrice.Price, time.Now())
+		result.referenceID = modelPrice.ReferenceID
 		if len(items) == 0 {
-			return nil, nil, modelPrice.ReferenceID
+			return result
 		}
+		result.items = items
 		for _, item := range items {
 			if item.Unpriced {
-				return items, nil, modelPrice.ReferenceID
+				return result
 			}
 		}
 
@@ -83,10 +95,11 @@ func (s *UsageLogService) computeUsageCost(ctx context.Context, channelID int, m
 			)
 		}
 
-		return items, lo.ToPtr(totalCost), modelPrice.ReferenceID
+		result.total = &totalCost
+		result.standard = new(standard.InexactFloat64())
 	}
 
-	return nil, nil, ""
+	return result
 }
 
 // InjectUsageCost writes AxonHub-calculated cost onto usage when a matching
@@ -101,8 +114,7 @@ func (s *UsageLogService) InjectUsageCost(ctx context.Context, channelID int, mo
 	if len(snapshots) > 0 {
 		snapshots = []*objects.RequestCostSnapshot{snapshots[0].BilledPrice()}
 	}
-	_, totalCost, _ := s.computeUsageCost(ctx, channelID, modelID, usage, snapshots...)
-	usage.Cost = totalCost
+	usage.Cost = s.computeUsageCost(ctx, channelID, modelID, usage, snapshots...).total
 }
 
 // NewUsageLogService creates a new UsageLogService.
@@ -217,8 +229,13 @@ func (s *UsageLogService) saveUsageLog(ctx context.Context, params CreateUsageLo
 
 	recalculate := providerUsage != nil || existing == nil || existing.TotalTokens == 0 && NeedsUsageLogWithoutTokens(params.CostSnapshot)
 	if recalculate {
-		costItems, totalCost, priceReferenceID = s.computeUsageCost(ctx, params.ChannelID, params.ActualModelID, providerUsage, params.CostSnapshot)
+		pricing := s.computeUsageCost(ctx, params.ChannelID, params.ActualModelID, providerUsage, params.CostSnapshot)
+		costItems, totalCost, priceReferenceID = pricing.items, pricing.total, pricing.referenceID
 		mut.SetCostItems(costItems)
+		if pricing.standard != nil {
+			mut.SetStatisticsStandardCost(*pricing.standard)
+			mut.SetStatisticsStandardReady(true)
+		}
 	}
 	billing := params.CostSnapshot
 	if billing != nil && billing.Billing != nil {

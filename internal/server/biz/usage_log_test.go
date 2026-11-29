@@ -154,6 +154,7 @@ func TestUsageLogService_CreateUsageLog_WithPriceReferenceID(t *testing.T) {
 	require.NotNil(t, enabledCh.cachedModelPrices["gpt-4"])
 	require.Equal(t, "test-ref-123", enabledCh.cachedModelPrices["gpt-4"].ReferenceID)
 
+	NewConsumptionService(client, systemService, xcache.Config{})
 	svc := NewUsageLogService(client, systemService, channelService)
 
 	// Create usage log with price calculation
@@ -163,17 +164,17 @@ func TestUsageLogService_CreateUsageLog_WithPriceReferenceID(t *testing.T) {
 		TotalTokens:      1500,
 	}
 
-	channelID := ch.ID
-	created, err := svc.CreateUsageLog(ctx, CreateUsageLogParams{
+	params := CreateUsageLogParams{
 		RequestID:     req.ID,
 		ProjectID:     p.ID,
-		ChannelID:     channelID,
+		ChannelID:     ch.ID,
 		ActualModelID: "gpt-4",
 		Usage:         usage,
 		Source:        usagelog.SourceAPI,
 		Format:        "openai/chat_completions",
 		APIKeyID:      nil,
-	})
+	}
+	created, err := svc.CreateUsageLog(ctx, params)
 	require.NoError(t, err)
 	require.NotNil(t, created)
 
@@ -185,6 +186,17 @@ func TestUsageLogService_CreateUsageLog_WithPriceReferenceID(t *testing.T) {
 	// Verify cost calculation is correct
 	// (1000 / 1_000_000) * 0.03 + (500 / 1_000_000) * 0.06 = 0.00003 + 0.00003 = 0.00006
 	require.InDelta(t, 0.00006, *created.TotalCost, 0.0000001)
+	require.True(t, created.StatisticsStandardReady)
+	require.NotNil(t, created.StatisticsStandardCost)
+	require.InDelta(t, 0.00006, *created.StatisticsStandardCost, 1e-12)
+
+	enabledCh.cachedModelPrices["gpt-4"].Price.Multiplier = toDecimalPtr("0")
+	free, err := svc.CreateUsageLog(ctx, params)
+	require.NoError(t, err)
+	require.Zero(t, *free.TotalCost)
+	require.True(t, free.StatisticsStandardReady)
+	require.NotNil(t, free.StatisticsStandardCost)
+	require.InDelta(t, 0.00006, *free.StatisticsStandardCost, 1e-12)
 }
 
 func TestUsageLogService_CreateUsageLog_WithCachedTokens(t *testing.T) {

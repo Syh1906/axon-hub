@@ -41,7 +41,7 @@ export function ChannelTodayUsageCell({ channel: source }: { channel: Channel })
       </HoverCardTrigger>
       <HoverCardContent className='w-[1180px] max-w-[calc(100vw-24px)] p-3 text-left text-xs' sideOffset={6} collisionPadding={12}>
         <p className='mb-2 font-medium'>{t('channels.todayUsage.modelDetails')}</p>
-        {open && <ChannelTodayUsageModels data={usage} />}
+        {open && <ChannelTodayUsageModels data={usage} currencyDisplayDecimals={currencyDisplayDecimals} />}
         <p>{t('channels.todayUsage.timezone', { timezone: usage.timezone })}</p>
       </HoverCardContent>
     </HoverCard>
@@ -49,9 +49,11 @@ export function ChannelTodayUsageCell({ channel: source }: { channel: Channel })
 }
 
 // 悬停只展示最近一次明确刷新得到的模型数据。
-function ChannelTodayUsageModels({ data }: { data: NonNullable<Channel['todayUsage']> }) {
+function ChannelTodayUsageModels({ data, currencyDisplayDecimals }: {
+  data: NonNullable<Channel['todayUsage']>;
+  currencyDisplayDecimals: number | null | undefined;
+}) {
   const { t, i18n } = useTranslation();
-  const currencyDisplayDecimals = useCurrencyDisplayDecimals();
   if (!data.models.length) return <p className='py-3'>{t('common.noData')}</p>;
   const locale = i18n.language.startsWith('zh') ? 'zh-CN' : 'en-US';
   const totals = data.models.reduce(

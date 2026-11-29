@@ -3,6 +3,7 @@ package biz
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"slices"
 	"time"
 
@@ -35,7 +36,7 @@ func channelUsageUnits(db string, ids []int, start, end time.Time) *sql.Selector
 	return logical.UnionAll(other).As("channel_request")
 }
 
-func channelUsageModelAggregate(db string, ids []int, start, end time.Time) *sql.Selector {
+func channelUsageModelAggregate(db string, ids []int, start, end time.Time, pending []byte) *sql.Selector {
 	d := sql.Dialect(db)
 	r := channelUsageUnits(db, ids, start, end)
 	q := d.Select().From(r).As("channel_request")
@@ -59,13 +60,14 @@ func channelUsageModelAggregate(db string, ids []int, start, end time.Time) *sql
 	finalModel := "COALESCE(NULLIF(TRIM((" + chosenSQL + ")), ''), " + q.C("attribution_model_id") + ")"
 	model := "CASE WHEN " + logical + " THEN " + finalModel + " ELSE COALESCE(NULLIF(TRIM(" + u.C("model_id") + "), ''), " + finalModel + ") END"
 	complete := "COUNT(" + u.C("id") + ") > 0 AND COUNT(" + u.C("total_cost") + ") = COUNT(" + u.C("id") + ")"
-	standard := "COUNT(" + u.C("id") + ") > 0 AND COUNT(" + u.C("statistics_standard_cost") + ") = COUNT(" + u.C("id") + ")"
+	amount := channelBillStandardAmount(q, u, pending)
+	standard := "COUNT(" + u.C("id") + ") > 0 AND COUNT(" + amount + ") = COUNT(" + u.C("id") + ")"
 	q.Select(sql.As(q.C("target_channel_id"), "channel_id"), sql.As(model, "model"),
 		sql.As("CASE WHEN "+logical+" THEN 1 ELSE 0 END", "requests"),
 		sql.As("CASE WHEN "+complete+" THEN 1 ELSE 0 END", "priced"),
 		sql.As("CASE WHEN "+standard+" THEN 0 ELSE 1 END", "standard_unpriced"),
-		sql.As("COUNT("+u.C("statistics_standard_cost")+")", "standard_known"),
-		sql.As("COALESCE(SUM("+u.C("statistics_standard_cost")+"),0)", "standard_cost"))
+		sql.As("COUNT("+amount+")", "standard_known"),
+		sql.As("COALESCE(SUM("+amount+"),0)", "standard_cost"))
 	for _, field := range []string{"total_cost", "prompt_tokens", "completion_tokens", "prompt_cached_tokens"} {
 		q.AppendSelect(sql.As("COALESCE(SUM("+u.C(field)+"),0)", field))
 	}
@@ -91,6 +93,37 @@ func channelUsageModelAggregate(db string, ids []int, start, end time.Time) *sql
 	return total.GroupBy(q.C("hour_bucket"), q.C("channel_id"), q.C("model"))
 }
 
+// 仅在旧账仍有可恢复的标准费用时关联本次快照的价格。账单编号和金额作为一个绑定参数。
+func channelBillStandardAmount(q, bills *sql.Selector, prices []byte) string {
+	stored := bills.C("statistics_standard_cost")
+	if len(prices) == 0 {
+		return stored
+	}
+	db := q.Dialect()
+	d := sql.Dialect(db)
+	if db == dialect.SQLite {
+		// 分组物化后可按账单编号连接，避免逐行遍历整个 JSON 对象。
+		p := d.Select("CAST(key AS INTEGER) AS bill_id", "MAX(value) AS amount").
+			FromExpr(sql.Expr("json_each(?)", string(prices))).GroupBy("CAST(key AS INTEGER)").As("pending_price")
+		q.LeftJoin(p).On(bills.C("id"), p.C("bill_id"))
+		return "COALESCE(" + stored + ", " + p.C("amount") + ")"
+	}
+	p := d.SelectExpr(sql.ExprFunc(func(b *sql.Builder) {
+		if db == dialect.Postgres {
+			b.WriteString("CAST(").Arg(string(prices)).WriteString(" AS jsonb)")
+		} else {
+			b.Arg(string(prices))
+		}
+		b.WriteString(" AS amounts")
+	})).As("pending_price")
+	q.Join(p).OnP(sql.ExprP("TRUE"))
+	amounts, id := p.C("amounts"), bills.C("id")
+	if db == dialect.Postgres {
+		return "COALESCE(" + stored + ", CAST(" + amounts + " ->> CAST(" + id + " AS text) AS double precision))"
+	}
+	return "COALESCE(" + stored + ", JSON_UNQUOTE(JSON_EXTRACT(" + amounts + ", CONCAT('$.', JSON_QUOTE(CAST(" + id + " AS CHAR))))) + 0.0)"
+}
+
 type channelModelTotals struct {
 	HourBucket          int64   `json:"hour_bucket"`
 	ParentPriced        int     `json:"parent_priced"`
@@ -112,9 +145,17 @@ type channelModelTotals struct {
 	StandardCost        float64 `json:"standard_cost"`
 }
 
-func readChannelModelTotals(ctx context.Context, client *ent.Client, ids []int, start, end time.Time) ([]channelModelTotals, error) {
+func readChannelModelTotals(ctx context.Context, client *ent.Client, ids []int, start, end time.Time, pending map[int]float64) ([]channelModelTotals, error) {
 	var rows []channelModelTotals
-	query, args := channelUsageModelAggregate(client.Driver().Dialect(), ids, start, end).Query()
+	var prices []byte
+	if len(pending) > 0 {
+		var err error
+		prices, err = json.Marshal(pending)
+		if err != nil {
+			return nil, err
+		}
+	}
+	query, args := channelUsageModelAggregate(client.Driver().Dialect(), ids, start, end, prices).Query()
 	var cursor sql.Rows
 	if err := client.Driver().Query(ctx, query, args, &cursor); err != nil {
 		return nil, err

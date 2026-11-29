@@ -19,11 +19,11 @@ type channelUsageFacts struct {
 
 func readChannelUsageFacts(ctx context.Context, client *ent.Client, ids []int, start, end time.Time) (channelUsageFacts, error) {
 	var facts channelUsageFacts
-	if err := prepareChannelStandardCosts(ctx, client, ids, start, end); err != nil {
+	pending, err := readPendingStandardCosts(ctx, client, ids, start, end)
+	if err != nil {
 		return facts, err
 	}
-	var err error
-	facts.models, err = readChannelModelTotals(ctx, client, ids, start, end)
+	facts.models, err = readChannelModelTotals(ctx, client, ids, start, end, pending)
 	if err != nil {
 		return facts, err
 	}
@@ -51,7 +51,7 @@ func (svc *ChannelService) channelUsageWithModels(ctx context.Context, client *e
 	// derived prices local to that transaction.
 	_, callerTransaction := client.Driver().(dialect.Tx)
 	if client != svc.db || callerTransaction {
-		return readStatisticsSnapshot(ctx, client, false, func(tx *ent.Client) ([]*objects.ChannelTodayUsage, error) {
+		return readStatisticsSnapshot(ctx, client, true, func(tx *ent.Client) ([]*objects.ChannelTodayUsage, error) {
 			facts, err := readChannelUsageFacts(ctx, tx, ids, start, end)
 			if err != nil {
 				return nil, err
@@ -65,7 +65,7 @@ func (svc *ChannelService) channelUsageWithModels(ctx context.Context, client *e
 		cache.entries, _ = lru.New[channelHourKey, channelHourValue](4096)
 	})
 	var updated map[channelHourKey]*channelHourValue
-	result, err := readStatisticsSnapshot(ctx, client, false, func(tx *ent.Client) ([]*objects.ChannelTodayUsage, error) {
+	result, err := readStatisticsSnapshot(ctx, client, true, func(tx *ent.Client) ([]*objects.ChannelTodayUsage, error) {
 		revisions, err := readStatisticsRevisions(ctx, tx, 0, start, end)
 		if err != nil {
 			return nil, err

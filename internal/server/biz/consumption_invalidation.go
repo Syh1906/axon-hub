@@ -75,11 +75,8 @@ func (s *ConsumptionService) snapshotInvalidation(next ent.Mutator) ent.Mutator 
 				return nil, err
 			}
 		}
-		if mutation.Type() == "UsageLog" {
-			// Derived pricing is recalculated only after the source bill changes.
-			if err := mutation.SetField("statistics_standard_ready", false); err != nil {
-				return nil, err
-			}
+		if bill, ok := mutation.(*ent.UsageLogMutation); ok {
+			updateWrittenStandardCost(bill)
 		}
 		if (mutation.Type() == "RequestExecution" || mutation.Type() == "UsageLog") && mutation.Op().Is(ent.OpUpdate|ent.OpUpdateOne) {
 			if err := mutation.AddField("statistics_version", int64(1)); err != nil {
