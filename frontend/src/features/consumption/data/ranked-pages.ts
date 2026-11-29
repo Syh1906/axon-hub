@@ -1,14 +1,14 @@
 import { useMemo } from 'react';
 import { z } from 'zod';
-import { hashKey, useInfiniteQuery, type InfiniteData } from '@tanstack/react-query';
+import { hashKey, useInfiniteQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { graphqlRequest } from '@/gql/graphql';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/stores/authStore';
 import { modelResultSchema, resultSchema, type ConsumptionFilter, type ConsumptionMetrics, type ConsumptionResult } from './consumption';
-import { waitForSummary } from './consumption-slices';
+import { consumptionFreshTime, waitForSummary } from './consumption-slices';
 
 export type RankSort = { key: keyof ConsumptionMetrics; direction: 'asc' | 'desc' } | null;
-type RankPage = { result: ConsumptionResult; nextOffset: number | null };
+type RankPage = { result: ConsumptionResult; nextOffset: number | null; checkedAt: number };
 type Cursor = { offset: number; revision?: string; asOf?: string };
 
 export function useRankedPages(
@@ -19,6 +19,7 @@ export function useRankedPages(
   enabled: boolean
 ) {
   const { i18n } = useTranslation();
+  const client = useQueryClient();
   const project = view === 'usage' ? currentProject : undefined;
   const user = useAuthStore((state) => state.auth.user);
   const search = input.search?.trim().toLowerCase();
@@ -28,15 +29,32 @@ export function useRankedPages(
           .filter(([, label]) => String(label).toLowerCase().includes(search))
           .map(([key]) => key)
       : [];
-  const scope = ['rankedConsumption', view, project, user?.id, user?.isOwner, user?.scopes, user?.projects, input, providers];
+  const scope = ['consumption', 'ranked', view, project, user?.id, user?.isOwner, user?.scopes, user?.projects, input, providers];
+  const queryKey = [...scope, sort];
   const query = useInfiniteQuery<RankPage, Error, InfiniteData<RankPage>, readonly unknown[], Cursor>({
-    queryKey: [...scope, sort],
+    queryKey,
     meta: { channelLeaderboard: view === 'leaderboard' && input.dimension === 'CHANNEL' },
     // 同一份榜单换排序时保留表格和展开状态。项目、权限或筛选变化须等待对应结果。
     placeholderData: (previous, query) => query && hashKey(query.queryKey.slice(0, -1)) === hashKey(scope) ? previous : undefined,
     enabled: enabled && !!user && (view === 'leaderboard' || !!project),
     initialPageParam: { offset: 0 } as Cursor,
     queryFn: async ({ pageParam, signal }) => {
+      if (pageParam.offset > 0 && pageParam.revision && pageParam.asOf) {
+        // 首页已核对整榜版本。相同排序下，同一版本的后续页仍是原来的行和模型。
+        const loaded = client.getQueryData<InfiniteData<RankPage, Cursor>>(queryKey);
+        const index = loaded?.pageParams.findIndex((cursor) => cursor.offset === pageParam.offset && cursor.revision === pageParam.revision);
+        const cached = index !== undefined && index >= 0 ? loaded?.pages[index] : undefined;
+        if (cached) {
+          return {
+            ...cached,
+            result: {
+              ...cached.result,
+              resolvedAt: pageParam.asOf,
+              rangeEnd: input.period === 'ALL' ? pageParam.asOf : cached.result.rangeEnd,
+            },
+          };
+        }
+      }
       const perf = input.dimension === 'MODEL' || (input.dimension === 'CHANNEL' && input.metric === 'COST');
       const metrics = `requestCount totalTokens totalCost pricedRequestCount unpricedRequestCount cacheRequests cacheReadTokens cacheInputTokens cacheHitRate
         ${(input.dimension === 'CHANNEL' || view === 'usage') && input.metric === 'COST' ? 'billedCost channelCost' : ''}
@@ -78,7 +96,7 @@ export function useRankedPages(
           { signal }
         );
         const page = schema.parse(value.consumptionRankedPage);
-        if (!page.pending && page.result) return { result: page.result, nextOffset: page.nextOffset };
+        if (!page.pending && page.result) return { result: page.result, nextOffset: page.nextOffset, checkedAt: Date.now() };
         if (!page.pending || Date.now() - started > 180000)
           throw Object.assign(new Error('统计汇总尚未完成，请重试'), { extensions: { code: 'STATISTICS_PENDING' } });
         asOf ??= page.resolvedAt;
@@ -94,7 +112,12 @@ export function useRankedPages(
             revision: result.revision,
             asOf: result.resolvedAt,
           },
-    refetchOnMount: 'always',
+    staleTime: ({ state }) => {
+      const first = state.data?.pages[0];
+      if (!first) return 0;
+      const fresh = consumptionFreshTime(first.result.resolvedAt, first.result.timezone);
+      return Math.max(0, first.checkedAt + fresh - state.dataUpdatedAt);
+    },
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     gcTime: 5 * 60_000,

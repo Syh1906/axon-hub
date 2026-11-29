@@ -60,6 +60,9 @@ func queryAdditionalChannelBilling(ctx context.Context, client *ent.Client, proj
 				From(r).Join(bills).OnP(sql.ExprP("TRUE")).
 				Where(sql.And(sql.GT(u.C("channel_id"), 0), sql.Or(sql.IsNull(r.C("channel_id")), sql.ColumnsNEQ(u.C("channel_id"), r.C("channel_id"))), sql.LT(r.C("created_at"), end))).GroupBy(keys...)
 		}
+		if input.groupByHour {
+			units.AppendSelect(sql.As(statisticsTimeBucket(q.Dialect(), r.C("created_at"), 3600), "hour_bucket")).GroupBy("hour_bucket")
+		}
 		if start != nil {
 			units.Where(sql.GTE(r.C("created_at"), *start))
 		}
@@ -106,6 +109,10 @@ func queryAdditionalChannelBilling(ctx context.Context, client *ent.Client, proj
 			byModel := d.Select(t.C("channel_id"), t.C("model_id"), "0 AS parent_row").From(t)
 			byRequest := d.Select(t.C("channel_id"), "'' AS model_id", "1 AS parent_row").From(t).
 				GroupBy(t.C("request_id"), t.C("project_id"), t.C("channel_id"))
+			if input.groupByHour {
+				byModel.AppendSelect(t.C("hour_bucket"))
+				byRequest.AppendSelect(t.C("hour_bucket")).GroupBy(t.C("hour_bucket"))
+			}
 			for _, v := range values {
 				byModel.AppendSelect(t.C(v))
 				byRequest.AppendSelect(sql.As(sql.Sum(t.C(v)), v))
@@ -116,6 +123,9 @@ func queryAdditionalChannelBilling(ctx context.Context, client *ent.Client, proj
 		units.As(usagelog.Table)
 		q.From(units).As(usagelog.Table)
 		selectConsumptionEntity(q, input, q.C("model_id"))
+		if input.groupByHour {
+			q.AppendSelect(q.C("hour_bucket")).GroupBy(q.C("hour_bucket"))
+		}
 		if groupModels {
 			q.AppendSelect(q.C("parent_row")).GroupBy(q.C("parent_row"))
 		}

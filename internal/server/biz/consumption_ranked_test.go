@@ -76,6 +76,38 @@ func TestConsumptionRankedPageRevisions(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestConsumptionRankedPageRechecksFirstDateAfterBackfill(t *testing.T) {
+	f := newConsumptionFixture(t)
+	now := time.Now()
+	f.addRequest(t, now, "A", request.StatusCompleted, 100, 0, 0, 0, 2, nil)
+	ctx := contexts.WithProjectID(contexts.WithUser(f.ctx, f.user), f.project.ID)
+	input := ConsumptionFilter{Period: ConsumptionPeriodAll, Metric: ConsumptionMetricCost, Dimension: ConsumptionDimensionAPIKey, OmitPerformance: true}
+	_, err := f.readSlices(t, ctx, input, nil, "usage")
+	require.NoError(t, err)
+
+	// 首次定位历史起点之后，在已经就绪的日期之前补一笔账。
+	inserted := false
+	f.client.UsageArchive.Intercept(ent.InterceptFunc(func(next ent.Querier) ent.Querier {
+		return ent.QuerierFunc(func(ctx context.Context, query ent.Query) (ent.Value, error) {
+			value, err := next.Query(ctx, query)
+			if err == nil && !inserted {
+				inserted = true
+				f.addRequest(t, now.AddDate(0, 0, -1), "B", request.StatusCompleted, 100, 0, 0, 0, 7, nil)
+			}
+			return value, err
+		})
+	}))
+	page, err := f.service.RankedPage(ctx, input, true, 0, nil, nil, true, nil, nil)
+	require.NoError(t, err)
+	require.True(t, inserted)
+	require.True(t, page.Pending, "旧清单漏掉了新首日，应重新核对范围")
+	require.NoError(t, f.service.fillRequestedConsumptionSnapshots(f.ctx))
+	page, err = f.service.RankedPage(ctx, input, true, 0, nil, nil, true, nil, &page.ResolvedAt)
+	require.NoError(t, err)
+	require.False(t, page.Pending)
+	require.Equal(t, 9.0, page.Result.Entries[0].Metrics.TotalCost)
+}
+
 func TestConsumptionRankWindowSortsAllRows(t *testing.T) {
 	full := &ConsumptionResult{}
 	for i := 1; i <= 130; i++ {

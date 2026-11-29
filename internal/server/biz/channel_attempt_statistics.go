@@ -129,18 +129,19 @@ func readChannelAttemptGroups(ctx context.Context, client *ent.Client, projectID
 
 func replaceChannelPerformance(charges, attempts []consumptionGroup, includeAttemptOnly bool) []consumptionGroup {
 	type key struct {
+		hour  int64
 		id    int
 		model string
 	}
 	byKey := make(map[key]int, len(charges))
 	for i := range charges {
-		byKey[key{charges[i].EntityID, charges[i].Model}] = i
+		byKey[key{charges[i].HourBucket, charges[i].EntityID, charges[i].Model}] = i
 		charges[i].SuccessCount, charges[i].OutcomeCount = 0, 0
 		charges[i].FirstTokenSum, charges[i].FirstTokenCount = 0, 0
 		charges[i].SpeedSum, charges[i].SpeedCount = 0, 0
 	}
 	for _, attempt := range attempts {
-		i, found := byKey[key{attempt.EntityID, attempt.Model}]
+		i, found := byKey[key{attempt.HourBucket, attempt.EntityID, attempt.Model}]
 		if !found {
 			if includeAttemptOnly && attempt.OutcomeCount > 0 {
 				charges = append(charges, attempt)

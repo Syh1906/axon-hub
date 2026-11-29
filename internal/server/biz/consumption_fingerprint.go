@@ -53,3 +53,35 @@ func statisticsFingerprint(rows []*ent.StatisticsRevision, start, end time.Time,
 func sameStatisticsMetadata(a, b string) bool {
 	return len(a) == 63 && len(b) == 63 && a[:32] == b[:32]
 }
+
+// 只将小时修订分给覆盖它的报表日。半小时时区里，跨本地午夜的 UTC 小时影响相邻两天。
+func statisticsDayVersions(rows []*ent.StatisticsRevision, dates []time.Time, version int) []string {
+	if len(dates) == 1 {
+		start := dates[0]
+		return []string{statisticsFingerprint(rows, start, start.AddDate(0, 0, 1), version)}
+	}
+	daysByHour := make(map[int64][]int)
+	for i, start := range dates {
+		end := start.AddDate(0, 0, 1)
+		for hour := start.UTC().Truncate(time.Hour); hour.Before(end); hour = hour.Add(time.Hour) {
+			key := hour.Unix()
+			daysByHour[key] = append(daysByHour[key], i)
+		}
+	}
+	var metadata []*ent.StatisticsRevision
+	byDay := make([][]*ent.StatisticsRevision, len(dates))
+	for _, row := range rows {
+		if row.OccurredAt.Equal(time.Unix(0, 0)) {
+			metadata = append(metadata, row)
+			continue
+		}
+		for _, i := range daysByHour[row.OccurredAt.Truncate(time.Hour).Unix()] {
+			byDay[i] = append(byDay[i], row)
+		}
+	}
+	versions := make([]string, len(dates))
+	for i, start := range dates {
+		versions[i] = statisticsFingerprint(append(byDay[i], metadata...), start, start.AddDate(0, 0, 1), version)
+	}
+	return versions
+}

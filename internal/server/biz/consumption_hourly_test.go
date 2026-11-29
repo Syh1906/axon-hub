@@ -2,9 +2,13 @@ package biz
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 
@@ -14,6 +18,38 @@ import (
 	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/ent/usagelog"
 )
+
+func TestConsumptionColdDayQueryCount(t *testing.T) {
+	f := newConsumptionFixture(t)
+	start := time.Date(2026, 10, 10, 16, 0, 0, 0, time.UTC)
+	day := "2026-10-11"
+	group := f.client.APIKeyGroup.Create().SetName("group").SetProjectID(f.project.ID).SaveX(f.ctx)
+	f.client.APIKey.UpdateOne(f.key).SetGroupRef(group.ID).ExecX(f.ctx)
+	for i := range 48 {
+		f.addRequest(t, start.Add(time.Duration(i)*30*time.Minute), fmt.Sprintf("m-%d", i%3), request.StatusCompleted, 100, 20, 10, 0, 2, nil)
+	}
+	for _, dim := range []ConsumptionDimension{ConsumptionDimensionAPIKeyGroup, ConsumptionDimensionChannel} {
+		t.Run(string(dim), func(t *testing.T) {
+			reads := 0
+			reader := *f.service
+			reader.client = ent.NewClient(ent.Driver(dialect.Debug(f.client.Driver(), func(values ...any) {
+				if strings.Contains(fmt.Sprint(values...), "query=") {
+					reads++
+				}
+			})))
+			input := ConsumptionFilter{Period: ConsumptionPeriodCustom, StartDate: &day, EndDate: &day, Dimension: dim, Metric: ConsumptionMetricCost, OmitPerformance: dim != ConsumptionDimensionChannel}
+			query := consumptionDayQuery{Version: consumptionVersion(input), Project: f.project.ID, Timezone: "Asia/Shanghai", Currency: "USD", Start: start, End: start.Add(24 * time.Hour), Filter: input}
+			began := time.Now()
+			result, _, err := reader.readConsumptionDay(f.ctx, query, &ent.ConsumptionSnapshot{})
+			t.Logf("SQL=%d elapsed=%s", reads, time.Since(began))
+			require.NoError(t, err)
+			require.Len(t, result.Entries, 1)
+			require.Equal(t, 48, result.Entries[0].Metrics.RequestCount)
+			require.Equal(t, 96.0, result.Entries[0].Metrics.TotalCost)
+			require.Less(t, reads, 100, "相邻小时应合并读取")
+		})
+	}
+}
 
 func TestConsumptionHourlyReusesUnchangedFacts(t *testing.T) {
 	f := newConsumptionFixture(t)
@@ -55,6 +91,39 @@ func TestConsumptionHourlyReusesUnchangedFacts(t *testing.T) {
 
 func TestConsumptionHourlyMatchesWholeDay(t *testing.T) {
 	testConsumptionHourlyMatchesWholeDay(t, newConsumptionFixture(t))
+}
+
+func TestConsumptionHourBatchAttribution(t *testing.T) {
+	for name, fixture := range map[string]func(*testing.T) *consumptionFixture{
+		"sqlite": newConsumptionFixture, "postgres": newStatisticsPostgresFixture, "mysql": newStatisticsMySQLFixture,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fixture(t)
+			req, _ := addCrossChannelBilling(t, f, lo.ToPtr(0.02))
+			at := req.CreatedAt.UTC().Truncate(time.Hour)
+			require.NoError(t, ArchiveRequestStatistics(f.ctx, f.client, []int{req.ID}))
+			f.addRequest(t, at.Add(time.Hour), "model-a", request.StatusCompleted, 100, 20, 10, 0, 2, nil)
+			for i, end := range []time.Time{at.Add(time.Hour), at.Add(time.Hour + 5*time.Minute)} {
+				f.client.CacheEffectivenessWindow.Create().SetProjectID(f.project.ID).SetChannelID(f.channel.ID).
+					SetModelID("model-a").SetCacheTTLBucket("5m").SetWindowStart(end.Add(-5 * time.Minute)).SetWindowEnd(end).
+					SetSampleCount(int64(i + 1)).SetEligibleCount(1).SetTheoreticalTokens(100).SetObservedTokens(30).SaveX(f.ctx)
+			}
+			query := consumptionDayQuery{Version: 5, Project: f.project.ID, Start: at.Add(-30 * time.Minute), End: at.Add(2 * time.Hour),
+				Filter: ConsumptionFilter{Dimension: ConsumptionDimensionChannel, Metric: ConsumptionMetricCost, DailySnapshot: true}}
+			require.NoError(t, f.service.prepareConsumptionHours(f.ctx, query, &ent.ConsumptionSnapshot{}))
+			hours, err := f.service.consumptionHours(f.ctx, query, true)
+			require.NoError(t, err)
+			for _, hour := range hours {
+				var got consumptionHourPayload
+				require.NoError(t, json.Unmarshal(hour.stored.Payload, &got))
+				want, err := f.service.queryGroupsFacts(f.ctx, f.project.ID, query.Filter, &hour.start, hour.end)
+				require.NoError(t, err)
+				require.ElementsMatch(t, want.rows, got.Rows)
+				require.ElementsMatch(t, want.attempts, got.Attempts)
+				require.ElementsMatch(t, want.cache, got.Cache)
+			}
+		})
+	}
 }
 
 func TestConsumptionHourlyMatchesWholeDayPostgres(t *testing.T) {

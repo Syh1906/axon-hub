@@ -18,7 +18,7 @@ type DayCache = {
   timezone: string;
   currencyCode: string;
   days: Record<string, ConsumptionResult>;
-  checkedAt?: Record<string, number>;
+  verified?: { dates: Set<string>; checkedAt: number; resolvedAt: string };
 };
 
 const SUM_FIELDS = [
@@ -172,6 +172,7 @@ export function combineConsumptionSlices(
   }
   return {
     revision: '',
+    dayRevisions: Object.fromEntries(days.map((day) => [reportingDate(day.rangeStart!, metadata.timezone), day.revision])),
     cacheSamples: [...cacheSamples.values()],
     performanceSamples: [...performanceSamples.values()],
     rangeStart: metadata.rangeStart,
@@ -186,8 +187,21 @@ export function combineConsumptionSlices(
   };
 }
 
+const dateFormats = new Map<string, Intl.DateTimeFormat>();
+
 export function reportingDate(at: string | number | Date, timezone: string) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(at));
+  let format = dateFormats.get(timezone);
+  if (!format) {
+    format = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
+    dateFormats.set(timezone, format);
+  }
+  return format.format(new Date(at));
+}
+
+// 点回刚看过的范围时复用同一次读取；报表时区跨日后按新的自然日重新查询。
+export function consumptionFreshTime(resolvedAt: string | undefined, timezone: string | undefined) {
+  if (!resolvedAt || !timezone || reportingDate(resolvedAt, timezone) !== reportingDate(Date.now(), timezone)) return 0;
+  return 60_000;
 }
 
 const addDays = (day: string, count: number) => new Date(Date.parse(`${day}T00:00:00Z`) + count * 86400000).toISOString().slice(0, 10);
@@ -237,7 +251,7 @@ function requestedDates(input: ConsumptionFilter, timezone: string, now: number)
       end = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 1)).toISOString().slice(0, 10);
       break;
     case 'CUSTOM':
-      if (!input.startDate || !input.endDate) return null;
+      if (!input.startDate || !input.endDate || input.startDate > input.endDate) return null;
       start = input.startDate;
       end = addDays(input.endDate, 1);
       break;
@@ -246,19 +260,26 @@ function requestedDates(input: ConsumptionFilter, timezone: string, now: number)
 }
 
 function cachedRange(input: ConsumptionFilter, cache: DayCache, now: number) {
+  if (!cache.verified || now - cache.verified.checkedAt >= 60_000) return null;
   const range = requestedDates(input, cache.timezone, now);
   if (!range) return null;
   const { start, end, today } = range;
+  const lastCheckedDay = reportingDate(cache.verified.resolvedAt, cache.timezone);
+  if (lastCheckedDay < today && end > lastCheckedDay) return null;
   const coveredEnd = end < addDays(today, 1) ? end : addDays(today, 1);
   if ((Date.parse(coveredEnd) - Date.parse(start)) / 86400000 > Object.keys(cache.days).length) return null;
   const days: ConsumptionResult[] = [];
+  // 周、月必须来自一次整段核对；不同读取之间可能发生移组或历史补账。
   for (let date = start; date < coveredEnd; date = addDays(date, 1)) {
     const day = cache.days[date];
-    if (!day || now - (cache.checkedAt?.[date] ?? Date.parse(day.generatedAt)) >= (date === today ? 60000 : 300000)) return null;
+    if (!day || !cache.verified.dates.has(date)) return null;
     days.push(day);
   }
+  if (!days.length) return null;
   return {
     days,
+    checkedAt: cache.verified.checkedAt,
+    resolvedAt: cache.verified.resolvedAt,
     metadata: {
       timezone: cache.timezone,
       currencyCode: cache.currencyCode,
@@ -268,9 +289,22 @@ function cachedRange(input: ConsumptionFilter, cache: DayCache, now: number) {
   };
 }
 
-export function hasCachedConsumptionRange(client: QueryClient, key: readonly unknown[], input: ConsumptionFilter) {
+export function getCachedConsumptionRange(client: QueryClient, key: readonly unknown[], input: ConsumptionFilter) {
+  if (client.getQueryState(key)?.isInvalidated) return null;
   const cache = client.getQueryData<DayCache>(key);
-  return cache !== undefined && cachedRange(input, cache, Date.now()) !== null;
+  return cache && cachedRange(input, cache, Date.now());
+}
+
+// 已查看的周期也可能被随后一次跨周期读取纠正，例如本月返回了本周的一笔补账。
+export function consumptionDaysChanged(client: QueryClient, key: readonly unknown[], result: ConsumptionResult) {
+  const cache = client.getQueryData<DayCache>(key);
+  if (!result.dayRevisions || !cache?.verified || cache.verified.resolvedAt === result.resolvedAt) return false;
+  if (result.resolvedAt && Date.parse(cache.verified.resolvedAt) < Date.parse(result.resolvedAt)) return false;
+  return cache.timezone !== result.timezone || cache.currencyCode !== result.currencyCode ||
+    Object.entries(result.dayRevisions).some(([date, revision]) => {
+      const day = cache.days[date];
+      return day && day.revision !== revision;
+    });
 }
 
 export type KnownSlice = { start: string; revision: string };
@@ -306,7 +340,6 @@ function trimDays(cache: DayCache) {
       cache.days[date].performanceSamples.length;
     if (index >= 90 || rows > 10000) {
       delete cache.days[date];
-      if (cache.checkedAt) delete cache.checkedAt[date];
     }
   }
 }
@@ -316,18 +349,15 @@ export async function loadConsumptionSlices(
   key: readonly unknown[],
   input: ConsumptionFilter,
   fetchPage: FetchSlices,
-  signal: AbortSignal,
-  reuse = true
-) {
+  signal: AbortSignal
+): Promise<ConsumptionResult> {
   signal.throwIfAborted();
   // 固定前缀只占一个默认项，任意搜索词和权限范围不会积累全局 defaults。
-  client.setQueryDefaults(['consumptionDays'], { gcTime: 30 * 60000 });
+  client.setQueryDefaults(['consumption', 'days'], { gcTime: 30 * 60000 });
   let cache = client.getQueryData<DayCache>(key);
-  const covered = reuse && cache && cachedRange(input, cache, Date.now());
-  if (covered) return { ...combineConsumptionSlices(covered.days, covered.metadata, input), resolvedAt: new Date().toISOString() };
   const started = Date.now();
   for (let attempt = 0; attempt < 3; attempt++) {
-    let combined: ConsumptionResult | undefined;
+    const rangeDays: ConsumptionResult[] = [];
     let after: string | undefined;
     let first: SlicePage | undefined;
     const used: KnownSlice[] = [];
@@ -341,9 +371,12 @@ export async function loadConsumptionSlices(
       let delay = 300;
       do {
         signal.throwIfAborted();
-        const dates = cache && requestedDates(input, cache.timezone, Date.parse(first?.resolvedAt ?? new Date().toISOString()));
+        const dates = !pendingDates && cache && requestedDates(input, cache.timezone, first ? Date.parse(first.resolvedAt) : Date.now());
         const from = after ?? first?.rangeStart ?? (dates && cache ? reportingMidnight(dates.start, cache.timezone) : undefined);
-        const known = [...pageDays.values()]
+        const candidates = pendingDates
+          ? pendingDates.flatMap((date) => pageDays.get(date) ?? [])
+          : [...pageDays.values()];
+        const known = candidates
           .filter(
             (day) =>
               !!day.revision &&
@@ -357,7 +390,11 @@ export async function loadConsumptionSlices(
         page = await fetchPage(after, known, first?.resolvedAt, false, pendingDates);
         signal.throwIfAborted();
         if (page.useRankedPage) {
-          return { ...page, revision: '', generatedAt: page.resolvedAt, entries: [], cacheSamples: [], performanceSamples: [], useRankedPage: true as const };
+          return {
+            rangeStart: page.rangeStart, rangeEnd: page.rangeEnd, resolvedAt: page.resolvedAt,
+            timezone: page.timezone, currencyCode: page.currencyCode, generatedAt: page.resolvedAt,
+            revision: '', entries: [], cacheSamples: [], performanceSamples: [], useRankedPage: true,
+          };
         }
         first ??= page;
         if (
@@ -386,14 +423,13 @@ export async function loadConsumptionSlices(
         current.push(day);
         used.push(state);
       }
-      combined = combineConsumptionSlices(combined ? [combined, ...current] : current, first, input);
+      rangeDays.push(...current);
       if (!cache || cache.timezone !== page.timezone || cache.currencyCode !== page.currencyCode)
         cache = { timezone: page.timezone, currencyCode: page.currencyCode, days: {} };
-      cache = { ...cache, days: { ...cache.days }, checkedAt: { ...cache.checkedAt } };
+      cache = { ...cache, days: { ...cache.days } };
       for (const day of current) {
         const date = reportingDate(day.rangeStart!, page.timezone);
         cache.days[date] = day;
-        cache.checkedAt![date] = Date.now();
       }
       trimDays(cache);
       if (page.next && after && page.next <= after)
@@ -404,8 +440,10 @@ export async function loadConsumptionSlices(
     const verified = reads === 1 || !(await fetchPage(undefined, used, first!.resolvedAt, true)).pending;
     signal.throwIfAborted();
     if (verified) {
+      const dates = new Set(rangeDays.map((day) => reportingDate(day.rangeStart!, first!.timezone)));
+      cache!.verified = { dates, checkedAt: Date.now(), resolvedAt: first!.resolvedAt };
       client.setQueryData(key, cache);
-      return { ...combined!, resolvedAt: first!.resolvedAt };
+      return { ...combineConsumptionSlices(rangeDays, first!, input), resolvedAt: first!.resolvedAt };
     }
   }
   throw Object.assign(new Error('统计数据正在更新，请重试'), { extensions: { code: 'STATISTICS_RANGE_CHANGED' } });

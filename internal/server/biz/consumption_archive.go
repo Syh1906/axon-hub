@@ -47,6 +47,9 @@ func (s *ConsumptionService) queryArchivedGroups(ctx context.Context, projectID 
 		cacheRead, cacheWrite := value("prompt_cached_tokens"), value("prompt_write_cached_tokens")
 		cache := "(" + cacheRead + " > 0 OR " + cacheWrite + " > 0)"
 		selectConsumptionEntity(q, input, q.C("model_id"))
+		if input.groupByHour {
+			q.AppendSelect(sql.As(statisticsTimeBucket(q.Dialect(), q.C("occurred_at"), 3600), "hour_bucket")).GroupBy("hour_bucket")
+		}
 		appendConsumptionPricing(q, complete, cost, tokens)
 		if input.Metric == ConsumptionMetricCost {
 			billed, channel := consumptionCostAmounts(u, input.Dimension)

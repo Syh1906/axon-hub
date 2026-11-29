@@ -1162,7 +1162,12 @@ export function useUpdateGeneralSettings() {
       const data = await graphqlRequest<{ updateSystemGeneralSettings: boolean }>(UPDATE_SYSTEM_GENERAL_SETTINGS_MUTATION, { input });
       return data.updateSystemGeneralSettings;
     },
-    onSuccess: () => {
+    onSuccess: (_, input) => {
+      const previous = queryClient.getQueryData<SystemGeneralSettings>(['generalSettings']);
+      if ((input.timezone !== undefined && input.timezone !== previous?.timezone) ||
+          (input.currencyCode !== undefined && input.currencyCode !== previous?.currencyCode)) {
+        queryClient.invalidateQueries({ queryKey: ['consumption'] });
+      }
       queryClient.invalidateQueries({ queryKey: ['generalSettings'] });
       queryClient.invalidateQueries({ queryKey: ['system-currency-display-decimals'] });
       queryClient.invalidateQueries({ queryKey: ['system-display-timezone'] });

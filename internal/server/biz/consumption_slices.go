@@ -42,7 +42,9 @@ func (s *ConsumptionService) verifyConsumptionDays(ctx context.Context, projectI
 		return true, nil
 	}
 	from, until := known[0].Start, known[0].Start.In(location).AddDate(0, 0, 1)
-	for _, day := range known {
+	dates := make([]time.Time, len(known))
+	for i, day := range known {
+		dates[i] = day.Start.In(location)
 		if day.Start.Before(from) {
 			from = day.Start
 		}
@@ -54,6 +56,7 @@ func (s *ConsumptionService) verifyConsumptionDays(ctx context.Context, projectI
 	if err != nil {
 		return false, err
 	}
+	versions := statisticsDayVersions(source, dates, consumptionVersion(input))
 	identity, err := loadConsumptionChannelIdentity(ctx, tx.Client(), input.Dimension)
 	if err != nil {
 		return false, err
@@ -68,7 +71,7 @@ func (s *ConsumptionService) verifyConsumptionDays(ctx context.Context, projectI
 
 		keys := make([]string, 0, end-offset)
 
-		for _, day := range known[offset:end] {
+		for i, day := range known[offset:end] {
 
 			start := day.Start.In(location)
 
@@ -80,7 +83,7 @@ func (s *ConsumptionService) verifyConsumptionDays(ctx context.Context, projectI
 			keys = append(keys, key)
 
 			expected[key] = day.Revision
-			current[key] = statisticsFingerprint(source, start, start.AddDate(0, 0, 1), consumptionVersion(input))
+			current[key] = versions[offset+i]
 
 		}
 
@@ -229,6 +232,9 @@ func (s *ConsumptionService) readSlices(ctx context.Context, input ConsumptionFi
 		}
 
 		from := start
+		if from == nil {
+			from = input.historyStart
+		}
 
 		if from == nil {
 
@@ -485,14 +491,13 @@ func requestConsumptionDays(ctx context.Context, client *ent.Client, projectID i
 	if err != nil {
 		return nil, err
 	}
-	versions := make(map[string]string, len(dates))
+	versions := statisticsDayVersions(revisionsRows, dates, consumptionVersion(input))
 
 	keys, queries := make([]string, len(dates)), make([][]byte, len(dates))
 
 	for i, start := range dates {
 
 		keys[i], queries[i], err = consumptionDayKey(projectID, input, start, start.AddDate(0, 0, 1), currency)
-		versions[keys[i]] = statisticsFingerprint(revisionsRows, start, start.AddDate(0, 0, 1), consumptionVersion(input))
 		if err != nil {
 			return nil, err
 		}
@@ -527,7 +532,7 @@ func requestConsumptionDays(ctx context.Context, client *ent.Client, projectID i
 	for i, key := range keys {
 		if byKey[key] == nil {
 			create = append(create, client.ConsumptionSnapshot.Create().SetCacheKey(key).SetProjectID(projectID).SetRangeStart(dates[i].UTC()).SetRangeEnd(dates[i].AddDate(0, 0, 1).UTC()).
-				SetGeneratedAt(time.Unix(0, 0).UTC()).SetRequestedAt(now).SetQuery(queries[i]).SetSourceVersion(versions[key]))
+				SetGeneratedAt(time.Unix(0, 0).UTC()).SetRequestedAt(now).SetQuery(queries[i]).SetSourceVersion(versions[i]))
 		}
 	}
 
@@ -561,11 +566,11 @@ func requestConsumptionDays(ctx context.Context, client *ent.Client, projectID i
 
 		ordered[i] = job
 
-		if job.SourceVersion != versions[key] {
-			if err := client.ConsumptionSnapshot.UpdateOneID(job.ID).SetSourceVersion(versions[key]).SetPending(true).Exec(ctx); err != nil {
+		if job.SourceVersion != versions[i] {
+			if err := client.ConsumptionSnapshot.UpdateOneID(job.ID).SetSourceVersion(versions[i]).SetPending(true).Exec(ctx); err != nil {
 				return nil, err
 			}
-			job.SourceVersion, job.Pending = versions[key], true
+			job.SourceVersion, job.Pending = versions[i], true
 		}
 
 		if (job.Pending && now.Sub(job.RequestedAt) >= 2*time.Second) || now.Sub(job.RequestedAt) >= 24*time.Hour {

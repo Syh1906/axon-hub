@@ -4,6 +4,7 @@ import type { QueryClient } from '@tanstack/react-query';
 // aggregate cache; unrelated leaderboard dimensions stay untouched.
 export function invalidateChannelIdentityQueries(queryClient: QueryClient) {
   return queryClient.invalidateQueries({
-    predicate: (query) => query.meta?.channelLeaderboard === true,
+    predicate: ({ meta, queryKey }) => meta?.channelLeaderboard === true ||
+      (queryKey[0] === 'consumption' && queryKey[1] === 'days' && queryKey[2] === 'leaderboard' && queryKey[3] === 'CHANNEL'),
   });
 }

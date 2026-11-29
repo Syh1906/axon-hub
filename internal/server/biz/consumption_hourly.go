@@ -79,33 +79,95 @@ func (s *ConsumptionService) prepareConsumptionHours(ctx context.Context, query 
 	if err != nil {
 		return err
 	}
-	for _, hour := range hours {
-		if hour.stored != nil && hour.stored.Fingerprint == hour.version {
+	// 每次领取先提交一个缺失小时。即使高峰时段让后续批次超时，下次也能从断点继续。
+	batchSize := 1
+	for i := 0; i < len(hours); {
+		if hours[i].current() {
+			i++
 			continue
 		}
-		_, err := readStatisticsSnapshot(ctx, s.client, false, func(client *ent.Client) (*consumptionFacts, error) {
+		end := i + 1
+		for end < len(hours) && end-i < batchSize && !hours[end].current() {
+			end++
+		}
+		part := query
+		part.Start, part.End = hours[i].start, hours[end-1].end
+		_, err := readStatisticsSnapshot(ctx, s.client, false, func(client *ent.Client) (bool, error) {
 			reader := *s
 			reader.client = client
-			part := query
-			part.Start, part.End = hour.start, hour.end
-			current, err := reader.consumptionHours(ctx, part, false)
+			batch, err := reader.consumptionHours(ctx, part, false)
 			if err != nil {
-				return nil, err
+				return false, err
 			}
-			if current[0].stored != nil && current[0].stored.Fingerprint == current[0].version {
-				return nil, nil
-			}
-			return reader.readConsumptionHour(ctx, query, current[0])
+			return true, reader.prepareHourBatch(ctx, part, batch)
 		})
 		if err != nil {
 			return err
 		}
+		i = end
+		batchSize = min(2*batchSize, 6)
 	}
 	return nil
 }
 
+func (h consumptionHour) current() bool {
+	return h.stored != nil && h.stored.Fingerprint == h.version
+}
+
+func (s *ConsumptionService) prepareHourBatch(ctx context.Context, query consumptionDayQuery, hours []consumptionHour) error {
+	var writes []*ent.ConsumptionSnapshotCreate
+	for i := 0; i < len(hours); {
+		if hours[i].current() {
+			i++
+			continue
+		}
+		end := i + 1
+		for end < len(hours) && !hours[end].current() {
+			end++
+		}
+		filter := query.Filter
+		filter.groupByHour = end-i > 1
+		facts, err := s.queryGroupsFactsSnapshot(ctx, query.Project, filter, &hours[i].start, hours[end-1].end)
+		if err != nil {
+			return err
+		}
+		payloads := make(map[int64]*consumptionHourPayload)
+		for _, row := range facts.rows {
+			payload := rangeGroup(payloads, row.HourBucket)
+			row.HourBucket = 0
+			payload.Rows = append(payload.Rows, row)
+		}
+		for _, row := range facts.attempts {
+			payload := rangeGroup(payloads, row.HourBucket)
+			row.HourBucket = 0
+			payload.Attempts = append(payload.Attempts, row)
+		}
+		for _, row := range facts.cache {
+			payload := rangeGroup(payloads, row.HourBucket)
+			row.HourBucket = 0
+			payload.Cache = append(payload.Cache, row)
+		}
+		for _, hour := range hours[i:end] {
+			var bucket int64
+			if filter.groupByHour {
+				bucket = hour.start.Truncate(time.Hour).Unix() / 3600
+			}
+			write, err := s.consumptionHourWrite(query.Project, hour, rangeGroup(payloads, bucket))
+			if err != nil {
+				return err
+			}
+			writes = append(writes, write)
+		}
+		i = end
+	}
+	if len(writes) == 0 {
+		return nil
+	}
+	return s.client.ConsumptionSnapshot.CreateBulk(writes...).OnConflictColumns(consumptionsnapshot.FieldCacheKey).UpdateNewValues().Exec(ctx)
+}
+
 func (s *ConsumptionService) readConsumptionHour(ctx context.Context, query consumptionDayQuery, hour consumptionHour) (*consumptionFacts, error) {
-	if hour.stored != nil && hour.stored.Fingerprint == hour.version {
+	if hour.current() {
 		var payload consumptionHourPayload
 		if err := json.Unmarshal(hour.stored.Payload, &payload); err != nil {
 			return nil, fmt.Errorf("decode consumption hour: %w", err)
@@ -116,16 +178,23 @@ func (s *ConsumptionService) readConsumptionHour(ctx context.Context, query cons
 	if err != nil {
 		return nil, err
 	}
-	bytes, err := json.Marshal(consumptionHourPayload{Rows: facts.rows, Attempts: facts.attempts, Cache: facts.cache})
+	write, err := s.consumptionHourWrite(query.Project, hour, &consumptionHourPayload{Rows: facts.rows, Attempts: facts.attempts, Cache: facts.cache})
+	if err != nil {
+		return nil, err
+	}
+	return facts, write.OnConflictColumns(consumptionsnapshot.FieldCacheKey).UpdateNewValues().Exec(ctx)
+}
+
+func (s *ConsumptionService) consumptionHourWrite(project int, hour consumptionHour, payload *consumptionHourPayload) (*ent.ConsumptionSnapshotCreate, error) {
+	bytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	err = s.client.ConsumptionSnapshot.Create().SetCacheKey(hour.key).SetProjectID(query.Project).
+	return s.client.ConsumptionSnapshot.Create().SetCacheKey(hour.key).SetProjectID(project).
 		SetRangeStart(hour.start).SetRangeEnd(hour.end).SetGeneratedAt(now).SetRequestedAt(now).SetCheckedAt(now).SetLeaseUntil(now).
 		SetPayload(bytes).SetFingerprint(hour.version).SetSourceVersion(hour.version).SetSnapshotVersion(hour.version).
-		SetPending(false).OnConflictColumns(consumptionsnapshot.FieldCacheKey).UpdateNewValues().Exec(ctx)
-	return facts, err
+		SetPending(false), nil
 }
 
 // Called within the final repeatable-read transaction. Cached hours are only

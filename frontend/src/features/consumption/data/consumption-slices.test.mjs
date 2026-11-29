@@ -7,7 +7,7 @@ import ts from 'typescript';
 const source = ts.transpileModule(readFileSync(new URL('./consumption-slices.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2023 },
 }).outputText;
-const { combineConsumptionSlices, reportingMidnight, loadConsumptionSlices } = await import(
+const { combineConsumptionSlices, getCachedConsumptionRange, reportingMidnight, loadConsumptionSlices } = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
 );
 const metric = (overrides = {}) => ({
@@ -152,15 +152,8 @@ test('月数据覆盖的历史范围直接复用，刷新失败不交付部分�
   const result = await loadConsumptionSlices(client, key, filter, fetchPage, new AbortController().signal);
   assert.equal(result.entries[0].metrics.totalCost, 3);
   assert.equal(calls, 3);
-  const reused = await loadConsumptionSlices(
-    client,
-    key,
-    { ...filter, endDate: '2026-11-01' },
-    async () => {
-      throw Error('unexpected fetch');
-    },
-    new AbortController().signal
-  );
+  const cached = getCachedConsumptionRange(client, key, { ...filter, endDate: '2026-11-01' });
+  const reused = combineConsumptionSlices(cached.days, cached.metadata, filter);
   assert.equal(reused.entries[0].metrics.totalCost, 1);
   await assert.rejects(
     loadConsumptionSlices(
@@ -244,7 +237,7 @@ test('版本未变化不重复下载，分页间修正后重新组合完整结�
   const result = await loadConsumptionSlices(client, key, filter, fetchPage, new AbortController().signal);
   assert.equal(result.entries[0].metrics.totalCost, 4);
   assert.equal(downloads, 4);
-  await loadConsumptionSlices(client, key, filter, fetchPage, new AbortController().signal, false);
+  await loadConsumptionSlices(client, key, filter, fetchPage, new AbortController().signal);
   assert.equal(downloads, 4, '仅验证已有版本，不重传日期载荷');
   client.clear();
 });
@@ -298,17 +291,10 @@ test('历史缓存刷新只发送目标范围版本，核对后保留本地复�
       next: null,
     };
   };
-  const loaded = await loadConsumptionSlices(client, key, filter, fetchPage, new AbortController().signal, false);
+  const loaded = await loadConsumptionSlices(client, key, filter, fetchPage, new AbortController().signal);
   assert.equal(loaded.entries[0].metrics.totalCost, 2);
-  const reused = await loadConsumptionSlices(
-    client,
-    key,
-    { ...filter, endDate: '2026-11-01' },
-    async () => {
-      throw Error('不应请求网络');
-    },
-    new AbortController().signal
-  );
+  const cached = getCachedConsumptionRange(client, key, { ...filter, endDate: '2026-11-01' });
+  const reused = combineConsumptionSlices(cached.days, cached.metadata, filter);
   assert.equal(reused.entries[0].metrics.totalCost, 1);
   client.clear();
 });
@@ -357,6 +343,7 @@ test('多日刷新只轮询未完成日期，最后核对所有日期', async ()
       }
       if (!pendingDates) return { ...meta, pending: true, days: [state(a), { start: b.rangeStart, revision: '' }], slices: [a] };
       assert.deepEqual(pendingDates, [b.rangeStart]);
+      assert.deepEqual(known, [], '已就绪日期的版本不用随进度请求重传');
       return { ...meta, pending: false, days: [state(b)], slices: [b] };
     }, new AbortController().signal);
   assert.equal(result.entries[0].metrics.totalCost, 3);
@@ -375,7 +362,7 @@ test('一次完整读取同时交付两行明细，跨范围复用只核对日�
       assert.equal(verify, false);
       calls.push(known);
       return { ...d, next: null, resolvedAt: d.rangeEnd, pending: false, days: [state], slices: known.length ? [] : [d] };
-    }, new AbortController().signal, false);
+    }, new AbortController().signal);
     assert.deepEqual(result.entries.map(entry => entry.models[0].metrics.totalCost), [1, 1]);
   }
   assert.deepEqual(calls, [[], [state]]);

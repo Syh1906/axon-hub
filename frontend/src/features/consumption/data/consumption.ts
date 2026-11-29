@@ -5,7 +5,7 @@ import { graphqlRequest } from '@/gql/graphql';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/stores/authStore';
 import { extractNumberID } from '@/lib/utils';
-import { hasCachedConsumptionRange, loadConsumptionSlices } from './consumption-slices';
+import { combineConsumptionSlices, consumptionDaysChanged, consumptionFreshTime, getCachedConsumptionRange, loadConsumptionSlices } from './consumption-slices';
 
 export type ConsumptionDimension = 'USER' | 'API_KEY' | 'API_KEY_GROUP' | 'CHANNEL' | 'MODEL';
 export type ConsumptionMetric = 'COST' | 'CACHE';
@@ -99,7 +99,11 @@ export const modelResultSchema = resultSchema.extend({
 
 export type ConsumptionMetrics = z.infer<typeof metricsSchema>;
 export type ConsumptionEntry = z.infer<typeof entrySchema>;
-export type ConsumptionResult = z.infer<typeof resultSchema> & { useRankedPage?: boolean };
+export type ConsumptionResult = z.infer<typeof resultSchema> & {
+  useRankedPage?: boolean;
+  dayRevisions?: Record<string, string>;
+  checkedAt?: number;
+};
 
 export function consumptionFields(input: ConsumptionFilter, view: 'usage' | 'leaderboard' = 'leaderboard') {
   const performance = input.dimension === 'MODEL' || (input.dimension === 'CHANNEL' && input.metric === 'COST');
@@ -168,16 +172,29 @@ export function useConsumption(input: ConsumptionFilter, view: 'leaderboard' | '
     },
     [search, groupRef, input.dimension, t]
   );
-  const scopeKey = ['consumption', view, projectID, userID, accessScope];
+  const queryKey = ['consumption', 'range', view, projectID, userID, accessScope, queryInput];
   const { period: _period, startDate: _start, endDate: _end, ...scope } = queryInput;
-  const dayKey = ['consumptionDays', view, projectID, userID, scope, accessScope];
+  const dayKey = ['consumption', 'days', view, input.dimension, projectID, userID, scope, accessScope];
   const wide = input.period === 'ALL' || (input.period === 'CUSTOM' && !!input.startDate && !!input.endDate &&
     Date.parse(input.endDate) - Date.parse(input.startDate) >= 31 * 86400000);
-  const preferRanked = wide && !(input.period === 'CUSTOM' && hasCachedConsumptionRange(client, dayKey, input));
+  const coverage = () => getCachedConsumptionRange(client, dayKey, input);
+  const preferRanked = wide && !(input.period === 'CUSTOM' && coverage());
+  const cachedResult = (previous?: ConsumptionResult): ConsumptionResult | undefined => {
+    const cached = !preferRanked && coverage();
+    if (!cached || cached.resolvedAt === previous?.resolvedAt) return;
+    if (previous?.resolvedAt && Date.parse(cached.resolvedAt) < Date.parse(previous.resolvedAt)) return;
+    return { ...combineConsumptionSlices(cached.days, cached.metadata, input), resolvedAt: cached.resolvedAt, checkedAt: cached.checkedAt };
+  };
   const query = useQuery({
-    queryKey: [...scopeKey, queryInput],
+    queryKey,
     meta: { channelLeaderboard: view === 'leaderboard' && input.dimension === 'CHANNEL' },
+    initialData: () => cachedResult(),
     queryFn: async ({ signal }) => {
+      const previous = client.getQueryState<ConsumptionResult>(queryKey);
+      if (previous?.status === 'success' && !previous.isInvalidated) {
+        const cached = cachedResult(previous.data);
+        if (cached) return cached;
+      }
       const field = view === 'usage' ? 'usageSlices' : 'consumptionSlices';
       const query = `query Consumption($input: ConsumptionFilter!, $after: Time, $known:[ConsumptionSliceRevisionInput!], $asOf:Time, $verify:Boolean!, $pendingDates:[Time!]) { ${field}(input: $input, after: $after, known:$known, asOf:$asOf, verify:$verify, pendingDates:$pendingDates) {
         slices { ${consumptionFields(input, view)} } days { start revision } pending useRankedPage resolvedAt next rangeStart rangeEnd timezone currencyCode
@@ -206,16 +223,19 @@ export function useConsumption(input: ConsumptionFilter, view: 'leaderboard' | '
             })
             .parse(data[field]);
         },
-        signal,
-        false
+        signal
       );
     },
     enabled: enabled && !preferRanked && !!userID && (view === 'leaderboard' || !!projectID),
     select,
     refetchInterval: false,
-    refetchOnMount: 'always',
     refetchOnReconnect: false,
-    staleTime: 0,
+    staleTime: ({ state }) => {
+      const result = state.data;
+      if (!result || consumptionDaysChanged(client, dayKey, result)) return 0;
+      const fresh = consumptionFreshTime(result.resolvedAt, result.timezone);
+      return Math.max(0, fresh - (state.dataUpdatedAt - (result.checkedAt ?? state.dataUpdatedAt)));
+    },
     gcTime: queryInput.search || queryInput.groupRef != null ? 5 * 60_000 : 30 * 60_000,
     refetchOnWindowFocus: false,
   });
@@ -249,7 +269,7 @@ export function useConsumptionGroupOptions(
   const projectID = view === 'usage' ? currentProjectID : undefined;
   const queryInput = { ...input, dimension: 'API_KEY_GROUP', groupRef: undefined, search: undefined };
   return useQuery({
-    queryKey: ['consumptionGroupOptions', view, projectID, userID, queryInput],
+    queryKey: ['consumption', 'groupOptions', view, projectID, userID, queryInput],
     queryFn: async ({ signal }) => {
       const field = view === 'usage' ? 'usageGroupOptions' : 'consumptionGroupOptions';
       const data = await graphqlRequest<Record<string, unknown>>(

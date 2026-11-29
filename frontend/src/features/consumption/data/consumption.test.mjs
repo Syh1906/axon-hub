@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryClient, QueryObserver } from '@tanstack/react-query';
 import ts from 'typescript';
 import i18next from 'i18next';
 
@@ -19,14 +19,59 @@ const slices = compile(readFileSync(join(import.meta.dirname, 'consumption-slice
 const source = compile(readFileSync(join(import.meta.dirname, 'consumption.ts'), 'utf8'))
   .replaceAll("import { useCallback } from 'react';", 'const useCallback = (fn) => fn;')
   .replaceAll("import { useTranslation } from 'react-i18next';", `import i18next from ${JSON.stringify(import.meta.resolve('i18next'))}; const useTranslation = () => ({ t: i18next.getFixedT(i18next.language) });`)
-  .replaceAll("import { useQuery, useQueryClient } from '@tanstack/react-query';", 'const useQuery = (o) => o; const useQueryClient = () => undefined;')
-  .replaceAll("import { graphqlRequest } from '@/gql/graphql';", 'const graphqlRequest = () => { throw new Error("unexpected network"); };')
+  .replaceAll("import { useQuery, useQueryClient } from '@tanstack/react-query';", `import { QueryClient } from ${JSON.stringify(import.meta.resolve('@tanstack/react-query'))}; export const dayClient = new QueryClient(); const useQuery = (o) => o; const useQueryClient = () => dayClient;`)
+  .replaceAll("import { graphqlRequest } from '@/gql/graphql';", 'let graphqlRequest = () => { throw new Error("unexpected network"); }; export const setRequest = (fn) => { graphqlRequest = fn; };')
   .replaceAll("import { useAuthStore } from '@/stores/authStore';", 'let userID = "viewer"; export const setTestUserID = (id) => { userID = id; }; const useAuthStore = (select) => select({ auth: { user: { id: userID } } });')
   .replaceAll("'./consumption-slices'", JSON.stringify(moduleURL(slices)))
   .replaceAll("'@/lib/utils'", JSON.stringify(moduleURL(utils)))
   .replaceAll("'zod'", JSON.stringify(import.meta.resolve('zod')));
-const { useConsumption, useConsumptionGroupOptions, setTestUserID } = await import(moduleURL(source));
+const { useConsumption, useConsumptionGroupOptions, setTestUserID, dayClient, setRequest } = await import(moduleURL(source));
+const rankedSource = compile(readFileSync(join(import.meta.dirname, 'ranked-pages.ts'), 'utf8'))
+  .replaceAll("'./consumption'", JSON.stringify(moduleURL(source)))
+  .replaceAll("'./consumption-slices'", JSON.stringify(moduleURL(slices)))
+  .replaceAll("'zod'", JSON.stringify(import.meta.resolve('zod')))
+  .replaceAll("import { useMemo } from 'react';", 'const useMemo = (fn) => fn();')
+  .replaceAll("import { useTranslation } from 'react-i18next';", 'const useTranslation = () => ({});')
+  .replaceAll("import { useAuthStore } from '@/stores/authStore';", 'const useAuthStore = (select) => select({ auth: { user: { id: "viewer" } } });')
+  .replaceAll("import { graphqlRequest } from '@/gql/graphql';", 'let graphqlRequest; export const setRankRequest = (fn) => { graphqlRequest = fn; };')
+  .replaceAll("import { hashKey, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';",
+    `import { hashKey } from ${JSON.stringify(import.meta.resolve('@tanstack/react-query'))}; import { dayClient } from ${JSON.stringify(moduleURL(source))}; const useQueryClient = () => dayClient; const useInfiniteQuery = (opts) => opts;`);
+const { useRankedPages, setRankRequest } = await import(moduleURL(rankedSource));
 const input = { period: 'YESTERDAY', dimension: 'API_KEY_GROUP', metric: 'COST' };
+
+test('全部榜单刷新时先核对首页，只有版本变化才重新下载已看过的后续页', async () => {
+  let revision = 'a', resolvedAt = new Date().toISOString();
+  const reads = [];
+  setRankRequest(async (_document, { offset }) => {
+    reads.push(offset);
+    return { consumptionRankedPage: {
+      pending: false, resolvedAt, nextOffset: offset === 0 ? 64 : null,
+      result: { revision, resolvedAt, generatedAt: resolvedAt, rangeStart: null, rangeEnd: resolvedAt, timezone: 'UTC', currencyCode: 'USD',
+        entries: [{ id: String(offset), name: revision, models: [], metrics: {
+          requestCount: 1, totalTokens: 2, totalCost: 3, pricedRequestCount: 1, unpricedRequestCount: 0,
+          cacheRequests: 0, cacheReadTokens: 0, cacheInputTokens: 0,
+        } }],
+      },
+    } };
+  });
+  const options = useRankedPages({ ...input, period: 'ALL' }, 'leaderboard', null, null, true);
+  const observer = new InfiniteQueryObserver(dayClient, options);
+  try {
+    await observer.refetch({ throwOnError: true });
+    await observer.fetchNextPage({ throwOnError: true });
+    resolvedAt = new Date(Date.parse(resolvedAt) + 5000).toISOString();
+    const same = await observer.refetch({ throwOnError: true });
+    assert.deepEqual(reads, [0, 64, 0]);
+    assert.equal(same.data.pages[1].result.rangeEnd, resolvedAt);
+    revision = 'b';
+    const changed = await observer.refetch({ throwOnError: true });
+    assert.deepEqual(reads, [0, 64, 0, 0, 64]);
+    assert.equal(changed.data.pages[1].result.entries[0].name, 'b');
+  } finally {
+    observer.destroy();
+    dayClient.clear();
+  }
+});
 
 test('同名渠道按标签搜索后保留辨认信息并复用完整统计缓存', async () => {
   const channels = {
@@ -110,10 +155,8 @@ test('query caches isolate projects and views and keep historical refresh finite
   assert.notDeepEqual(options.queryKey, useConsumption(input, 'usage', 'project-2').queryKey);
   assert.notDeepEqual(options.queryKey, useConsumption(input, 'leaderboard', 'project-1').queryKey);
   assert.equal(useConsumption(input, 'usage', null).enabled, false);
-  assert.equal(options.staleTime, 0);
   assert.equal(options.refetchInterval, false);
   assert.equal(options.gcTime, 1_800_000);
-  assert.equal(useConsumption({ ...input, period: 'TODAY' }, 'usage', 'project-1').staleTime, 0);
 });
 
 test('different users cannot reuse the same statistics cache', () => {
@@ -141,7 +184,7 @@ test('a failed refresh retains the cached summary and exposes the error for retr
 });
 
 test('returning after reporting midnight reloads yesterday even within five minutes', async (t) => {
-  const beforeMidnight = Date.parse('2026-11-08T15:59:00Z');
+  const beforeMidnight = Date.parse('2026-11-08T15:59:30Z');
   let now = beforeMidnight;
   t.mock.method(Date, 'now', () => now);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -149,15 +192,62 @@ test('returning after reporting midnight reloads yesterday even within five minu
   let calls = 0;
   const queryFn = async () => {
     calls++;
-    return { ...data, timezone: 'Asia/Shanghai', generatedAt: new Date(now).toISOString(),
+    return { ...data, timezone: 'Asia/Shanghai', generatedAt: new Date(now).toISOString(), resolvedAt: new Date(now).toISOString(),
       rangeStart: calls === 1 ? '2026-11-06T16:00:00Z' : '2026-11-07T16:00:00Z' };
   };
   await client.fetchQuery({ ...options, queryFn });
-  now = Date.parse('2026-11-08T16:01:00Z');
+  now = Date.parse('2026-11-08T15:59:45Z');
+  await client.fetchQuery({ ...options, queryFn });
+  assert.equal(calls, 1);
+  now = Date.parse('2026-11-08T16:00:05Z');
   const updated = await client.fetchQuery({ ...options, queryFn });
   assert.equal(calls, 2);
   assert.equal(updated.rangeStart, '2026-11-07T16:00:00Z');
   client.clear();
+});
+
+test('本周扩大到本月只下载缺少的日期，切回及缩小范围直接使用浏览器汇总', async (t) => {
+  let now = Date.parse('2026-11-27T08:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const iso = (date) => new Date(Date.UTC(2026, 10, date)).toISOString();
+  const calls = [];
+  let correction = 0;
+  setRequest(async (_document, { input: { period }, known }, headers) => {
+    const first = period === 'MONTH' ? 1 : 23;
+    const dates = Array.from({ length: 28 - first }, (_, i) => first + i);
+    const states = dates.map((date) => ({ start: iso(date), revision: date === 24 && correction ? 'corrected' : String(date) }));
+    const missing = states.filter((day) => !known.some((k) => k.start === day.start && k.revision === day.revision));
+    calls.push([period, headers['X-Project-ID'], missing.length]);
+    return { usageSlices: {
+      rangeStart: iso(first), rangeEnd: iso(period === 'MONTH' ? 31 : 30), timezone: 'UTC', currencyCode: 'USD',
+      resolvedAt: new Date(now).toISOString(), pending: false, useRankedPage: false, days: states, next: null,
+      slices: missing.map(({ start, revision }) => ({
+        rangeStart: start, rangeEnd: new Date(Date.parse(start) + 86400000).toISOString(), revision, generatedAt: start, timezone: 'UTC', currencyCode: 'USD',
+        entries: [{ id: '1', name: 'group', models: [], metrics: {
+          requestCount: 1, totalTokens: 7, totalCost: 2 + (revision === 'corrected' ? correction : 0), pricedRequestCount: 1, unpricedRequestCount: 0,
+          cacheRequests: 0, cacheReadTokens: 0, cacheInputTokens: 0,
+        } }],
+      })),
+    } };
+  });
+  const read = (period, project = 'project-a') => dayClient.fetchQuery(useConsumption({ ...input, period }, 'usage', project));
+  try {
+    assert.equal((await read('WEEK')).entries[0].metrics.totalCost, 10);
+    now += 5_000;
+    correction = 5;
+    assert.equal((await read('MONTH')).entries[0].metrics.totalCost, 59);
+    assert.equal((await read('YESTERDAY')).entries[0].metrics.totalCost, 2);
+    assert.equal((await read('WEEK')).entries[0].metrics.totalCost, 15);
+    assert.deepEqual(calls, [['WEEK', 'project-a', 5], ['MONTH', 'project-a', 23]]);
+    await read('WEEK', 'project-b');
+    assert.deepEqual(calls.at(-1), ['WEEK', 'project-b', 5]);
+    await dayClient.invalidateQueries({ queryKey: useConsumption({ ...input, period: 'WEEK' }, 'usage', 'project-a').queryKey });
+    await read('WEEK');
+    assert.deepEqual(calls.at(-1), ['WEEK', 'project-a', 0]);
+    assert.equal(calls.length, 4);
+  } finally {
+    dayClient.clear();
+  }
 });
 
 test('统计只在进入页面、改变条件或明确刷新时更新，不在悬停和窗口聚焦时轮询', () => {
@@ -165,8 +255,7 @@ test('统计只在进入页面、改变条件或明确刷新时更新，不在�
     const options = useConsumption({ ...input, period }, 'usage', 'project-1');
     assert.equal(options.refetchInterval, false);
     assert.equal(options.refetchOnWindowFocus, false);
-    assert.equal(options.refetchOnMount, 'always');
-    assert.equal(options.staleTime, 0);
+    assert.notEqual(options.refetchOnMount, 'always');
   }
 });
 

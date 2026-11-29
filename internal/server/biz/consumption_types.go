@@ -42,6 +42,8 @@ type ConsumptionFilter struct {
 	Uncached        bool `json:"-"`
 	DailySnapshot   bool `json:"-"`
 	revisionsOnly   bool `json:"-"`
+	groupByHour     bool
+	historyStart    *time.Time
 	GroupRef        *int
 	ProjectID       *objects.GUID
 	Dimension       ConsumptionDimension

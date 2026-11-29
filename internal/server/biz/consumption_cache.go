@@ -3,6 +3,7 @@ package biz
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	"entgo.io/ent/dialect/sql"
@@ -20,6 +21,7 @@ const cacheWindowInterval = 5 * time.Minute
 const cacheWindowSafetyLag = 15 * time.Minute
 
 type consumptionCacheGroup struct {
+	HourBucket  int64  `json:"hour_bucket,omitempty"`
 	ChannelID   int    `json:"channel_id"`
 	Model       string `json:"model"`
 	TTL         string `json:"ttl"`
@@ -45,6 +47,10 @@ func (g consumptionCacheGroup) coefficient() *int {
 }
 
 func (s *ConsumptionService) queryCacheSamples(ctx context.Context, projectID int, start *time.Time, end time.Time) ([]consumptionCacheGroup, error) {
+	return s.readCacheSamples(ctx, projectID, start, end, false)
+}
+
+func (s *ConsumptionService) readCacheSamples(ctx context.Context, projectID int, start *time.Time, end time.Time, hourly bool) ([]consumptionCacheGroup, error) {
 	query := s.client.CacheEffectivenessWindow.Query().Where(cacheeffectivenesswindow.WindowEndLTE(end))
 	if projectID > 0 {
 		query.Where(cacheeffectivenesswindow.ProjectIDEQ(projectID))
@@ -61,6 +67,17 @@ func (s *ConsumptionService) queryCacheSamples(ctx context.Context, projectID in
 			sql.As(sql.Sum(q.C("theoretical_tokens")), "theoretical"),
 			sql.As(sql.Sum(q.C("observed_tokens")), "observed"),
 		).GroupBy(q.C("channel_id"), model)
+		if hourly {
+			// 缓存窗口按结束时间归属。恰好 09:00 结束的窗口属于上一小时。
+			q.AppendSelectExprAs(sql.ExprFunc(func(b *sql.Builder) {
+				b.WriteString("CASE")
+				for from := start.UTC().Truncate(time.Hour); from.Before(end); from = from.Add(time.Hour) {
+					b.WriteString(" WHEN ").Ident(q.C("window_end")).WriteString(" <= ").Arg(from.Add(time.Hour)).
+						WriteString(" THEN ").WriteString(strconv.FormatInt(from.Unix()/3600, 10))
+				}
+				b.WriteString(" END")
+			}), "hour_bucket").GroupBy("hour_bucket")
+		}
 	}).Scan(ctx, &groups)
 	if err != nil {
 		return nil, fmt.Errorf("query cache effectiveness: %w", err)

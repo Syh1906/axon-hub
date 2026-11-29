@@ -75,6 +75,9 @@ func (s *ConsumptionService) RankedPage(ctx context.Context, input ConsumptionFi
 			if first == nil {
 				first = page
 				asOf = &page.ResolvedAt
+				if filter.Period == ConsumptionPeriodAll && len(page.Days) > 0 {
+					manifest.historyStart = &page.Days[0].Start
+				}
 			}
 			if page.Pending {
 				return &ConsumptionRankedPage{Pending: true, ResolvedAt: *asOf}, nil
@@ -113,10 +116,12 @@ func (s *ConsumptionService) RankedPage(ctx context.Context, input ConsumptionFi
 				return cached, nil
 			}
 			totals := newConsumptionRangeTotals()
+			// 读取账目时重新定位首日，以发现清单生成后补录的更早记录。后续页复用本次起点。
+			dataFilter := filter
 			var after *time.Time
 			pos := 0
 			for {
-				page, err := s.ReadSlices(ctx, filter, after, nil, asOf, false, view)
+				page, err := s.ReadSlices(ctx, dataFilter, after, nil, asOf, false, view)
 				if err != nil {
 					return nil, err
 				}
@@ -132,6 +137,7 @@ func (s *ConsumptionService) RankedPage(ctx context.Context, input ConsumptionFi
 				for _, d := range page.Slices {
 					totals.add(d)
 				}
+				dataFilter.historyStart = manifest.historyStart
 				after = page.Next
 				if after == nil {
 					break

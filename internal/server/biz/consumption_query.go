@@ -230,6 +230,9 @@ func (s *ConsumptionService) queryGroupsFactsSnapshot(ctx context.Context, proje
 		u, execution, performance := joinConsumptionGroups(q, projectID, input, start, end)
 		model := "COALESCE(NULLIF(TRIM(" + execution.C("model_id") + "), ''), " + q.C("model_id") + ")"
 		selectConsumptionEntity(q, input, model)
+		if input.groupByHour {
+			q.AppendSelect(sql.As(statisticsTimeBucket(q.Dialect(), q.C("created_at"), 3600), "hour_bucket")).GroupBy("hour_bucket")
+		}
 		cacheRead, cacheWrite := "COALESCE("+u.C("prompt_cached_tokens")+", 0)", "COALESCE("+u.C("prompt_write_cached_tokens")+", 0)"
 		cacheCondition := "(" + cacheRead + " > 0 OR " + cacheWrite + " > 0)"
 		if input.Metric == ConsumptionMetricCache {
@@ -277,12 +280,13 @@ func (s *ConsumptionService) queryGroupsFactsSnapshot(ctx context.Context, proje
 	}
 	rows = mergeConsumptionGroups(rows, archived)
 	if input.Dimension == ConsumptionDimensionChannel {
-		parents := make(map[int]*consumptionBillingTotals)
+		type channelHour struct {
+			channel int
+			hour    int64
+		}
+		parents := make(map[channelHour]*consumptionBillingTotals)
 		for _, row := range rows {
-			if parents[row.EntityID] == nil {
-				parents[row.EntityID] = &consumptionBillingTotals{}
-			}
-			parents[row.EntityID].add(row)
+			rangeGroup(parents, channelHour{row.EntityID, row.HourBucket}).add(row)
 		}
 		additional, err := queryAdditionalChannelBilling(ctx, s.client, projectID, input, nil, start, end, true, true)
 		if err != nil {
@@ -294,14 +298,11 @@ func (s *ConsumptionService) queryGroupsFactsSnapshot(ctx context.Context, proje
 				models = append(models, row)
 				continue
 			}
-			if parents[row.EntityID] == nil {
-				parents[row.EntityID] = &consumptionBillingTotals{}
-			}
-			parents[row.EntityID].add(row)
+			rangeGroup(parents, channelHour{row.EntityID, row.HourBucket}).add(row)
 		}
 		rows = mergeConsumptionGroups(rows, models)
 		if !input.OmitPerformance || input.Metric != ConsumptionMetricCache {
-			attempts, err := queryChannelAttemptGroups(ctx, s.client, projectID, input, nil, start, end)
+			attempts, err := readChannelAttemptGroups(ctx, s.client, projectID, input, nil, start, end, input.groupByHour)
 			if err != nil {
 				return nil, err
 			}
@@ -311,11 +312,11 @@ func (s *ConsumptionService) queryGroupsFactsSnapshot(ctx context.Context, proje
 			}
 		}
 		for i := range rows {
-			rows[i].ChannelTotal = parents[rows[i].EntityID]
+			rows[i].ChannelTotal = parents[channelHour{rows[i].EntityID, rows[i].HourBucket}]
 		}
 	}
 	if input.DailySnapshot && input.Dimension == ConsumptionDimensionChannel {
-		facts.cache, err = s.queryCacheSamples(ctx, projectID, start, end)
+		facts.cache, err = s.readCacheSamples(ctx, projectID, start, end, input.groupByHour)
 		if err != nil {
 			return nil, err
 		}

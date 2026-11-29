@@ -24,6 +24,27 @@ type fingerprintCaptureDriver struct {
 	queries []string
 }
 
+func TestConsumptionDayVersionsMatchStoredFingerprints(t *testing.T) {
+	for _, zone := range []string{"Asia/Kolkata", "America/New_York"} {
+		location, err := time.LoadLocation(zone)
+		require.NoError(t, err)
+		start := time.Date(2026, 11, 1, 0, 0, 0, 0, location)
+		dates := []time.Time{start.AddDate(0, 0, 1), start}
+		var rows []*ent.StatisticsRevision
+		for _, project := range []int{0, 3, 8} {
+			rows = append(rows, &ent.StatisticsRevision{ProjectID: project, OccurredAt: time.Unix(0, 0), Version: "metadata"})
+			for i := range 52 {
+				hour := start.UTC().Truncate(time.Hour).Add(time.Duration(i) * time.Hour)
+				rows = append(rows, &ent.StatisticsRevision{ProjectID: project, OccurredAt: hour, Version: "v"})
+			}
+		}
+		versions := statisticsDayVersions(rows, dates, 5)
+		for i, date := range dates {
+			require.Equal(t, statisticsFingerprint(rows, date, date.AddDate(0, 0, 1), 5), versions[i], zone)
+		}
+	}
+}
+
 func (*fingerprintCaptureDriver) Dialect() string { return dialect.Postgres }
 
 func (d *fingerprintCaptureDriver) Query(ctx context.Context, query string, args, rows any) error {
