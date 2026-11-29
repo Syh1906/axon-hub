@@ -1063,7 +1063,7 @@ export const createColumns = (
         <DataTableColumnHeader fitContent column={column} title={t('channels.columns.upstreamBalance')} className='justify-center' />
       ),
       cell: ({ row }) => <ChannelUpstreamBalanceCell channel={row.original} />,
-      meta: { className: 'w-40 min-w-40 text-center' },
+      meta: { className: 'w-48 min-w-48 text-center' },
       enableSorting: false,
       enableHiding: true,
     },

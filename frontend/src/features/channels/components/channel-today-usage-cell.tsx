@@ -24,7 +24,7 @@ export function ChannelTodayUsageCell({ channel: source }: { channel: Channel })
           onClick={() => setOpen(true)}
           aria-expanded={open}
           aria-label={t('channels.todayUsage.detailsFor', { name: channel.name })}
-          className='flex flex-col gap-1 text-left text-xs whitespace-nowrap'
+          className='flex flex-col items-center gap-1 text-center text-xs whitespace-nowrap'
         >
           <span>{t('channels.todayUsage.requests', { count: usage.requestCount })}</span>
           <span className='text-muted-foreground'>

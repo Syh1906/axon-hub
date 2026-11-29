@@ -46,6 +46,7 @@ export function ChannelUpstreamBalanceCell({ channel: source }: { channel: Chann
   const pending = useUpstreamRefreshPending(channel.id);
   const state = channel.upstreamState;
   const summary = state?.balanceSummary;
+  const partialBalance = summary && !summary.complete && summary.balances.length > 0;
   const openDetails = () => {
     setCurrentRow(channel);
     setOpen('upstream');
@@ -61,39 +62,46 @@ export function ChannelUpstreamBalanceCell({ channel: source }: { channel: Chann
           ? formatBalance(singleQuota)
           : t('channels.accounts.notProvided');
   return (
-    <div className='flex w-36 flex-col items-center gap-1'>
-      <div className='flex w-full items-center justify-center gap-1'>
-        <Button variant='ghost' size='sm' className='min-w-0 truncate px-1 tabular-nums' onClick={openDetails} title={label}>
-          {label}
+    <div className='flex w-44 max-w-full min-w-0 flex-col items-center gap-1'>
+      <div
+        className={cn(
+          'relative flex max-w-full items-center justify-center',
+          channelPermissions.canWrite ? (partialBalance ? 'px-12' : 'px-8') : partialBalance && 'px-4'
+        )}
+      >
+        <Button variant='ghost' size='sm' className='min-w-0 shrink px-1 tabular-nums' onClick={openDetails} title={label}>
+          <span className='truncate'>{label}</span>
         </Button>
-        {summary && !summary.complete && summary.balances.length > 0 && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span tabIndex={0} aria-label={t('channels.accounts.partial')}>
-                <Info className='text-muted-foreground size-3' />
-              </span>
-            </TooltipTrigger>
-            <TooltipContent>
-              {t('channels.accounts.partialHint', {
-                known: summary.knownAccountCount,
-                total: summary.accountCount,
-                unassigned: summary.unassignedKeyCount,
-              })}
-            </TooltipContent>
-          </Tooltip>
-        )}
-        {channelPermissions.canWrite && (
-          <Button
-            variant='outline'
-            size='icon'
-            className='size-7 shrink-0'
-            disabled={pending || channel.status === 'archived'}
-            aria-label={t('channels.upstream.refresh')}
-            onClick={() => refresh.mutate({ channelIds: [channel.id], force: true, includeDisabled: true })}
-          >
-            <RefreshCw className={cn(pending && 'animate-spin')} />
-          </Button>
-        )}
+        <div className='absolute end-0 flex items-center gap-1'>
+          {partialBalance && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span tabIndex={0} aria-label={t('channels.accounts.partial')}>
+                  <Info className='text-muted-foreground size-3' />
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>
+                {t('channels.accounts.partialHint', {
+                  known: summary.knownAccountCount,
+                  total: summary.accountCount,
+                  unassigned: summary.unassignedKeyCount,
+                })}
+              </TooltipContent>
+            </Tooltip>
+          )}
+          {channelPermissions.canWrite && (
+            <Button
+              variant='outline'
+              size='icon'
+              className='size-7 shrink-0'
+              disabled={pending || channel.status === 'archived'}
+              aria-label={t('channels.upstream.refresh')}
+              onClick={() => refresh.mutate({ channelIds: [channel.id], force: true, includeDisabled: true })}
+            >
+              <RefreshCw className={cn(pending && 'animate-spin')} />
+            </Button>
+          )}
+        </div>
       </div>
       {singleQuota && <span className='text-muted-foreground text-xs'>{t('channels.upstream.kinds.QUOTA')}</span>}
       {state && state.keys.length > 1 && (
