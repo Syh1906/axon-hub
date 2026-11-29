@@ -1,5 +1,7 @@
 # 独立维护、同步上游与发版
 
+2026-11-29，云悠和泉哥已从 fork.29 更新至 [fork.30 精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.30)。两站用量统计和消耗排行榜的本周、本月、全部均已显示数据；从全部切回本周为 0.28～0.33 秒。泉哥首次打开部分周期超过 15 秒。[逐站计时与部署记录](../../fork-maintenance.md#rc1-fork30-用量周期切换渠道今日用量与旧账补算2026-11-29)
+
 2026-11-28，云悠、泉哥均从 fork.28 更新至 [fork.29 正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.29)。两站使用同一固定镜像摘要，请求日志页的加载、手动刷新和翻页通过生产验收。[部署与计时记录](request-log-diagnostics.md#双站上线与请求页实测)
 
 2026-11-26，云悠和泉哥均从 fork.27 更新至 [fork.28 正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.28)。本版统一请求计费显示，支持用量统计双成本对账，无需数据库迁移。两站的运行版本、镜像摘要、在途请求结果和旧账抽查见[维护台账](../../fork-maintenance.md)。
