@@ -108,8 +108,13 @@ func TestConsumptionHourBatchAttribution(t *testing.T) {
 					SetModelID("model-a").SetCacheTTLBucket("5m").SetWindowStart(end.Add(-5 * time.Minute)).SetWindowEnd(end).
 					SetSampleCount(int64(i + 1)).SetEligibleCount(1).SetTheoreticalTokens(100).SetObservedTokens(30).SaveX(f.ctx)
 			}
-			query := consumptionDayQuery{Version: 5, Project: f.project.ID, Start: at.Add(-30 * time.Minute), End: at.Add(2 * time.Hour),
-				Filter: ConsumptionFilter{Dimension: ConsumptionDimensionChannel, Metric: ConsumptionMetricCost, DailySnapshot: true}}
+			query := consumptionDayQuery{
+				Version: 5,
+				Project: f.project.ID,
+				Start:   at.Add(-30 * time.Minute),
+				End:     at.Add(2 * time.Hour),
+				Filter:  ConsumptionFilter{Dimension: ConsumptionDimensionChannel, Metric: ConsumptionMetricCost, DailySnapshot: true},
+			}
 			require.NoError(t, f.service.prepareConsumptionHours(f.ctx, query, &ent.ConsumptionSnapshot{}))
 			hours, err := f.service.consumptionHours(f.ctx, query, true)
 			require.NoError(t, err)

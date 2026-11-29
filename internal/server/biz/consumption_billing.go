@@ -15,13 +15,13 @@ const requestBillingVersion = 1
 
 // Parent billing samples are independent of model-level execution performance.
 type consumptionBillingTotals struct {
-	PricedRequests      int
-	PricedCost          float64
-	TokenPricedRequests int
-	TokenPricedCost     float64
-	PricedTokens        int64
-	UnpricedRequests    int
-	CacheRequests       int
+	PricedRequests      int     `json:"PricedRequests"`
+	PricedCost          float64 `json:"PricedCost"`
+	TokenPricedRequests int     `json:"TokenPricedRequests"`
+	TokenPricedCost     float64 `json:"TokenPricedCost"`
+	PricedTokens        int64   `json:"PricedTokens"`
+	UnpricedRequests    int     `json:"UnpricedRequests"`
+	CacheRequests       int     `json:"CacheRequests"`
 }
 
 func (total *consumptionBillingTotals) add(row consumptionGroup) {
