@@ -16,7 +16,12 @@ export type IncrementalScrollOptions = {
 };
 
 export function useIncrementalScroll(options: IncrementalScrollOptions) {
-  const containerRef = useRef<HTMLDivElement>(null);
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const attachContainer = useCallback((node: HTMLDivElement | null) => {
+    containerRef.current = node;
+    setContainer(node);
+  }, []);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const optionsRef = useRef(options);
   optionsRef.current = options;
@@ -116,8 +121,7 @@ export function useIncrementalScroll(options: IncrementalScrollOptions) {
   }, [clearTrim]);
 
   useEffect(() => {
-    const container = containerRef.current,
-      sentinel = sentinelRef.current;
+    const sentinel = sentinelRef.current;
     if (!container || !sentinel) return;
     const observer = new IntersectionObserver(
       ([entry]) => {
@@ -131,7 +135,7 @@ export function useIncrementalScroll(options: IncrementalScrollOptions) {
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [options.hasMore, options.fetching, options.error, options.resetKey]);
+  }, [container, options.hasMore, options.fetching, options.error, options.resetKey]);
 
-  return { containerRef, sentinelRef, onScroll, atTop, backToTop };
+  return { container, attachContainer, sentinelRef, onScroll, atTop, backToTop };
 }

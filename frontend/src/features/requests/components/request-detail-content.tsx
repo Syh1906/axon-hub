@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { useState, useCallback, useMemo, useEffect } from 'react';
 import { DashboardIcon } from '@radix-ui/react-icons';
 import { Copy, Clock, Key, Database, FileText, Layers, Download, Terminal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -69,18 +69,12 @@ export function RequestDetailContent({ requestId, projectId, previewRequest, isP
     : requestData;
   const routingDecision = requestData?.routingDecision ?? request?.routingDecision;
 
-  // Auto-select the appropriate request-body view once data is available:
-  // use the conversation view only when the body actually parses as a conversation.
-  // Only auto-adjust when the underlying request body changes, so manual toggles stick.
-  const lastAutoBodyRef = useRef<string>('');
+  const body = request?.requestBody;
+  const format = request?.format;
+  const conversation = useMemo(() => parseRequestConversation(body, format), [body, format]);
   useEffect(() => {
-    if (!request) return;
-    const bodyKey = JSON.stringify({ id: request?.id, body: request?.requestBody, format: request?.format });
-    if (bodyKey === lastAutoBodyRef.current) return;
-    lastAutoBodyRef.current = bodyKey;
-    const isConversation = !!parseRequestConversation(request.requestBody, request.format);
-    setRequestBodyView(isConversation ? 'conversation' : 'json');
-  }, [request?.id, request?.requestBody, request?.format]);
+    setRequestBodyView(conversation ? 'conversation' : 'json');
+  }, [request?.id, conversation]);
   const {
     data: executions,
     isLoading: isExecutionsLoading,
@@ -797,7 +791,7 @@ export function RequestDetailContent({ requestId, projectId, previewRequest, isP
                   </div>
                 </div>
                 {requestBodyView === 'conversation' ? (
-                  <RequestConversationViewer body={request.requestBody} format={request.format} />
+                  <RequestConversationViewer body={request.requestBody} data={conversation} />
                 ) : (
                   <div className='bg-muted/20 h-[500px] w-full overflow-auto rounded-lg border p-4'>
                     <JsonViewer data={request.requestBody} rootName='' defaultExpanded={true} expandDepth={JSON_VIEWER_EXPAND_DEPTH} hideArrayIndices={true} className='text-sm' />

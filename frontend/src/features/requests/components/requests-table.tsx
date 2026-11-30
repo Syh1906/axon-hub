@@ -415,7 +415,7 @@ export function RequestsTable({
         getColumnLabel={(id) => t(`requests.columns.${id}`, { defaultValue: id })}
       />
       <div
-        ref={scrolling.containerRef}
+        ref={scrolling.attachContainer}
         onScroll={scrolling.onScroll}
         data-testid='requests-scroll'
         style={{ overflowAnchor: 'none' }}
@@ -450,7 +450,7 @@ export function RequestsTable({
               ))}
             </TableHeader>
             <RequestsTableBody
-              table={table} containerRef={scrolling.containerRef} scroll={scroll} loading={loading} animate={animate}
+              table={table} container={scrolling.container} scroll={scroll} loading={loading} animate={animate}
               onHistoryBodyClick={handleHistoryBodyClick} onViewDetail={onViewDetail} onSessionFilter={onSessionFilter}
             />
           </Table>

@@ -1,5 +1,6 @@
-import { useCallback, type RefObject } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { useRetainRowHeights } from '@/hooks/use-retain-row-heights';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -20,36 +21,37 @@ export function UsageRequestTable({
   onSessionFilter,
   meta,
   channelVisible,
-  containerRef,
+  container,
   animate,
 }: {
   items: UsageRequest[];
   onSessionFilter: (id: string) => void;
   meta: SelfUsageMeta;
   channelVisible: boolean;
-  containerRef: RefObject<HTMLDivElement | null>;
+  container: HTMLDivElement | null;
   animate: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const getItemKey = useCallback((index: number) => items[index].id, [items]);
   const virtualizer = useVirtualizer({
     count: items.length,
-    getScrollElement: () => containerRef.current,
+    getScrollElement: () => container,
     getItemKey,
     estimateSize: () => 80,
     overscan: 8,
     scrollMargin: 40,
     useFlushSync: false,
   });
+  useRetainRowHeights(virtualizer);
   // A head refresh can scroll to zero before the virtualizer receives its scroll event.
   // Only compensate for measurements above the actual reading position.
-  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (row) => row.end <= (containerRef.current?.scrollTop ?? 0);
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (row) => row.end <= (container?.scrollTop ?? 0);
   const rows = virtualizer.getVirtualItems();
   const top = Math.max(0, (rows[0]?.start ?? 40) - 40);
   const bottom = Math.max(0, virtualizer.getTotalSize() - ((rows.at(-1)?.end ?? 40) - 40));
   const widths = channelVisible ? channelWidths : standardWidths;
   const colSpan = widths.length;
-  const date = new Intl.DateTimeFormat(i18n.language.startsWith('zh') ? 'zh-CN' : 'en-GB', {
+  const date = useMemo(() => new Intl.DateTimeFormat(i18n.language.startsWith('zh') ? 'zh-CN' : 'en-GB', {
     timeZone: meta.timezone,
     year: 'numeric',
     month: '2-digit',
@@ -58,7 +60,7 @@ export function UsageRequestTable({
     minute: '2-digit',
     second: '2-digit',
     hourCycle: 'h23',
-  });
+  }), [i18n.language, meta.timezone]);
   return (
     <Table className='table-fixed [&_td]:whitespace-nowrap' style={{ minWidth: widths.reduce((total, width) => total + width, 0) }}>
       <colgroup>

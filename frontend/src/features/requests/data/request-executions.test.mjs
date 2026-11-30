@@ -105,9 +105,10 @@ test('空执行列表仍然通过，缺失必要字段或状态错误仍然拒�
   assert.equal(schemas.requestExecutionSchema.safeParse({ ...execution, status: 'unknown' }).success, false);
 });
 
-function requestQueries(canViewChannels, onRequest, onError) {
+function requestQueries(canViewChannels, onRequest, onError, visible = true, queryClient = {}) {
   const requests = loadModule('./requests.ts', {
-    '@tanstack/react-query': { useQuery: (options) => options },
+    '@tanstack/react-query': { useQuery: (options) => options, useQueryClient: () => queryClient },
+    '@/hooks/use-page-visible': { usePageVisible: () => visible },
     '@/gql/graphql': { graphqlRequest: onRequest },
     'react-i18next': { useTranslation: () => ({ t: (key) => key }) },
     '@/stores/projectStore': { useSelectedProjectId: () => 'selected-project' },
@@ -215,3 +216,48 @@ for (const canViewChannels of [false, true]) {
     });
   }
 }
+
+test('诊断按本次读取的请求状态刷新，隐藏页面和终态均停止', async () => {
+  for (const visible of [true, false]) {
+    for (const status of ['pending', 'processing', 'completed', 'failed', 'canceled']) {
+      const { useRequestExecutions, useRequest } = requestQueries(true, async (document) => {
+        assert.match(document, /on Request\s*{\s*status\s+executions/);
+        return { node: { status, executions: connection() } };
+      }, assert.fail, visible);
+      const executions = useRequestExecutions('request-1', {}, { live: true });
+      const data = await executions.queryFn({ signal: new AbortController().signal });
+      const active = visible && (status === 'pending' || status === 'processing');
+      assert.equal(executions.refetchInterval({ state: { data } }), active ? 3000 : false);
+      assert.equal(useRequest('request-1').refetchInterval({ state: { data: { status } } }), active ? 2000 : false);
+      assert.equal(useRequestExecutions('request-1').refetchInterval({ state: { data } }), false);
+    }
+  }
+});
+
+test('详情轮询复用正文，状态变化时读取当前阶段的正文', async () => {
+  let status = 'pending';
+  let previous;
+  const reads = [];
+  const { useRequest } = requestQueries(true, async (document) => {
+    const full = document.includes('query GetRequestDetail(');
+    reads.push(full ? 'body' : 'status');
+    return { node: {
+      id: 'request-1', createdAt: execution.createdAt, updatedAt: execution.updatedAt,
+      source: 'api', modelID: 'test-model', stream: false, status,
+      ...(full && { requestBody: { stage: status } }),
+    } };
+  }, assert.fail, true, { getQueryData: () => previous });
+  const options = useRequest('request-1');
+  const fetch = async () => { previous = await options.queryFn({ signal: new AbortController().signal }); };
+  await fetch();
+  await fetch();
+  assert.deepEqual(previous.requestBody, { stage: 'pending' });
+  status = 'processing';
+  await fetch();
+  await fetch();
+  assert.deepEqual(previous.requestBody, { stage: 'processing' });
+  status = 'completed';
+  await fetch();
+  assert.deepEqual(previous.requestBody, { stage: 'completed' });
+  assert.deepEqual(reads, ['body', 'status', 'status', 'body', 'status', 'status', 'body']);
+});

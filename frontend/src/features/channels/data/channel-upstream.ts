@@ -108,25 +108,26 @@ export function useRefreshChannelUpstreams() {
   });
 }
 
-export function useRefreshUpstreamOnPage(channelIds: string[], canWrite: boolean) {
+export function useRefreshUpstreamOnPage(channelIds: string[], readyIds: ReadonlySet<string>, canWrite: boolean) {
   const queryClient = useQueryClient();
-  const refresh = useRefreshChannelUpstreams();
-  const lastPage = useRef('');
-  const signature = channelIds.join('|');
-  const mutate = refresh.mutate;
+  const { mutate, isPending } = useRefreshChannelUpstreams();
+  const lastPage = useRef<string[]>([]);
+  const waiting = useRef(new Set<string>());
   useEffect(() => {
-    if (!signature) {
-      lastPage.current = '';
-      return;
+    if (lastPage.current !== channelIds) {
+      const current = new Set(channelIds);
+      for (const id of waiting.current) if (!current.has(id)) waiting.current.delete(id);
+      for (const id of channelsNeedingPageRefresh(lastPage.current, channelIds)) waiting.current.add(id);
+      lastPage.current = channelIds;
     }
-    if (!canWrite || lastPage.current === signature) return;
-    const channelIds = channelsWithoutPendingRefresh(queryClient,
-      channelsNeedingPageRefresh(lastPage.current ? lastPage.current.split('|') : [], signature.split('|')));
-    lastPage.current = signature;
-    // The server checks due times. Start after the list snapshot is available,
-    // without waiting for each row's upstream request to finish rendering.
-    if (channelIds.length > 0) mutate({ channelIds, silent: true, reuseSnapshot: true });
-  }, [canWrite, signature, mutate, queryClient]);
+    if (!canWrite || isPending) return;
+    // 单批快照失败只延后该批；已成功的渠道沿用原有刷新并发上限。
+    const ready = [...waiting.current].filter((id) => readyIds.has(id));
+    if (!ready.length) return;
+    for (const id of ready) waiting.current.delete(id);
+    const ids = channelsWithoutPendingRefresh(queryClient, ready);
+    if (ids.length) mutate({ channelIds: ids, silent: true, reuseSnapshot: true });
+  }, [channelIds, readyIds, canWrite, isPending, mutate, queryClient]);
 }
 
 export function useSaveChannelUpstream(channelId: string) {

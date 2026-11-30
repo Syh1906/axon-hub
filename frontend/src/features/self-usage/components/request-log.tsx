@@ -234,7 +234,7 @@ export function RequestLog({
         )}
         {(result.isPending || scopeMismatch || !expectedScope) && <p role='status'>{t('selfUsage.loading')}</p>}
         <div
-          ref={scrolling.containerRef}
+          ref={scrolling.attachContainer}
           onScroll={scrolling.onScroll}
           className='relative max-h-[70vh] overflow-auto [overflow-anchor:none]'
           role='region'
@@ -247,7 +247,7 @@ export function RequestLog({
               items={displayed}
               meta={meta}
               channelVisible={data.channelVisible}
-              containerRef={scrolling.containerRef}
+              container={scrolling.container}
               animate={animate}
             />
           )}

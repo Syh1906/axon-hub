@@ -281,7 +281,7 @@ export function ChannelsTable({
       />
       <p className='text-muted-foreground mt-2 text-xs'>{t('channels.routing.clickHint')}</p>
       <div
-        ref={scrolling.containerRef}
+        ref={scrolling.attachContainer}
         onScroll={scrolling.onScroll}
         data-testid='channels-scroll'
         style={{ overflowAnchor: 'none' }}
@@ -312,7 +312,7 @@ export function ChannelsTable({
             </TableHeader>
             <ChannelsTableBody
               table={table}
-              containerRef={scrolling.containerRef}
+              container={scrolling.container}
               loading={loading}
               pageSize={pageSize}
               getApiFormatLabel={getApiFormatLabel}

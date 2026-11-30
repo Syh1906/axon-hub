@@ -1,5 +1,11 @@
 # Request log and execution diagnostics maintenance record
 
+## Browser refresh changes (rc1-fork.31)
+
+The request list keeps measured heights for the rows in its loaded window. Rows that remain in the list reuse their measurements across page changes. Heights for evicted requests are discarded. Sequential insertion runs only while new rows are queued. Hiding the tab drains the queue to the latest list.
+
+Request details check pending and processing requests every two seconds. The routing and error panels read the parent request status with each execution page and refresh every three seconds until that read returns a terminal status. Both timers pause while the tab is hidden.
+
 ## Loading and refreshing the request list (rc1-fork.29, 2026-11-28)
 
 PostgreSQL looks for the previous adopted execution in the same project and session, starting with the preceding 128 request IDs. If this range has no eligible execution, it searches older history. An unchanged channel means reuse. Only a channel switch requires checking whether the new channel was used earlier in the session.

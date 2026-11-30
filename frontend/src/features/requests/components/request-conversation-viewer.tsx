@@ -8,12 +8,12 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { getPayloadState } from '../utils/payload-state';
-import { parseRequestConversation, type ConversationData, type ConversationMessage, type ConversationTool } from '../utils/request-conversation';
+import { type ConversationData, type ConversationMessage, type ConversationTool } from '../utils/request-conversation';
 import { PayloadNotice } from './request-payload-viewer';
 
 interface RequestConversationViewerProps {
   body?: any;
-  format?: string;
+  data: ConversationData | null;
   className?: string;
 }
 
@@ -433,9 +433,8 @@ function Stat({ label, value, jumpId, onJump }: { label: string; value: React.Re
   );
 }
 
-export function RequestConversationViewer({ body, format, className }: RequestConversationViewerProps) {
+export function RequestConversationViewer({ body, data, className }: RequestConversationViewerProps) {
   const { t } = useTranslation();
-  const data: ConversationData | null = useMemo(() => parseRequestConversation(body, format), [body, format]);
 
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('');

@@ -3,6 +3,7 @@ import { graphqlRequest } from '@/gql/graphql';
 import { useTranslation } from 'react-i18next';
 import { useSelectedProjectId } from '@/stores/projectStore';
 import { useAuthStore } from '@/stores/authStore';
+import { usePageVisible } from '@/hooks/use-page-visible';
 import { useCursorList } from '@/hooks/use-cursor-list';
 import { useErrorHandler } from '@/hooks/use-error-handler';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -331,6 +332,7 @@ function buildRequestExecutionsQuery(permissions: { canViewChannels: boolean }, 
     ) {
       node(id: $requestID) {
         ... on Request {
+          status
           executions(first: $first, after: $after, orderBy: $orderBy, where: $where) {
             edges {
               node {
@@ -550,6 +552,10 @@ export function useRequests(
   });
 }
 
+function requestIsActive(status?: Request['status']) {
+  return status === 'pending' || status === 'processing';
+}
+
 export function useRequest(
   id: string,
   options?: {
@@ -560,6 +566,7 @@ export function useRequest(
     payload?: 'all' | 'request' | 'response';
   }
 ) {
+  const visible = usePageVisible();
   const { handleError } = useErrorHandler();
   const { t } = useTranslation();
   const permissions = useRequestPermissions();
@@ -579,7 +586,7 @@ export function useRequest(
       try {
         const headers = projectId ? { 'X-Project-ID': projectId } : undefined;
         const previousRequest = queryClient.getQueryData<Request>(queryKey);
-        const shouldUseLightweightPolling = includePayload && previousRequest?.status === 'processing';
+        const shouldUseLightweightPolling = includePayload && requestIsActive(previousRequest?.status);
 
         const query =
           !includePayload || shouldUseLightweightPolling
@@ -597,7 +604,7 @@ export function useRequest(
           return parsedRequest;
         }
 
-        if (parsedRequest.status !== 'processing') {
+        if (parsedRequest.status !== previousRequest?.status) {
           const fullData = await graphqlRequest<{ node: Request }>(buildRequestDetailQuery(permissions, payload), { id }, headers, { signal });
           if (!fullData.node) {
             throw new Error('Request not found');
@@ -622,11 +629,11 @@ export function useRequest(
     },
     enabled: enabled && !!id,
     refetchInterval: (query) => {
-      if (options?.disableAutoRefresh) {
+      if (!visible || options?.disableAutoRefresh) {
         return false;
       }
 
-      return query.state.data?.status === 'processing' ? 2000 : false;
+      return requestIsActive(query.state.data?.status) ? 2000 : false;
     },
   });
 }
@@ -668,8 +675,9 @@ export function useRequestExecutions(
     orderBy?: { field: 'CREATED_AT'; direction: 'ASC' | 'DESC' };
     where?: Record<string, any>;
   },
-  options?: { projectId?: string | null; includePayload?: boolean; enabled?: boolean }
+  options?: { projectId?: string | null; includePayload?: boolean; enabled?: boolean; live?: boolean }
 ) {
+  const visible = usePageVisible();
   const { handleError } = useErrorHandler();
   const { t } = useTranslation();
   const permissions = useRequestPermissions();
@@ -688,8 +696,8 @@ export function useRequestExecutions(
           requestID,
           ...variables,
         };
-        const data = await graphqlRequest<{ node: { executions: RequestExecutionConnection } }>(query, finalVariables, headers, { signal });
-        return requestExecutionConnectionSchema.parse(data?.node?.executions);
+        const data = await graphqlRequest<{ node: { status: Request['status']; executions: RequestExecutionConnection } }>(query, finalVariables, headers, { signal });
+        return { ...requestExecutionConnectionSchema.parse(data?.node?.executions), requestStatus: data.node.status };
       } catch (error) {
         if (signal.aborted) throw error;
         handleError(error, t('common.errors.internalServerError'));
@@ -697,5 +705,7 @@ export function useRequestExecutions(
       }
     },
     enabled: !!requestID && (options?.enabled ?? true),
+    refetchInterval: (query) => visible && options?.live && requestIsActive(query.state.data?.requestStatus) ? 3000 : false,
+    refetchIntervalInBackground: false,
   });
 }

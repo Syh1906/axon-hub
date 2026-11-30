@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { useRetainRowHeights } from '@/hooks/use-retain-row-heights';
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, CornerDownRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
@@ -147,6 +148,7 @@ export function ConsumptionTable({
     scrollMargin: 58,
     useFlushSync: false,
   });
+  useRetainRowHeights(virtualizer);
   const items = virtualizer.getVirtualItems();
   const lastVisible = items.at(-1)?.index ?? -1;
   useEffect(() => {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { AlertCircle, CheckCircle2, Copy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -43,7 +43,7 @@ export function RequestDiagnostics({
   const query = useRequestExecutions(
     request.id,
     { first: 50, after, orderBy: { field: 'CREATED_AT', direction: 'DESC' } },
-    { projectId, includePayload: false }
+    { projectId, includePayload: false, live: true }
   );
   const executions = [...previous, ...(query.data?.edges.map((edge) => edge.node) ?? [])];
   const sessionExecutionID = request.sessionExecution?.id;
@@ -79,13 +79,6 @@ export function RequestDiagnostics({
       toast.error(t('common.errors.copyFailed'));
     }
   };
-  useEffect(() => {
-    if (!query.data || request.status === 'completed' || request.status === 'failed' || request.status === 'canceled') return;
-    const timer = setInterval(() => {
-      void query.refetch();
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [request.status, query.refetch, query.data]);
 
   if ((query.isPending && !executions.length) || (loadSessionExecution && sessionQuery.isFetching && !sessionExecution)) {
     return <p role='status'>{t('common.loading')}</p>;

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { ChevronLeft, ChevronRight, ExternalLink, FileText, ChevronsDownUp, ChevronsUpDown, Copy, Terminal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -132,32 +132,26 @@ export function RequestBodyDrawer({
   });
 
   // Keep previous request data visible while loading the next one.
+  const [curlCommand, setCurlCommand] = useState<string | null>(null);
   const displayedRequestRef = useRef<Request | null>(null);
   useEffect(() => {
     if (!open) {
       displayedRequestRef.current = null;
+      setCurlCommand(null);
       setAllRequests([]);
     }
   }, [open]);
   if (open && request) displayedRequestRef.current = request;
   const displayedRequest = displayedRequestRef.current;
 
-  // Use the conversation view only when the body actually parses as a conversation.
-  // Only auto-adjust when the underlying request body changes, so manual toggles stick.
-  const lastAutoBodyRef = useRef<string>('');
+  const body = displayedRequest?.requestBody;
+  const format = displayedRequest?.format;
+  const conversation = useMemo(() => parseRequestConversation(body, format), [body, format]);
   useEffect(() => {
-    if (!displayedRequest) return;
-    const bodyKey = JSON.stringify({ id: displayedRequest?.id, body: displayedRequest?.requestBody, format: displayedRequest?.format });
-    if (bodyKey === lastAutoBodyRef.current) return;
-    lastAutoBodyRef.current = bodyKey;
-    const isConversation = !!parseRequestConversation(displayedRequest.requestBody, displayedRequest.format);
-    setRequestBodyView(isConversation ? 'conversation' : 'json');
-  }, [displayedRequest?.id, displayedRequest?.requestBody, displayedRequest?.format]);
+    setRequestBodyView(conversation ? 'conversation' : 'json');
+  }, [displayedRequest?.id, conversation]);
 
   // ── copy / curl ───────────────────────────────────────────────────────────
-  const [showCurlPreview, setShowCurlPreview] = useState(false);
-  const [curlCommand, setCurlCommand] = useState('');
-
   const copyBody = useCallback(
     async (data: any) => {
       let text: string;
@@ -181,7 +175,6 @@ export function RequestBodyDrawer({
     if (!displayedRequest) return;
     const curl = generateRequestCurl(displayedRequest.requestHeaders, displayedRequest.requestBody, displayedRequest.format as any);
     setCurlCommand(curl);
-    setShowCurlPreview(true);
   }, [displayedRequest]);
 
   // List-level data (always available, no loading flash).
@@ -413,7 +406,7 @@ export function RequestBodyDrawer({
                   {requestBodyView === 'conversation' ? (
                     <ScrollArea className='bg-muted/20 h-full w-full rounded-lg border p-4'>
                       {displayedRequest.requestBody ? (
-                        <RequestConversationViewer body={displayedRequest.requestBody} format={displayedRequest.format} />
+                        <RequestConversationViewer body={displayedRequest.requestBody} data={conversation} />
                       ) : (
                         <div className='flex h-32 items-center justify-center'>
                           <p className='text-muted-foreground text-sm'>{t('requests.drawer.noRequestBody')}</p>
@@ -488,7 +481,7 @@ export function RequestBodyDrawer({
           ) : null}
         </div>
       </SheetContent>
-      <CurlPreviewDialog open={showCurlPreview} onOpenChange={setShowCurlPreview} curlCommand={curlCommand} />
+      <CurlPreviewDialog open={curlCommand !== null} onOpenChange={(next) => { if (!next) setCurlCommand(null); }} curlCommand={curlCommand ?? ''} />
     </Sheet>
   );
 }

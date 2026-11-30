@@ -1,10 +1,12 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { flexRender, type Row, type Table } from '@tanstack/react-table';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { useRetainRowHeights } from '@/hooks/use-retain-row-heights';
 import { useTranslation } from 'react-i18next';
 import type { IncrementalScrollOptions } from '@/hooks/use-incremental-scroll';
 import { TableBody, TableCell, TableRow } from '@/components/ui/table';
 import { TableSkeleton } from '@/components/ui/table-skeleton';
+import { useChannelControlViewport } from '../context/channel-controls-context';
 import type { Channel } from '../data/schema';
 import { ChannelExpandedRow } from './channel-expanded-row';
 
@@ -46,14 +48,14 @@ const ChannelRows = memo(function ChannelRows({
 
 export function ChannelsTableBody({
   table,
-  containerRef,
+  container,
   loading,
   pageSize,
   getApiFormatLabel,
   scroll,
 }: {
   table: Table<Channel>;
-  containerRef: RefObject<HTMLDivElement | null>;
+  container: HTMLDivElement | null;
   loading?: boolean;
   pageSize: number;
   getApiFormatLabel: (format?: string) => string;
@@ -64,14 +66,17 @@ export function ChannelsTableBody({
   const getItemKey = useCallback((index: number) => rows[index].id, [rows]);
   const virtualizer = useVirtualizer({
     count: rows.length,
-    getScrollElement: () => containerRef.current,
+    getScrollElement: () => container,
     getItemKey,
     estimateSize: () => 88,
     overscan: 6,
     scrollMargin: 40,
     useFlushSync: false,
   });
+  useRetainRowHeights(virtualizer);
   const items = virtualizer.getVirtualItems();
+  useChannelControlViewport(rows, items[0]?.index ?? 0, items.at(-1)?.index ?? -1);
+  const measurements = virtualizer.measurementsCache;
   const windowPosition = useRef<{
     firstId?: string;
     starts: Map<string, number>;
@@ -79,9 +84,8 @@ export function ChannelsTableBody({
     resetKey: string;
   } | null>(null);
   useLayoutEffect(() => {
-    const container = containerRef.current;
     if (!container) return;
-    const starts = new Map(rows.map((row, index) => [row.id, virtualizer.measurementsCache[index]?.start ?? 40]));
+    const starts = new Map(rows.map((row, index) => [row.id, measurements[index]?.start ?? 40]));
     const previous = windowPosition.current;
     const firstId = rows[0]?.id;
     if (
@@ -104,30 +108,29 @@ export function ChannelsTableBody({
       if (shift) virtualizer.scrollToOffset(Math.max(0, container.scrollTop + shift));
     }
     windowPosition.current = { firstId, starts, hasPrevious: scroll.hasPrevious, resetKey: scroll.resetKey };
-  });
+  }, [rows, measurements, container, scroll.resetKey, scroll.hasPrevious, virtualizer]);
   const lastIndex = items.at(-1)?.index ?? -1;
   useEffect(() => {
     // A cache window change can leave one render with the previous virtual range.
     // Read the actual viewport before starting another page request.
-    const container = containerRef.current;
     const nearBottom = !!container && container.scrollHeight - container.scrollTop - container.clientHeight < 400;
     if (rows.length > 0 && lastIndex >= rows.length - 3 && nearBottom && scroll.hasMore && !scroll.fetching && !scroll.error)
       scroll.onLoadMore();
-  }, [lastIndex, rows.length, scroll.hasMore, scroll.fetching, scroll.error, scroll.onLoadMore]);
+  }, [container, lastIndex, rows.length, scroll.hasMore, scroll.fetching, scroll.error, scroll.onLoadMore]);
   const firstIndex = items[0]?.index ?? -1;
   useEffect(() => {
     if (
       rows.length > 0 &&
       firstIndex >= 0 &&
       firstIndex < 3 &&
-      (containerRef.current?.scrollTop ?? Infinity) < 180 &&
+      (container?.scrollTop ?? Infinity) < 180 &&
       scroll.hasPrevious &&
       !scroll.fetching &&
       !scroll.error
     ) {
       scroll.onLoadPrevious?.();
     }
-  }, [firstIndex, rows.length, scroll.hasPrevious, scroll.fetching, scroll.error, scroll.onLoadPrevious]);
+  }, [container, firstIndex, rows.length, scroll.hasPrevious, scroll.fetching, scroll.error, scroll.onLoadPrevious]);
   const columnCount = table.getVisibleLeafColumns().length;
   const top = Math.max(0, (items[0]?.start ?? 40) - 40);
   const bottom = Math.max(0, virtualizer.getTotalSize() - ((items.at(-1)?.end ?? 40) - 40));

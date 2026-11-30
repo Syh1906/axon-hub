@@ -1,6 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { getMaxSequentialAnimatedItems, planAnimatedListUpdate } from './animated-list';
-import useInterval from './useInterval';
 
 const MAX_ITEMS = 50;
 const parsedInterval = parseInt(import.meta.env.VITE_REQUESTS_ANIMATION_INTERVAL, 10);
@@ -13,14 +12,14 @@ export function useAnimatedList<T extends { id: string | number; createdAt: Date
   pageSize: number = MAX_ITEMS,
   resetKey?: string
 ) {
-  const dataSignature = useMemo(() => data.map((item) => `${item.id}:${new Date(item.createdAt).getTime()}`).join('|'), [data]);
+  const dataSignature = useMemo(() => animateUpdates ? data.map((item) => `${item.id}:${new Date(item.createdAt).getTime()}`).join('|') : '', [data, animateUpdates]);
 
   const [displayedData, setDisplayedData] = useState<T[]>(() => (animateUpdates ? data : []));
   const wasAnimatingRef = useRef(animateUpdates);
   const queueRef = useRef<T[]>([]);
   const prevResetKeyRef = useRef(resetKey);
   const prevDataSignatureRef = useRef(dataSignature);
-  const prevDataIdsRef = useRef(data.map((item) => item.id));
+  const prevDataIdsRef = useRef<T['id'][]>([]);
   const pendingResetDataSignatureRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -33,10 +32,10 @@ export function useAnimatedList<T extends { id: string | number; createdAt: Date
       prevResetKeyRef.current = resetKey;
       pendingResetDataSignatureRef.current = null;
       prevDataSignatureRef.current = dataSignature;
-      prevDataIdsRef.current = data.map((item) => item.id);
+      prevDataIdsRef.current = [];
       return;
     }
-    if (startedAnimating) {
+    if (startedAnimating || document.visibilityState === 'hidden') {
       prevResetKeyRef.current = resetKey;
       pendingResetDataSignatureRef.current = null;
       setDisplayedData(data);
@@ -87,26 +86,30 @@ export function useAnimatedList<T extends { id: string | number; createdAt: Date
           const newItem = newDataMap.get(item.id);
           return newItem ? newItem : item;
         });
-        return updatedDisplayed;
+        return updatedDisplayed.every((item, index) => item === currentDisplayed[index]) ? currentDisplayed : updatedDisplayed;
       });
     }
     prevDataSignatureRef.current = dataSignature;
-  }, [data, animateUpdates, pageSize, resetKey]);
 
-  useInterval(
-    () => {
-      if (queueRef.current.length > 0) {
-        const nextItem = queueRef.current.shift();
-        if (nextItem) {
-          setDisplayedData((prev) => {
-            const newData = [nextItem, ...prev];
-            return newData.slice(0, pageSize);
-          });
-        }
-      }
-    },
-    animateUpdates ? ANIMATION_INTERVAL : null
-  );
+    if (!queueRef.current.length) return;
+    const stop = () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden') return;
+      stop();
+      queueRef.current = [];
+      setDisplayedData(data);
+    };
+    const timer = setInterval(() => {
+      const next = queueRef.current.shift();
+      if (next) setDisplayedData((previous) => [next, ...previous].slice(0, pageSize));
+      if (!queueRef.current.length) stop();
+    }, ANIMATION_INTERVAL);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return stop;
+  }, [data, dataSignature, animateUpdates, pageSize, resetKey]);
 
   // 平稳更新和历史加载直接呈现查询结果，避免先渲染旧列表再由 effect 补一轮。
   return animateUpdates && wasAnimatingRef.current && resetKey === prevResetKeyRef.current ? displayedData : data;
