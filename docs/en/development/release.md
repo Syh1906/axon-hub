@@ -1,5 +1,7 @@
 # Independent releases and upstream maintenance
 
+On November 30, 2026, Yunyou and Quange upgraded from the fork.30 snapshot to the [fork.31 image-only release](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.31). Both sites run commit `3cf98a63`, which fixes billing for interrupted Sub2API streams. [Pinned image digest and deployment checks](../../fork-maintenance.md#rc1-fork31-中断请求结算浏览器内存与后台刷新2026-11-30)
+
 On November 29, 2026 (Singapore time), Yunyou and Quange upgraded from fork.29 to the [fork.30 image-only release](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.30). Both sites displayed week, month and all-time results on the project usage page and consumption leaderboard. Switching from all time back to the week took 0.28–0.33 seconds. Some periods took over 15 seconds to display on first access at Quange. [Per-site timings and deployment record](../../fork-maintenance.md#rc1-fork30-用量周期切换渠道今日用量与旧账补算2026-11-29)
 
 On November 28, 2026 (Singapore time), Yunyou and Quange upgraded from fork.28 to the [fork.29 release](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.29) using the same pinned image digest. Signed-in request-page reload, manual refresh and pagination passed on both sites. [Deployment and timings](request-log-diagnostics.md#production-deployment-and-request-page-measurements)
