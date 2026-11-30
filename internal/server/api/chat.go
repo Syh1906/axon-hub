@@ -121,8 +121,10 @@ func (handlers *ChatCompletionHandlers) ChatCompletionWithRequest(c *gin.Context
 	processCtx := ctx
 	var abortUpstream context.CancelFunc
 	if evaluator != nil {
-		processCtx, abortUpstream = context.WithCancel(ctx)
-		defer abortUpstream()
+		var stop context.CancelCauseFunc
+		processCtx, stop = context.WithCancelCause(ctx)
+		abortUpstream = func() { stop(errors.New("stream stopped by safeguards")) }
+		defer stop(nil)
 	}
 	result, err := handlers.ChatCompletionOrchestrator.Process(processCtx, genericReq)
 	defer reportRequestTiming(ctx, clock, result.RequestID, err != nil)

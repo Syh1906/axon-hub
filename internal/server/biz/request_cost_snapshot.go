@@ -72,7 +72,7 @@ func captureRequestCostSnapshot(ctx context.Context, db *ent.Client, ch *Channel
 		snapshot.KeyRef, snapshot.KeyLabel = upstream.KeyRef(key), upstream.MaskKey(key)
 		if settings.Enabled && settings.CostMode == objects.ChannelCostModeUpstream {
 			var err error
-			upstreamSnapshot, err = loadRequestUpstreamSnapshot(ctx, db, ch.Channel, key)
+			upstreamSnapshot, err = loadRequestUpstreamSnapshot(ctx, db, ch.Channel, snapshot.KeyRef)
 			if err != nil {
 				log.Warn(ctx, "load selected key rate; using manual estimate", log.Int("channel_id", ch.ID), log.Cause(err))
 			}

@@ -12,6 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/looplj/axonhub/llm/auth"
 	"github.com/looplj/axonhub/llm/httpclient"
+	"github.com/looplj/axonhub/llm/streams"
 	"github.com/looplj/axonhub/llm/transformer/shared"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -78,12 +79,19 @@ func TestTransportFollowsClientAndCapability(t *testing.T) {
 				}
 				client := httpclient.NewHttpClientWithClient(srv.Client())
 				defer client.CloseIdleConnections()
-				stream, err := out.CustomizeExecutor(client).DoStream(ctx, &httpclient.Request{Method: "POST", URL: srv.URL + "/responses", Body: []byte(`{"model":"test","input":"hello","stream":true}`), Headers: make(http.Header)})
+				req := &httpclient.Request{Method: "POST", URL: srv.URL + "/responses", Body: []byte(`{"model":"test","input":"hello","stream":true}`), Headers: make(http.Header)}
+				calls := 0
+				req.RunResponsesHTTPStream = func(ctx context.Context, r *httpclient.Request, send httpclient.StreamFunc) (streams.Stream[*httpclient.StreamEvent], error) {
+					calls++
+					return send(ctx, r)
+				}
+				stream, err := out.CustomizeExecutor(client).DoStream(ctx, req)
 				require.NoError(t, err)
 				for stream.Next() {
 				}
 				require.NoError(t, stream.Err())
 				require.NoError(t, stream.Close())
+				require.Equal(t, int(httpCalls.Load()), calls)
 				if enabled && clientWS {
 					require.Equal(t, int32(1), wsCalls.Load())
 					require.Zero(t, httpCalls.Load())

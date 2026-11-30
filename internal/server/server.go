@@ -106,10 +106,14 @@ func (srv *Server) Shutdown(ctx context.Context) error {
 	if srv.lifetime != nil {
 		srv.lifetime.Shutdown(context.Cause(ctx))
 	}
-	if srv.server == nil {
-		return nil
+	var err error
+	if srv.server != nil {
+		err = srv.server.Shutdown(ctx)
 	}
-	return srv.server.Shutdown(ctx)
+	if srv.lifetime != nil {
+		err = errors.Join(err, srv.lifetime.WaitDetached(ctx))
+	}
+	return err
 }
 
 func Run(opts ...fx.Option) {

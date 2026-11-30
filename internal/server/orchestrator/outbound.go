@@ -70,6 +70,7 @@ type OutboundPersistentStream struct {
 	state           *PersistenceState
 	terminalTracker *StreamTerminalTracker
 	lifecycle       *streamLifecycle
+	meter           *responsesAttemptMeter
 }
 
 var _ streams.Stream[*httpclient.StreamEvent] = (*OutboundPersistentStream)(nil)
@@ -107,6 +108,7 @@ func NewOutboundPersistentStream(
 		state:              state,
 		terminalTracker:    NewStreamTerminalTrackerForRequest(request),
 		lifecycle:          streamLifecycleFromContext(ctx),
+		meter:              state.responsesMeter,
 	}
 	if s.lifecycle != nil {
 		s.lifecycle.trackAttempt(s)
@@ -225,6 +227,12 @@ func (ts *OutboundPersistentStream) Close() error {
 		defer ts.releaseHistory()
 		if ts.lifecycle != nil {
 			ts.collectTail()
+		}
+		if ts.meter != nil && !ts.meter.detached.Load() {
+			if err := ts.meter.saveFinal(ts.ctx); err != nil {
+				ts.persistenceErr = errors.Join(ts.persistenceErr, err)
+				log.Warn(ts.ctx, "保存本次执行的最终用量失败", log.Int("execution_id", ts.meter.executionID), log.Cause(err))
+			}
 		}
 		ts.closeErr = errors.Join(ts.finalizeClose(), ts.persistenceErr)
 	})
@@ -510,7 +518,7 @@ func (ts *OutboundPersistentStream) persistAggregatedResponse(ctx context.Contex
 	costState.RawProviderRequest = ts.rawProviderRequest
 	captureImageCostEvidence(ctx, &costState, responseBody)
 	if usage := meta.Usage; usage != nil && accountingMayBeFinal(ts.apiFormat, meta, sourceEnd) || biz.NeedsUsageLogWithoutTokens(ts.requestExec.CostSnapshot) {
-		_, err := ts.UsageLogService.CreateUsageLogForAttempt(ctx, ts.request, ts.requestExec, usage, ts.state.budgetUnreserved)
+		err := ts.saveStreamUsage(ctx, usage)
 		if err != nil {
 			log.Warn(ctx, "Failed to create usage log from request", log.Cause(err))
 			ts.persistenceErr = errors.Join(ts.persistenceErr, err)
@@ -1402,7 +1410,18 @@ func (ts *OutboundPersistentStream) persistPartialUsage(ctx context.Context, bod
 	costState.RequestExec = ts.requestExec
 	costState.RawProviderRequest = ts.rawProviderRequest
 	captureImageCostEvidence(ctx, &costState, body)
-	if _, err := ts.UsageLogService.CreateUsageLogForAttempt(ctx, ts.request, ts.requestExec, meta.Usage, ts.state.budgetUnreserved); err != nil {
+	if err := ts.saveStreamUsage(ctx, meta.Usage); err != nil {
 		log.Warn(ctx, "settle failed stream usage", log.Cause(err))
 	}
+}
+
+func (ts *OutboundPersistentStream) saveStreamUsage(ctx context.Context, usage *llm.Usage) error {
+	if ts.meter != nil && (ts.meter.final.Load() != nil || ts.meter.detached.Load() ||
+		ts.lifecycle.downstream.Err() != nil || ts.lifecycle.DeliveryError() != nil) {
+		return nil
+	}
+	return ts.meter.settle(func() error {
+		_, err := ts.UsageLogService.CreateUsageLogForAttempt(ctx, ts.request, ts.requestExec, usage, ts.state.budgetUnreserved)
+		return err
+	})
 }

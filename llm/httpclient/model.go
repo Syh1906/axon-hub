@@ -12,6 +12,8 @@ import (
 	"github.com/looplj/axonhub/llm/streams"
 )
 
+type StreamFunc func(context.Context, *Request) (streams.Stream[*StreamEvent], error)
+
 // Request represents a generic HTTP request that can be adapted to different providers.
 type Request struct {
 	BodyReadAt time.Time `json:"-"`
@@ -77,6 +79,8 @@ type Request struct {
 	OnFirstResponseByte func(time.Time) `json:"-"`
 	// OnTransportSelected records the actual upstream protocol without credentials.
 	OnTransportSelected func(transport, fallbackReason string) `json:"-"`
+	// RunResponsesHTTPStream is scoped to one attempt after the Responses transport chooses HTTP.
+	RunResponsesHTTPStream func(context.Context, *Request, StreamFunc) (streams.Stream[*StreamEvent], error) `json:"-"`
 	// ResponsesWebSocket applies to this finalized request and its upstream identity.
 	ResponsesWebSocket *ResponsesWebSocketPolicy `json:"-"`
 	// OnReplayUnsafe is called before delivery can become ambiguous. It also

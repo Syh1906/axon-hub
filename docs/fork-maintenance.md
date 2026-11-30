@@ -1,8 +1,10 @@
 # Fork 维护台账
 
-## rc1-fork.31 浏览器内存与后台刷新（2026-11-30）
+## rc1-fork.31 中断请求结算、浏览器内存与后台刷新（2026-11-30）
 
-提交 `a9a0a256` 的 [fork.31 发布记录](https://github.com/Syh1906/axon-hub/actions/runs/46334583874) 对应的 GitHub Release 和 Git 标签已撤回，最新正式版恢复为 fork.30。云悠、泉哥均未部署该构建。浏览器性能改动保留在维护分支，待后续修复完成后再发布。
+提交 `a9a0a256` 的[首次发布](https://github.com/Syh1906/axon-hub/actions/runs/46334583874)已撤回，云悠、泉哥均未部署该构建。此次沿用 fork.31，保留浏览器优化并修复 Sub2API 中断结算。部署以新清单的提交和固定镜像摘要为准。
+
+同步上游时核对 Responses 实际使用 HTTP 的分支、按执行保存的最终用量、断开后禁止重发及预算释放。本地 HTTP 与 SQLite 回归覆盖等待响应头、输出中断、终帧与取消先后互换、307 跳转和关机收尾。从 fork.30 及其渠道列表快照升级无需数据库迁移。[中断计费说明](zh/guides/cost-tracking.md#流式响应)
 
 请求日志和统计列表回收移出窗口的行高，诊断面板按请求终态停止刷新。渠道状态、健康和上游余额只持续刷新当前视口及其预加载行命中的批次，余额入页快照与今日用量仍按原入口读取。同步上游时复核虚拟列表的行高缓存接口、滚动定位和后台暂停行为。[请求日志维护记录](zh/development/request-log-diagnostics.md)
 
@@ -508,7 +510,7 @@ fork 改动，由用户决定。
 | 主题 | beta12 变化 | 本 fork 的最终取舍与下次核对点 |
 | --- | --- | --- |
 | Codex 目录与 PAT 入口 | OAuth／第三方目录、目录缓存和兼容入口 | 复用当前多来源聚合、Key／项目权限、官方快照和别名；单渠道设置只保留为可选诊断来源。核对 `codex_catalog*.go`、`codex_compatibility.go` 和 `/codex/models` 路由唯一性。 |
-| Responses／流式 | HTTP／WebSocket 终态、交付确认、来源与续聊恢复 | 保留供应商终态、客户端交付、用量证据分离；HTTP 保留完整历史恢复，原生 WS 保留同一连接和上游 ID；未知执行禁止重放。核对 `responses_session.go`、`responses_attempt.go`、`inbound.go`、`outbound.go`。 |
+| Responses／流式 | HTTP／WebSocket 终态、交付确认、来源与续聊恢复 | 保留供应商终态、客户端交付、用量证据分离；HTTP 保留完整历史恢复，原生 WS 保留同一连接和上游 ID；未知执行禁止重放。同步时核对 [Sub2API 中断结算](zh/guides/cost-tracking.md#流式响应) 的首字节前取消、预算释放及重复入账。核对 `responses_session.go`、`responses_attempt.go`、`inbound.go`、`outbound.go`。 |
 | 计价／预算 | 新供应商和异步任务结算 | 当前执行快照、阶梯／分时／图片分项、Key 倍率和预算锁优先；异步任务只在有供应商终态证据时结算或释放。核对 `usage_cost*`、`budget_*`、`video.go`。 |
 | 渠道端点／超时 | Responses 双协议、渠道重试和嵌套超时配置 | 平铺超时字段保持公开契约：nil 继承、0 关闭；已发布的 `supportsWebSockets=true` 保留 HTTP＋WS 能力，false 关闭 WS。Codex 的两个编辑入口统一保存独立端点，保留目录 URL／JSON；旧 `transport` 和 WS URL 按原语义读取。核对 `channel_endpoint*.go`、`channel_llm.go`、GraphQL 输入回读。 |
 | 透传／队列 | 上游原始事件队列和交付边界 | 保留当前 4096 事件／64 MiB 预读边界及对应溢出回归，后续队列释放需保持预算、取消和顺序。核对 `pass_through.go` 的串行 recorder（rc1 起替代 `raw_stream_queue.go`）。 |

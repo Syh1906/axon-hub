@@ -289,7 +289,11 @@ func (t *recoveringTransport) roundTripHTTP(req *http.Request) (*http.Response, 
 			}
 		},
 	}
-	response, err := generation.transport.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), progress)))
+	var wireTransport http.RoundTripper = generation.transport
+	if check, ok := req.Context().Value(streamDispatchKey{}).(func() error); ok {
+		wireTransport = guardedStreamTransport{wireTransport, check}
+	}
+	response, err := wireTransport.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), progress)))
 	var onReadError func(error)
 	if eligible && !http1Only {
 		if err != nil && req.Context().Err() == nil && isHTTP2ProtocolFailure(err) {

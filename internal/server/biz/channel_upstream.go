@@ -17,6 +17,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/channel"
 	"github.com/looplj/axonhub/internal/ent/channelupstreamstatus"
+	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/scopes"
 	"github.com/looplj/axonhub/internal/server/biz/upstream"
@@ -47,6 +48,30 @@ func channelManualMultiplier(ch *ent.Channel) decimal.Decimal {
 		return *ch.Settings.ModelPriceMultiplier
 	}
 	return decimal.NewFromInt(1)
+}
+
+// 手动倍率也可使用已识别的协议。只读取本次 Key 对应的账号或本地探测记录。
+func (svc *ChannelService) UsesSub2API(ctx context.Context, ch *ent.Channel, price *objects.RequestCostSnapshot) bool {
+	if provider := price.Applied.Provider; provider != "" && provider != objects.UpstreamProviderUnknown {
+		return provider == objects.UpstreamProviderSub2API
+	}
+	if ch == nil || price.KeyRef == "" {
+		return false
+	}
+	ref := ch.Settings.KeySettingsFor(price.KeyRef).AccountRef
+	account := ch.UpstreamCredentials.Account(ref)
+	if ref != "" && account != nil && !account.AutoCreated && account.Provider != "" && account.Provider != objects.UpstreamProviderUnknown {
+		return account.Provider == objects.UpstreamProviderSub2API
+	}
+	settings := ch.Settings.UpstreamSettings()
+	if settings.CostMode != objects.ChannelCostModeManual || !settings.Enabled && (ch.UpstreamCredentials == nil || len(ch.UpstreamCredentials.Accounts) == 0) {
+		return false
+	}
+	snapshot, err := loadRequestUpstreamSnapshot(ctx, svc.entFromContext(ctx), ch, price.KeyRef)
+	if err != nil {
+		log.Warn(ctx, "读取本次请求的上游类型失败", log.Int("channel_id", ch.ID), log.Cause(err))
+	}
+	return snapshot != nil && snapshot.Provider == objects.UpstreamProviderSub2API
 }
 
 func appliedUpstreamMultiplier(settings objects.ChannelUpstreamSettings, manual decimal.Decimal, snapshot *objects.UpstreamKeySnapshot, now time.Time) objects.AppliedCostMultiplier {

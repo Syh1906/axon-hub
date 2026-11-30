@@ -241,6 +241,8 @@ AxonHub 支持以下定价模式：
 
 #### 流式响应
 
+对于已识别为 Sub2API 的按 Token 计费 HTTP Responses 流，客户端取消后，已上传的请求可继续从原连接读取最终用量，最长 60 秒。请求仍显示已取消，最终费用按该次执行的价格结算。已有的预算预留持续到结算或读取结束。每个 AxonHub 进程最多同时保留 64 个这样的连接；缺少最终用量时，费用待确认。
+
 `usage.cost` 在流式响应里的位置因协议而异：
 
 - OpenAI Chat Completions / Completions：`cost` 在携带 `usage` 的那一帧，通常是 `[DONE]` 之前的最后一块；需要客户端在请求里带上 `stream_options.include_usage`。

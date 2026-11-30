@@ -1,0 +1,256 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/tidwall/gjson"
+
+	"github.com/looplj/axonhub/internal/ent"
+	"github.com/looplj/axonhub/internal/ent/request"
+	"github.com/looplj/axonhub/internal/log"
+	"github.com/looplj/axonhub/internal/objects"
+	"github.com/looplj/axonhub/internal/server/biz"
+	"github.com/looplj/axonhub/llm"
+	"github.com/looplj/axonhub/llm/httpclient"
+	"github.com/looplj/axonhub/llm/pipeline"
+	"github.com/looplj/axonhub/llm/streams"
+	"github.com/looplj/axonhub/llm/transformer/openai"
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
+)
+
+// 交付流程和后台读取可以同时结束，各自使用独立的服务等级证据。
+type responsesAttemptMeter struct {
+	mu                          sync.Mutex
+	settled                     atomic.Bool
+	detached                    atomic.Bool
+	final                       atomic.Pointer[llm.Usage]
+	stopAfterSettlement         atomic.Pointer[context.CancelFunc]
+	requestID, projectID, keyID int
+	executionID, channelID      int
+	model, format               string
+	source                      request.Source
+	price                       objects.RequestCostSnapshot
+	service                     *biz.UsageLogService
+	unreserved                  bool
+	headers                     *executionHeaderObserver
+}
+
+func (m *responsesAttemptMeter) ownsDetachedBudget(executionID int) bool {
+	return m != nil && m.executionID == executionID && !m.unreserved && m.detached.Load()
+}
+
+func (m *responsesAttemptMeter) finishDetachedBudget(ctx context.Context) {
+	if m.unreserved {
+		return
+	}
+	end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if lost, err := m.service.BudgetService.EndOwnedAttempt(end, m.executionID); lost || err != nil {
+		log.Warn(end, "结束中断请求的预算预留失败", log.Int("execution_id", m.executionID), log.Bool("owner_lost", lost), log.Cause(err))
+	}
+}
+
+type responsesMeterMiddleware struct {
+	pipeline.DummyMiddleware
+	state *PersistenceState
+}
+
+func (*responsesMeterMiddleware) Name() string { return "responses-http-meter" }
+
+func (m *responsesMeterMiddleware) OnOutboundRawRequest(_ context.Context, req *httpclient.Request) (*httpclient.Request, error) {
+	s := m.state
+	s.responsesMeter = nil
+	req.RunResponsesHTTPStream = nil
+	ex := s.RequestExec
+	if ex != nil && responsesTierFormat(llm.APIFormat(ex.Format)) && s.Request != nil && s.Request.Stream &&
+		s.hedge == nil && s.UsageLogService != nil && ex.CostSnapshot != nil {
+		req.RunResponsesHTTPStream = s.openMeteredHTTP
+	}
+	return req, nil
+}
+
+func (m *responsesMeterMiddleware) OnOutboundRawError(ctx context.Context, _ error) {
+	if m.state.responsesMeter == nil {
+		return
+	}
+	// 首帧前断开可能同时触发上游错误。重试判断前让执行上下文看到客户端已经离开。
+	if owner := streamLifecycleFromContext(ctx); owner != nil && owner.downstream.Err() != nil {
+		owner.downstreamEnded(owner.downstream.Err())
+	}
+}
+
+func (s *PersistenceState) openMeteredHTTP(ctx context.Context, req *httpclient.Request, send httpclient.StreamFunc) (streams.Stream[*httpclient.StreamEvent], error) {
+	owner := streamLifecycleFromContext(ctx)
+	ex := s.RequestExec
+	if owner == nil || !biz.HasTokenOnlyPrice(ex.CostSnapshot) || !s.ChannelService.UsesSub2API(ctx, s.CurrentCandidate.Channel.Channel, ex.CostSnapshot) {
+		return send(ctx, req)
+	}
+	price := *ex.CostSnapshot
+	if price.ServiceTier != nil {
+		tier := *price.ServiceTier
+		price.ServiceTier = &tier
+	}
+	r := s.Request
+	meter := &responsesAttemptMeter{
+		requestID: r.ID, projectID: r.ProjectID, keyID: r.APIKeyID, source: r.Source, format: r.Format,
+		executionID: ex.ID, channelID: ex.ChannelID, model: ex.ModelID, price: price,
+		service: s.UsageLogService, unreserved: s.APIKey == nil || s.budgetUnreserved, headers: s.ExecutionHeaders,
+	}
+	s.responsesMeter = meter
+	return meter.startHTTP(ctx, owner, req, send, responsesMeterTimeout, responsesMeterSlots)
+}
+
+// 结束事件可能恰好在断开时交给前台。没有预算预留的执行也只能写一次账。
+func (m *responsesAttemptMeter) settle(save func() error) error {
+	if m == nil {
+		return save()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.settled.Load() {
+		return nil
+	}
+	if err := save(); err != nil {
+		return err
+	}
+	m.settled.Store(true)
+	if stop := m.stopAfterSettlement.Load(); stop != nil {
+		(*stop)()
+	}
+	return nil
+}
+
+// 只有终态用量可作为断开后的结算依据。
+func sub2APIFinalUsage(event *httpclient.StreamEvent) (*llm.Usage, bool) {
+	if event == nil {
+		return nil, false
+	}
+	if string(event.Data) == "[DONE]" {
+		return nil, true
+	}
+	kind := event.Type
+	if kind != "" && kind != "message" && kind != "response.canceled" && !isResponsesTerminalEvent(kind) {
+		return nil, false
+	}
+	if declared := gjson.GetBytes(event.Data, "type").String(); declared != "" {
+		if kind != "" && kind != "message" && kind != declared {
+			return nil, false
+		}
+		kind = declared
+	}
+	if kind != "response.canceled" && !isResponsesTerminalEvent(kind) {
+		return nil, false
+	}
+	if !gjson.ValidBytes(event.Data) {
+		return nil, false
+	}
+	// Sub2API 可透传两种 OpenAI 计数格式，结束事件也可能只在 SSE event 行命名。
+	for _, path := range []string{"usage", "response.usage", "data.usage", "data.response.usage"} {
+		raw := gjson.GetBytes(event.Data, path)
+		if !raw.IsObject() {
+			continue
+		}
+		if raw.Get("input_tokens").Type == gjson.Number && raw.Get("output_tokens").Type == gjson.Number {
+			var u responses.Usage
+			if json.Unmarshal([]byte(raw.Raw), &u) == nil && u.InputTokens >= 0 && u.OutputTokens >= 0 {
+				return sub2APICachedUsage(raw, u.ToUsage()), true
+			}
+		}
+		if raw.Get("prompt_tokens").Type == gjson.Number && raw.Get("completion_tokens").Type == gjson.Number {
+			var u openai.Usage
+			if json.Unmarshal([]byte(raw.Raw), &u) == nil && u.PromptTokens >= 0 && u.CompletionTokens >= 0 {
+				return sub2APICachedUsage(raw, u.ToLLMUsage()), true
+			}
+		}
+	}
+	return nil, true
+}
+
+// Sub2API 优先采用嵌套的缓存计数（包括明确的零），旧格式使用顶层字段。
+func sub2APICachedUsage(raw gjson.Result, u *llm.Usage) *llm.Usage {
+	reasoning := raw.Get("completion_tokens_details.reasoning_tokens").Int()
+	if reasoning <= 0 {
+		reasoning = raw.Get("output_tokens_details.reasoning_tokens").Int()
+	}
+	if reasoning > 0 {
+		if u.CompletionTokensDetails == nil {
+			u.CompletionTokensDetails = &llm.CompletionTokensDetails{}
+		}
+		u.CompletionTokensDetails.ReasoningTokens = reasoning
+		// 部分上游单列推理量，只有总数确认存在差额时才计入输出。
+		if u.TotalTokens > u.PromptTokens && u.TotalTokens-u.PromptTokens > u.CompletionTokens {
+			u.CompletionTokens += min(reasoning, u.TotalTokens-u.PromptTokens-u.CompletionTokens)
+		}
+	}
+	if u.PromptTokens == 0 && u.CompletionTokens == 0 {
+		// 上游会以先前报告的非零用量覆盖全零终帧。仅凭此帧无法确认免费。
+		return nil
+	}
+	if !raw.Get("total_tokens").Exists() {
+		u.TotalTokens = u.PromptTokens + u.CompletionTokens
+	}
+	cacheCount := func(nested, flat []string) int64 {
+		for _, key := range nested {
+			v := raw.Get(key)
+			if v.Exists() {
+				return max(v.Int(), 0)
+			}
+		}
+		for _, key := range flat {
+			if n := raw.Get(key).Int(); n > 0 {
+				return n
+			}
+		}
+		return 0
+	}
+	read := cacheCount([]string{"input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens"}, []string{"cache_read_input_tokens", "cache_read_tokens", "cached_tokens", "prompt_cache_hit_tokens"})
+	write := cacheCount([]string{"input_tokens_details.cache_write_tokens", "prompt_tokens_details.cache_write_tokens", "input_tokens_details.cache_creation_tokens", "prompt_tokens_details.cache_creation_tokens"}, []string{"cache_write_tokens", "cache_creation_input_tokens", "cache_write_input_tokens", "cache_creation_tokens"})
+	if u.PromptTokensDetails == nil {
+		u.PromptTokensDetails = &llm.PromptTokensDetails{}
+	}
+	u.PromptTokensDetails.CachedTokens = read
+	u.PromptTokensDetails.WriteCachedTokens = write
+	return u
+}
+
+// HTTP 读取者在交付终帧前保存计费字段，后续事件不会覆盖它。
+func (m *responsesAttemptMeter) observe(event *httpclient.StreamEvent) bool {
+	usage, end := sub2APIFinalUsage(event)
+	if usage == nil || m.final.Load() != nil {
+		return end
+	}
+	ex := &ent.RequestExecution{Format: string(llm.APIFormatOpenAIResponse), CostSnapshot: &m.price}
+	if m.headers.peerAcknowledged() {
+		observePeerBillingTier(ex, event.Data, true)
+	}
+	if tier := m.price.ServiceTier; tier != nil {
+		for _, path := range []string{"response.service_tier", "service_tier", "data.response.service_tier", "data.service_tier"} {
+			if v := gjson.GetBytes(event.Data, path); v.Type == gjson.String {
+				tier.ObserveValue(v.String())
+				break
+			}
+		}
+	}
+	m.final.Store(usage)
+	return true
+}
+
+func (m *responsesAttemptMeter) saveFinal(ctx context.Context) error {
+	usage := m.final.Load()
+	if usage == nil {
+		return nil
+	}
+	return m.settle(func() error {
+		r := &ent.Request{ID: m.requestID, ProjectID: m.projectID, APIKeyID: m.keyID, Source: m.source, Format: m.format}
+		ex := &ent.RequestExecution{ID: m.executionID, ChannelID: m.channelID, ModelID: m.model, Format: string(llm.APIFormatOpenAIResponse), CostSnapshot: &m.price}
+		// 已收到最终用量，网络读取的时限到期也要允许这一笔事务提交。
+		persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, err := m.service.CreateUsageLogForAttempt(persist, r, ex, usage, m.unreserved)
+		return err
+	})
+}

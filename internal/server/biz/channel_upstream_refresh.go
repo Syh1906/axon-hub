@@ -183,9 +183,9 @@ func (svc *ChannelService) syncUpstreamRates(ctx context.Context) {
 	}
 }
 
-func loadRequestUpstreamSnapshot(ctx context.Context, db *ent.Client, ch *ent.Channel, key string) (*objects.UpstreamKeySnapshot, error) {
-	return authz.RunWithSystemBypass(ctx, "request-selected-key-upstream-rate", func(ctx context.Context) (*objects.UpstreamKeySnapshot, error) {
-		row, err := db.ChannelUpstreamStatus.Query().Where(channelupstreamstatus.ChannelID(ch.ID), channelupstreamstatus.KeyFingerprint(upstream.KeyRef(key)), channelupstreamstatus.ConfigFingerprint(upstreamConfigFingerprint(ch, upstream.KeyRef(key)))).Only(ctx)
+func loadRequestUpstreamSnapshot(ctx context.Context, db *ent.Client, ch *ent.Channel, keyRef string) (*objects.UpstreamKeySnapshot, error) {
+	return authz.RunAsHost(ctx, db, "request-selected-key-upstream-status", func(ctx context.Context) (*objects.UpstreamKeySnapshot, error) {
+		row, err := db.ChannelUpstreamStatus.Query().Where(channelupstreamstatus.ChannelID(ch.ID), channelupstreamstatus.KeyFingerprint(keyRef), channelupstreamstatus.ConfigFingerprint(upstreamConfigFingerprint(ch, keyRef))).Only(ctx)
 		if ent.IsNotFound(err) {
 			return nil, nil
 		}

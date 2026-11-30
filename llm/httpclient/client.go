@@ -402,7 +402,7 @@ func (hc *HttpClient) DoStream(ctx context.Context, request *Request) (streams.S
 		slog.Int("body_size", len(request.Body)))
 
 	// Execute request
-	rawResp, err := hc.client.Do(traceHTTPRequest(request, rawReq))
+	rawResp, err := streamDispatchClient(hc.client, ctx).Do(traceHTTPRequest(request, rawReq))
 	if rawResp != nil {
 		request.ReportHTTPProgress(TransportHeaders, time.Now())
 		request.ObserveResponseHeaders(ctx, rawResp.Header)

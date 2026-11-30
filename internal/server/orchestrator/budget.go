@@ -105,7 +105,7 @@ func (p *PersistentOutboundTransformer) endBudgetAttempt(ctx context.Context) er
 		p.state.BudgetAttempt.Stop()
 		p.state.BudgetAttempt = nil
 	}
-	if p.state.budgetUnreserved || p.state.APIKey == nil || p.state.RequestExec == nil {
+	if p.state.budgetUnreserved || p.state.APIKey == nil || p.state.RequestExec == nil || p.state.responsesMeter.ownsDetachedBudget(p.state.RequestExec.ID) {
 		return nil
 	}
 	persistCtx, cancel := xcontext.DetachWithTimeout(ctx, 10*time.Second)
@@ -133,6 +133,7 @@ func (s *PersistenceState) settleTokenCountBudget(ctx context.Context) error {
 
 type budgetExecutor struct {
 	pipeline.Executor
+	state     *PersistenceState
 	service   *biz.BudgetService
 	request   *ent.Request
 	execution *ent.RequestExecution
@@ -144,7 +145,7 @@ func (p *PersistentOutboundTransformer) budgetExecutor(executor pipeline.Executo
 	if p.state.APIKey == nil || p.state.RequestExec == nil {
 		return executor
 	}
-	return &budgetExecutor{Executor: executor, service: p.state.UsageLogService.BudgetService, request: p.state.Request, execution: p.state.RequestExec, held: !p.state.budgetUnreserved, attempt: p.state.BudgetAttempt}
+	return &budgetExecutor{Executor: executor, service: p.state.UsageLogService.BudgetService, request: p.state.Request, execution: p.state.RequestExec, held: !p.state.budgetUnreserved, attempt: p.state.BudgetAttempt, state: p.state}
 }
 
 func (e *budgetExecutor) beginDispatch(ctx context.Context) error {
@@ -205,7 +206,7 @@ func (e *budgetExecutor) DoStream(ctx context.Context, request *httpclient.Reque
 		cancel()
 		return stream, nil
 	}
-	return &budgetStream{Stream: stream, ctx: ctx, service: e.service, executionID: e.execution.ID, attempt: e.attempt, cancel: cancel}, nil
+	return &budgetStream{Stream: stream, ctx: ctx, service: e.service, executionID: e.execution.ID, attempt: e.attempt, cancel: cancel, meter: e.state.responsesMeter}, nil
 }
 
 // MarkSent fences the transport before checkout. Only the transport can
@@ -228,6 +229,7 @@ func transportConfirmedUnsent(err error) bool {
 
 type budgetStream struct {
 	streams.Stream[*httpclient.StreamEvent]
+	meter       *responsesAttemptMeter
 	ctx         context.Context
 	service     *biz.BudgetService
 	executionID int
@@ -243,6 +245,9 @@ func (s *budgetStream) Close() error {
 		s.attempt.Stop()
 	}
 	err := s.Stream.Close()
+	if s.meter.ownsDetachedBudget(s.executionID) {
+		return err
+	}
 	ctx, cancel := xcontext.DetachWithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
 	lost, endErr := s.service.EndOwnedAttempt(ctx, s.executionID)

@@ -81,7 +81,11 @@ func (e *transportExecutor) streamHTTP(ctx context.Context, r *httpclient.Reques
 	if err := e.checkContinuation(ctx, r); err != nil {
 		return nil, err
 	}
-	return e.http.DoStream(ctx, PrepareHTTPDispatchRequest(r, e.stripPrevious))
+	r = PrepareHTTPDispatchRequest(r, e.stripPrevious)
+	if run := r.RunResponsesHTTPStream; run != nil {
+		return run(ctx, r, e.http.DoStream)
+	}
+	return e.http.DoStream(ctx, r)
 }
 func (e *transportExecutor) checkContinuation(ctx context.Context, r *httpclient.Request) error {
 	// The orchestrator removes previous_response_id only after restoring the history.

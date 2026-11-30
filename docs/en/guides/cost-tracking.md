@@ -241,6 +241,8 @@ Pass-through requests return the upstream body as-is, including any `cost` the u
 
 #### Streaming responses
 
+For token-priced HTTP Responses streams on identified Sub2API upstreams, AxonHub can keep reading an uploaded request for up to 60 seconds after the client disconnects. The request keeps its canceled status. Final usage settles at the price captured for that attempt. Any existing budget reservation lasts until settlement or the end of the read. Each AxonHub process can retain up to 64 such connections at once. If final usage is unavailable, the cost remains unconfirmed.
+
 Where `usage.cost` appears in a streaming response depends on the protocol:
 
 - OpenAI Chat Completions / Completions: `cost` is on the chunk that carries `usage`, typically the last chunk before `[DONE]`; the client must send `stream_options.include_usage`.
