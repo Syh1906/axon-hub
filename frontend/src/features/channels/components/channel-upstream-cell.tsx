@@ -52,15 +52,14 @@ export function ChannelUpstreamBalanceCell({ channel: source }: { channel: Chann
     setOpen('upstream');
   };
   const singleQuota = state?.keys.length === 1 ? state.keys[0].snapshot.balances.find((balance) => balance.kind === 'QUOTA') : undefined;
+  const balances = summary?.balances.length ? summary.balances : singleQuota ? [singleQuota] : [];
   const label = !state
     ? t(channel.upstreamLoadError ? 'channels.upstream.unavailable' : 'channels.upstream.loading')
-    : summary!.balances.length === 1
-      ? formatBalance(summary!.balances[0])
-      : summary!.balances.length > 1
+    : balances.length === 1
+      ? formatBalance(balances[0])
+      : balances.length > 1
         ? t('channels.accounts.multipleCurrencies')
-        : singleQuota
-          ? formatBalance(singleQuota)
-          : t('channels.accounts.notProvided');
+        : t('channels.accounts.notProvided');
   return (
     <div className='flex w-44 max-w-full min-w-0 flex-col items-center gap-1'>
       <div
@@ -69,9 +68,21 @@ export function ChannelUpstreamBalanceCell({ channel: source }: { channel: Chann
           channelPermissions.canWrite ? (partialBalance ? 'px-12' : 'px-8') : partialBalance && 'px-4'
         )}
       >
-        <Button variant='ghost' size='sm' className='min-w-0 shrink px-1 tabular-nums' onClick={openDetails} title={label}>
-          <span className='truncate'>{label}</span>
-        </Button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button variant='ghost' size='sm' className='min-w-0 shrink px-1 tabular-nums' onClick={openDetails}>
+              <span className='truncate'>{label}</span>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent sideOffset={4} className='max-w-[calc(100vw-2rem)] wrap-anywhere tabular-nums'>
+            {balances.length ? balances.map((balance) => (
+              <div key={`${balance.currency}:${balance.unit}`}>
+                {balance.unlimited || balance.amount == null ? formatBalance(balance) : balance.amount}
+                {' '}{balance.currency || t(`channels.upstream.units.${balance.unit}`)}
+              </div>
+            )) : label}
+          </TooltipContent>
+        </Tooltip>
         <div className='absolute end-0 flex items-center gap-1'>
           {partialBalance && (
             <Tooltip>
