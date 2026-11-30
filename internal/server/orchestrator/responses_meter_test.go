@@ -59,7 +59,7 @@ func TestResponsesMeterHTTPBilling(t *testing.T) {
 			var calls atomic.Int32
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if calls.Add(1) != 1 {
-					http.Error(w, "duplicate", 500)
+					http.Error(w, "duplicate", http.StatusInternalServerError)
 					return
 				}
 				_, _ = io.Copy(io.Discard, r.Body)
@@ -234,6 +234,7 @@ func TestResponsesMeterHTTPBilling(t *testing.T) {
 // 上游请求一直停在响应头之前，测试时钟直接推进到读取期限。
 type silentMeterHTTP struct {
 	pipeline.Executor
+
 	sent, stopped chan struct{}
 	upload        bool
 }

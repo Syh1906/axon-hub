@@ -66,7 +66,7 @@ func (m *responsesAttemptMeter) startHTTP(ctx context.Context, owner *streamLife
 			return false
 		}
 		if cause := context.Cause(owner.downstream); cause != nil {
-			return cause == context.Canceled
+			return cause == context.Canceled //nolint:errorlint // 仅普通客户端断开允许续读，带业务原因的取消仍须停读。
 		}
 		err := owner.DeliveryError()
 		return errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
@@ -216,7 +216,9 @@ func (s *responsesHTTPStream) Next() bool {
 		return false
 	}
 }
+
 func (s *responsesHTTPStream) Current() *httpclient.StreamEvent { return s.current }
+
 func (s *responsesHTTPStream) Err() error {
 	if err := s.parent.Err(); err != nil {
 		return err
@@ -228,6 +230,7 @@ func (s *responsesHTTPStream) Err() error {
 		return nil
 	}
 }
+
 func (s *responsesHTTPStream) Close() error {
 	s.leave()
 	if !s.draining {

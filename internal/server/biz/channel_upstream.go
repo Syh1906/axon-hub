@@ -50,7 +50,7 @@ func channelManualMultiplier(ch *ent.Channel) decimal.Decimal {
 	return decimal.NewFromInt(1)
 }
 
-// 手动倍率也可使用已识别的协议。只读取本次 Key 对应的账号或本地探测记录。
+// UsesSub2API 根据本次 Key 的计价快照、关联账号或本地探测记录识别上游。
 func (svc *ChannelService) UsesSub2API(ctx context.Context, ch *ent.Channel, price *objects.RequestCostSnapshot) bool {
 	if provider := price.Applied.Provider; provider != "" && provider != objects.UpstreamProviderUnknown {
 		return provider == objects.UpstreamProviderSub2API

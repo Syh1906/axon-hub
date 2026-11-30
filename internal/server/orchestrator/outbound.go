@@ -1416,9 +1416,11 @@ func (ts *OutboundPersistentStream) persistPartialUsage(ctx context.Context, bod
 }
 
 func (ts *OutboundPersistentStream) saveStreamUsage(ctx context.Context, usage *llm.Usage) error {
-	if ts.meter != nil && (ts.meter.final.Load() != nil || ts.meter.detached.Load() ||
-		ts.lifecycle.downstream.Err() != nil || ts.lifecycle.DeliveryError() != nil) {
-		return nil
+	if ts.meter != nil {
+		connected := ts.lifecycle.downstream.Err() == nil && ts.lifecycle.DeliveryError() == nil
+		if !connected || ts.meter.detached.Load() || ts.meter.final.Load() != nil {
+			return nil
+		}
 	}
 	return ts.meter.settle(func() error {
 		_, err := ts.UsageLogService.CreateUsageLogForAttempt(ctx, ts.request, ts.requestExec, usage, ts.state.budgetUnreserved)

@@ -56,6 +56,7 @@ func (m *responsesAttemptMeter) finishDetachedBudget(ctx context.Context) {
 
 type responsesMeterMiddleware struct {
 	pipeline.DummyMiddleware
+
 	state *PersistenceState
 }
 
