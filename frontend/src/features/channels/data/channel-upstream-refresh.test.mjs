@@ -228,13 +228,14 @@ test('the actual refresh hook reads new keys for manual work and reuses snapshot
   }).outputText;
   const dependencies = {
     react: {}, zod: { z },
+    '@/lib/load-error': { loadErrorRequestId: () => undefined },
     '@tanstack/react-query': { useQueryClient: () => client, useMutation: options => options },
     'react-i18next': { useTranslation: () => ({ t: value => value }) },
     sonner: { toast: { success() {}, warning() {} } },
     '@/hooks/use-error-handler': { useErrorHandler: () => ({ handleError() {} }) },
     './schema': { channelUpstreamStateSchema: z.unknown() },
     './channel-upstream-refresh': upstreamRefresh,
-    './channel-usage': { refreshChannelTodayUsage: async () => { assert.fail('key-specific and silent refreshes must not refresh usage'); } },
+    './channel-usage': { refreshChannelTodayUsage: async () => { calls.push('usage'); } },
     '@/gql/graphql': { graphqlRequest: async (query, variables) => {
       if (query.includes('query ChannelUpstreamStates')) {
         calls.push('read');
@@ -257,6 +258,9 @@ test('the actual refresh hook reads new keys for manual work and reuses snapshot
     calls.length = 0;
     await mutation.mutationFn({ channelIds: ['a'], silent: true, reuseSnapshot: true });
     assert.deepEqual(calls, ['added']);
+    calls.length = 0;
+    await mutation.mutationFn({ channelIds: ['a'], force: true, refreshUsage: true });
+    assert.deepEqual(calls, ['usage', 'read', 'added']);
     // 手动读取发现新快照，即便不用访问供应商，也必须发布到原批次。
     client.setQueryData(['channel-upstream', ['a', 'b']], [old, channel('b')]);
     await mutation.onSuccess({ channels: [current], refreshed: 0, failed: 0 }, { channelIds: ['a'] });
@@ -317,3 +321,47 @@ for (const hook of ['useUpdateChannel', 'useUpdateChannelSettings', 'useDisableC
     } finally { client.clear(); }
   });
 }
+
+test('余额成功而倍率超时仅报告倍率未完成', async () => {
+  const state = channel('a', [key('key', { snapshot: { balanceState: 'SUCCESS', rateState: 'ERROR', rateErrorCode: 'TIMEOUT' } })]);
+  const result = await refreshUpstreamChannels([state], { channelIds: ['a'], force: true }, async () => ({
+    channels: [state], refreshed: 1, skipped: 0, failed: 1,
+  }));
+  assert.deepEqual(result.issues, ['rate']);
+  assert.equal(result.refreshed, 1);
+});
+
+test('刷新结果直接更新已有快照，只补读尚未取得的其他渠道', async () => {
+  const client = new QueryClient();
+  const complete = ['channel-upstream', ['a', 'b']];
+  const missing = ['channel-upstream', ['a', 'c']];
+  try {
+    client.setQueryData(complete, [channel('a'), channel('b')]);
+    client.getQueryCache().build(client, { queryKey: missing });
+    const updated = { ...channel('a'), version: 2 };
+    await publishUpstreamStates(client, [updated]);
+    assert.deepEqual(client.getQueryData(complete), [updated, channel('b')]);
+    assert.equal(client.getQueryState(complete).isInvalidated, false);
+    assert.equal(client.getQueryState(missing).isInvalidated, true);
+  } finally { client.clear(); }
+});
+
+test('刷新 A 保留组合缓存中 B 的时间，不覆盖 B 的独立刷新结果', async () => {
+  const client = new QueryClient();
+  try {
+    const stale = { ...channel('b'), version: 1 };
+    const fresh = { ...channel('b'), version: 2 };
+    client.setQueryData(['channel-upstream', ['a','b']], [channel('a'),stale], { updatedAt: Date.now() - 5000 });
+    client.setQueryData(['channel-upstream', ['b']], [fresh], { updatedAt: Date.now() - 2000 });
+    await publishUpstreamStates(client, [channel('a')]);
+    assert.deepEqual(await readCachedUpstreamStates(client,['b'],async () => assert.fail('已有新快照'),true),[fresh]);
+  } finally { client.clear(); }
+});
+
+test('余额成功时，倍率接口拒绝认证或归属不匹配只报告倍率', async () => {
+  for (const [rateState,rateErrorCode] of [['AUTH_REQUIRED','FORBIDDEN'],['UNMATCHED','ACCOUNT_MISMATCH']]) {
+    const state=channel('a',[key('k',{snapshot:{balanceState:'SUCCESS',rateState,rateErrorCode}})]);
+    const result=await refreshUpstreamChannels([state],{channelIds:['a'],force:true},async()=>({channels:[state],refreshed:1,failed:1,skipped:0}));
+    assert.deepEqual(result.issues,['rate']);
+  }
+});

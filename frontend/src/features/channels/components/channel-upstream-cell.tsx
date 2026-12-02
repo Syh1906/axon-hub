@@ -107,7 +107,7 @@ export function ChannelUpstreamBalanceCell({ channel: source }: { channel: Chann
               className='size-7 shrink-0'
               disabled={pending || channel.status === 'archived'}
               aria-label={t('channels.upstream.refresh')}
-              onClick={() => refresh.mutate({ channelIds: [channel.id], force: true, includeDisabled: true })}
+              onClick={() => refresh.mutate({ channelIds: [channel.id], force: true, includeDisabled: true, refreshUsage: true })}
             >
               <RefreshCw className={cn(pending && 'animate-spin')} />
             </Button>
@@ -218,8 +218,15 @@ export function RefreshPageUpstreamsButton({ channelIds }: { channelIds: string[
   const run = async () => {
     setRunning(true);
     try {
-      const { refreshed, skipped, failed } = await refresh.mutateAsync({ channelIds, force: true, silent: true });
-      (failed ? toast.warning : toast.success)(t('channels.upstream.refreshSummary', { refreshed, skipped, failed }));
+      const { refreshed, skipped, failed, issues } = await refresh.mutateAsync({ channelIds, force: true, silent: true, refreshUsage: true });
+      const summary = t('channels.upstream.refreshSummary', { refreshed, skipped, failed });
+      if (failed) {
+        toast.warning(summary, { description: t('channels.upstream.incomplete', {
+          items: issues.map((issue) => t(`channels.upstream.issue.${issue}`)).join(t('channels.upstream.issueSeparator')),
+        }) });
+      } else {
+        toast.success(summary);
+      }
     } catch {
       toast.error(t('channels.upstream.refreshFailed'));
     } finally {

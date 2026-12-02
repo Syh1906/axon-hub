@@ -100,17 +100,18 @@ func (s *Session) accountKeyIdentity(ctx context.Context, key string) (int, int,
 	return tokenID, accountID, nil
 }
 
-func (s *Session) loadNewAPIAccount(ctx context.Context, token string, accountID int, key string) (*NewAPIAccount, error) {
-	response, err := s.Client.request(ctx, "/api/user/self", token, accountID)
+func (s *Session) readNewAPIAccount(ctx context.Context, token string, accountID int, key string) (map[string]any, error) {
+	response, err := s.Client.get(ctx, "/api/user/self", token, accountID, nil, RefreshTimeout)
 	if err != nil && ErrorCode(err) == "ACCOUNT_ID_REQUIRED" && accountID == 0 && key != "" {
 		_, inferredID, identityErr := s.identity(ctx, key)
 		if identityErr == nil {
-			response, err = s.Client.request(ctx, "/api/user/self", token, inferredID)
+			response, err = s.Client.get(ctx, "/api/user/self", token, inferredID, nil, RefreshTimeout)
 		}
 	}
-	if err != nil {
-		return nil, err
-	}
+	return response, err
+}
+
+func (s *Session) parseNewAPIAccount(response map[string]any, token string, accountID int) (*NewAPIAccount, error) {
 	data := record(response["data"])
 	id := positiveID(data["id"])
 	if id == 0 || (accountID != 0 && id != accountID) {
@@ -126,18 +127,18 @@ func (s *Session) loadNewAPIAccount(ctx context.Context, token string, accountID
 
 func (c *Client) VerifyAccount(ctx context.Context, token string, accountID int, key string) *objects.UpstreamAccountVerification {
 	session := &Session{Client: c}
-	account, err := session.loadNewAPIAccount(ctx, token, accountID, key)
+	response, err := session.readNewAPIAccount(ctx, token, accountID, key)
+	var account *NewAPIAccount
+	if err == nil {
+		account, err = session.parseNewAPIAccount(response, token, accountID)
+	}
 	if err != nil {
 		return &objects.UpstreamAccountVerification{ErrorCode: ErrorCode(err), RequiresAccountID: ErrorCode(err) == "ACCOUNT_ID_REQUIRED"}
 	}
 	return &objects.UpstreamAccountVerification{Success: true, AccountID: lo.ToPtr(account.ID)}
 }
 
-func (s *Session) newAPIBalance(ctx context.Context, key string) ([]objects.UpstreamBalance, error) {
-	response, err := s.Client.request(ctx, "/api/usage/token/", key, 0)
-	if err != nil {
-		return nil, err
-	}
+func (s *Session) parseNewAPIBalance(response map[string]any) ([]objects.UpstreamBalance, error) {
 	data := record(response["data"])
 	if !isNewAPIUsage(data) {
 		return nil, &QueryError{Code: "INVALID_RESPONSE"}

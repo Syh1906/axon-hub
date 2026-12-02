@@ -68,6 +68,10 @@ In the channel create/edit form, click **Add from model list** below supported m
 
 Click **Upstream balance** in the channel list, then open **Sync settings**. Existing channels start with queries disabled. The URL, proxy and API keys are reused from channel configuration; supported endpoints are detected automatically.
 
+When identifying a site for the first time, AxonHub uses a source that returns a balance. If several succeed, it prefers New API, then Sub2API, then Billing. Channels with a known source or a linked account keep using that source.
+
+The channel list refreshes balances, rates, and today’s local usage independently. If a query fails, the list keeps any balances returned by successful queries and identifies what could not be updated. New API account balances and key quotas are queried separately. If account authentication fails, the rate details show that the rate lookup was skipped.
+
 | Provider | Additional configuration | Query support |
 | --- | --- | --- |
 | New API | No account is required for key limits. Current group rates require an account access token. The account ID is filled automatically when possible; otherwise the form asks for it. | Key limits, verified account balance and the user-specific rate of the key's current group |

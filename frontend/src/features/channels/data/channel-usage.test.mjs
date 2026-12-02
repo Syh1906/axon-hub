@@ -1,4 +1,4 @@
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -155,6 +155,8 @@ test('首次列表读取已失败时，刷新任一渠道恢复原批次', async
       throw new Error('initial read failed');
     });
     await assert.rejects(client.fetchQuery(channelTodayUsageQueryOptions(['a', 'b'])), /initial read failed/);
+    const observer = new QueryObserver(client, { ...channelTodayUsageQueryOptions(['a', 'b']), enabled: false });
+    const unsubscribe = observer.subscribe(() => {});
     const rows = [
       { channelId: 'a', totalCost: 1, models: [] },
       { channelId: 'b', totalCost: 4, models: [] },
@@ -164,9 +166,82 @@ test('首次列表读取已失败时，刷新任一渠道恢复原批次', async
       return { channelTodayUsage: rows };
     });
     await refreshChannelTodayUsage(client, ['b']);
+    unsubscribe();
     assert.equal(client.getQueryState(['channel-today-usage', ['a', 'b']]).status, 'success');
     assert.deepEqual(client.getQueryData(['channel-today-usage', ['a', 'b']]), rows);
   } finally {
+    client.clear();
+  }
+});
+
+test('首次加载时连续刷新同批两个渠道复用一次手动读取', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const rows = ['a', 'b'].map((channelId) => ({ channelId, totalCost: 3, models: [] }));
+  const requests = [];
+  try {
+    setRequest((_query, { channelIds }) => {
+      assert.deepEqual(channelIds, ['a', 'b']);
+      return new Promise((resolve) => requests.push(resolve));
+    });
+    const firstLoad = client.fetchQuery(channelTodayUsageQueryOptions(['a', 'b'])).catch(() => {});
+    const firstRefresh = refreshChannelTodayUsage(client, ['a']);
+    await new Promise(setImmediate);
+    const secondRefresh = refreshChannelTodayUsage(client, ['b']);
+    await new Promise(setImmediate);
+    assert.equal(requests.length, 2);
+    requests[1]({ channelTodayUsage: rows });
+    await Promise.all([firstRefresh, secondRefresh]);
+    requests[0]({ channelTodayUsage: [] });
+    await firstLoad;
+    assert.deepEqual(client.getQueryData(['channel-today-usage', ['a', 'b']]), rows);
+  } finally {
+    client.clear();
+  }
+});
+
+test('一批用量失败后，另一批继续共用请求并把成功金额发布到列表', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const row = (channelId, totalCost) => ({ channelId,totalCost,models:[] });
+  try {
+    const observer = new QueryObserver(client, { ...channelTodayUsageQueryOptions(['a', 'x']), enabled: false });
+    const unsubscribe = observer.subscribe(() => {});
+    const page = ['channel-today-usage',['b','y']];
+    client.setQueryData(page,[row('b',1),row('y',3)]);
+    let finish;
+    let bReads=0;
+    setRequest((_query,{channelIds})=>{
+      if (channelIds.includes('a')) throw new Error('first batch failed');
+      bReads++;
+      return new Promise(resolve=>{ finish=resolve; });
+    });
+    const both=assert.rejects(refreshChannelTodayUsage(client,['a','b']),/first batch failed/);
+    await new Promise(setImmediate);
+    const onlyB=refreshChannelTodayUsage(client,['b']);
+    finish({channelTodayUsage:[row('b',2)]});
+    await Promise.all([both,onlyB]);
+    unsubscribe();
+    assert.equal(bReads,1);
+    assert.deepEqual(client.getQueryData(page),[row('b',2),row('y',3)]);
+  } finally { client.clear(); }
+});
+
+test('翻页后刷新只读取正在显示的首次加载批次', async () => {
+  const client = new QueryClient();
+  const oldPage = ['channel-today-usage', ['a', 'b']];
+  client.getQueryCache().build(client, { queryKey: oldPage });
+  const observer = new QueryObserver(client, { ...channelTodayUsageQueryOptions(['a', 'c']), enabled: false });
+  const unsubscribe = observer.subscribe(() => {});
+  const requests = [];
+  try {
+    setRequest(async (_, { channelIds }) => {
+      requests.push(channelIds);
+      return { channelTodayUsage: channelIds.map((channelId) => ({ channelId, totalCost: 1, models: [] })) };
+    });
+    await refreshChannelTodayUsage(client, ['a']);
+    assert.deepEqual(requests, [['a', 'c']]);
+    assert.equal(client.getQueryData(oldPage), undefined);
+  } finally {
+    unsubscribe();
     client.clear();
   }
 });

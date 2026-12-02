@@ -40,9 +40,9 @@ func TestOfficialWalletQuery(t *testing.T) {
 			})}
 			client, err := NewClient(httpclient.NewHttpClientWithClient(native), tc.url)
 			require.NoError(t, err)
-			session := client.Prepare(t.Context(), "fixture-key", objects.UpstreamProviderUnknown, nil)
-			require.Equal(t, tc.provider, session.Provider)
+			session := client.NewSession(objects.UpstreamProviderUnknown, nil)
 			result := session.Query(t.Context(), "fixture-key", EmptySnapshot(), true, true, time.Minute)
+			require.Equal(t, tc.provider, session.Provider)
 			require.Equal(t, 1, calls)
 			require.Equal(t, objects.UpstreamQuerySuccess, result.BalanceState)
 			require.Equal(t, objects.UpstreamQueryUnsupported, result.RateState)
@@ -98,9 +98,9 @@ func TestBillingDetectionAndPeriod(t *testing.T) {
 			defer server.Close()
 			client, err := NewClient(httpclient.NewHttpClient(), server.URL+"/gateway/v1")
 			require.NoError(t, err)
-			session := client.Prepare(t.Context(), "fixture", objects.UpstreamProviderUnknown, nil)
-			require.Equal(t, objects.UpstreamProviderBilling, session.Provider)
+			session := client.NewSession(objects.UpstreamProviderUnknown, nil)
 			result := session.Query(t.Context(), "fixture", EmptySnapshot(), true, true, time.Minute)
+			require.Equal(t, objects.UpstreamProviderBilling, session.Provider)
 			require.Equal(t, objects.UpstreamQuerySuccess, result.BalanceState)
 			require.Len(t, result.Balances, 1)
 			b := result.Balances[0]

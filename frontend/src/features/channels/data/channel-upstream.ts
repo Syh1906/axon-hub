@@ -15,6 +15,7 @@ import {
 } from './channel-upstream-refresh';
 import { channelUpstreamStateSchema, type UpstreamInput } from './schema';
 import { refreshChannelTodayUsage } from './channel-usage';
+import { loadErrorRequestId } from '@/lib/load-error';
 
 export type { ChannelUpstreamState, UpstreamKey, UpstreamBalance, UpstreamInput } from './schema';
 
@@ -72,10 +73,16 @@ export function useRefreshChannelUpstreams() {
     mutationKey: ['channel-upstream-refresh'],
     mutationFn: async (variables: UpstreamRefreshOptions) => {
       const ids = [...new Set(variables.channelIds)];
-      if (variables.force && !variables.keyRef) {
-        // The existing channel refresh button also refreshes its prepared usage.
-        // Balance and usage are independent; a provider failure does not block usage.
-        void refreshChannelTodayUsage(queryClient, ids).catch((error) => handleError(error, t('channels.todayUsage.loadFailed')));
+      if (variables.refreshUsage) {
+        void refreshChannelTodayUsage(queryClient, ids).catch((error) => {
+          const failure = handleError(error, { showToast: false });
+          if (failure.type === 'canceled') return;
+          const id = loadErrorRequestId(error);
+          toast.error(t('channels.todayUsage.refreshFailed'), {
+            id: 'channel-today-usage-refresh-failed',
+            description: id ? t('common.loadFailure.requestId', { id }) : failure.message,
+          });
+        });
       }
       const states = await readCachedUpstreamStates(queryClient, ids,
         (batch) => queryClient.fetchQuery({ ...channelUpstreamQueryOptions(batch), staleTime: 0 }), variables.reuseSnapshot === true);
@@ -96,11 +103,14 @@ export function useRefreshChannelUpstreams() {
         };
       });
     },
-    onSuccess: async ({ channels, failed, refreshed }, variables) => {
+    onSuccess: async ({ channels, failed, refreshed, issues }, variables) => {
       if (variables.reuseSnapshot && !refreshed && !failed) return;
       await publishUpstreamStates(queryClient, channels);
-      await queryClient.invalidateQueries({ queryKey: ['channels', 'live'] });
-      if (failed && !variables.silent) toast.warning(t('channels.upstream.refreshFailed'));
+      if (failed && !variables.silent) {
+        toast.warning(t('channels.upstream.incomplete', {
+          items: issues.map((issue) => t(`channels.upstream.issue.${issue}`)).join(t('channels.upstream.issueSeparator')),
+        }));
+      }
     },
     onError: (error, variables) => {
       if (!variables.silent) handleError(error, t('channels.upstream.refreshFailed'));

@@ -9,11 +9,7 @@ import (
 	"github.com/looplj/axonhub/internal/objects"
 )
 
-func (s *Session) sub2APIBalance(ctx context.Context, key string) ([]objects.UpstreamBalance, error) {
-	data, err := s.Client.request(ctx, "/v1/usage", key, 0)
-	if err != nil {
-		return nil, err
-	}
+func parseSub2APIBalance(data map[string]any) ([]objects.UpstreamBalance, error) {
 	valid, ok := data["isValid"].(bool)
 	if !ok {
 		return nil, &QueryError{Code: "INVALID_RESPONSE"}

@@ -29,7 +29,7 @@ func (s *Session) walletBalance(ctx context.Context, key string) ([]objects.Upst
 	if s.Provider == objects.UpstreamProviderMoonshot {
 		path = "/v1/users/me/balance"
 	}
-	data, err := s.Client.request(ctx, path, key, 0)
+	data, err := s.Client.get(ctx, path, key, 0, nil, RefreshTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -86,8 +86,8 @@ func isBilling(data map[string]any) bool {
 	return optionalNumber(data["balance"]) != nil || optionalNumber(data["hard_limit_usd"]) != nil
 }
 
-func (s *Session) billingBalance(ctx context.Context, key string) ([]objects.UpstreamBalance, error) {
-	data, err := s.Client.request(ctx, "/v1/dashboard/billing/subscription", key, 0)
+func (s *Session) billingBalance(ctx context.Context, key string, subscription responseReader) ([]objects.UpstreamBalance, error) {
+	data, err := subscription()
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +116,7 @@ func (s *Session) billingBalance(ctx context.Context, key string) ([]objects.Ups
 	from, to = from.UTC().Truncate(24*time.Hour), to.UTC().Truncate(24*time.Hour)
 	periodMatches := periodKnown && start.Equal(from) && end.Equal(to)
 	balance.UsageStart, balance.UsageEnd = &from, &to
-	usage, err := s.Client.requestWithQuery(ctx, "/v1/dashboard/billing/usage", key, 0, url.Values{"start_date": {from.Format("2006-01-02")}, "end_date": {to.Format("2006-01-02")}})
+	usage, err := s.Client.get(ctx, "/v1/dashboard/billing/usage", key, 0, url.Values{"start_date": {from.Format("2006-01-02")}, "end_date": {to.Format("2006-01-02")}}, RefreshTimeout)
 	if err != nil {
 		return nil, err
 	}

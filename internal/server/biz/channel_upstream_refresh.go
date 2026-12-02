@@ -97,7 +97,7 @@ func (svc *ChannelService) refreshChannelUpstream(ctx context.Context, id int, f
 			if account != nil {
 				provider = account.Provider
 			}
-			session = client.Prepare(queryCtx, keys[item.KeyRef], provider, queryAccount)
+			session = client.NewSession(provider, queryAccount)
 			sessions[item.AccountRef] = session
 		}
 		snapshot := session.Query(queryCtx, keys[item.KeyRef], item.Snapshot, balanceDue, rateDue, time.Duration(state.Settings.RefreshIntervalMinutes)*time.Minute)
@@ -113,6 +113,9 @@ func (svc *ChannelService) refreshChannelUpstream(ctx context.Context, id int, f
 			return nil, refreshed, fmt.Errorf("save upstream snapshot: %w", err)
 		}
 		refreshed = true
+	}
+	if !refreshed {
+		return state, false, nil
 	}
 	state, err = svc.upstreamState(ctx, ch)
 	return state, refreshed, err
@@ -145,7 +148,10 @@ func (svc *ChannelService) RefreshChannelUpstreams(ctx context.Context, ids []in
 			if key.KeyRef != ref {
 				continue
 			}
-			if key.Snapshot.BalanceState == objects.UpstreamQueryError || key.Snapshot.RateState == objects.UpstreamQueryError || key.Snapshot.AccountErrorCode != "" {
+			snapshot := key.Snapshot
+			rateFailed := snapshot.RateState == objects.UpstreamQueryError || snapshot.RateState == objects.UpstreamQueryUnmatched ||
+				(snapshot.RateState == objects.UpstreamQueryAuthRequired && snapshot.RateErrorCode != "ACCOUNT_NOT_CONNECTED")
+			if snapshot.BalanceState == objects.UpstreamQueryError || snapshot.BalanceState == objects.UpstreamQueryAuthRequired || rateFailed || snapshot.AccountErrorCode != "" {
 				result.Failed++
 				break
 			}
@@ -155,7 +161,7 @@ func (svc *ChannelService) RefreshChannelUpstreams(ctx context.Context, ids []in
 }
 
 func upstreamQueryContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	deadline := time.Now().Add(24 * time.Second)
+	deadline := time.Now().Add(upstream.RefreshTimeout)
 	if parentDeadline, ok := ctx.Deadline(); ok && parentDeadline.Add(-2*time.Second).Before(deadline) {
 		deadline = parentDeadline.Add(-2 * time.Second)
 	}

@@ -19,7 +19,10 @@ import (
 	"github.com/looplj/axonhub/llm/httpclient"
 )
 
-const RequestTimeout = 8 * time.Second
+const (
+	RequestTimeout = 8 * time.Second
+	RefreshTimeout = 24 * time.Second
+)
 
 type Client struct {
 	http *httpclient.HttpClient
@@ -34,6 +37,9 @@ type Session struct {
 	Account          *NewAPIAccount
 	AccountErrorCode string
 	AccountCheckedAt *time.Time
+
+	credentials     *objects.UpstreamAccountCredentials
+	metadataChecked bool
 }
 
 type NewAPIAccount struct {
@@ -91,7 +97,11 @@ func (c *Client) request(ctx context.Context, path, key string, accountID int) (
 }
 
 func (c *Client) requestWithQuery(ctx context.Context, path, key string, accountID int, query url.Values) (map[string]any, error) {
-	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+	return c.get(ctx, path, key, accountID, query, RequestTimeout)
+}
+
+func (c *Client) get(ctx context.Context, path, key string, accountID int, query url.Values, timeout time.Duration) (map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	endpoint := *c.base
 	endpoint.Path += path
@@ -143,69 +153,14 @@ func (c *Client) requestWithQuery(ctx context.Context, path, key string, account
 	return data, nil
 }
 
-func (c *Client) Prepare(ctx context.Context, key string, known objects.UpstreamProvider, credentials *objects.UpstreamAccountCredentials) *Session {
-	session := &Session{Client: c, Provider: known}
+func (c *Client) NewSession(known objects.UpstreamProvider, credentials *objects.UpstreamAccountCredentials) *Session {
+	session := &Session{Client: c, Provider: known, credentials: credentials}
 	if wallet := WalletProvider(c.base.Hostname()); wallet != objects.UpstreamProviderUnknown {
 		session.Provider = wallet
 		return session
 	}
 	if session.Provider == "" {
 		session.Provider = objects.UpstreamProviderUnknown
-	}
-	recordDetectionError := func(err error) {
-		if err != nil {
-			if code := ErrorCode(err); code != "NOT_FOUND" && code != "INVALID_RESPONSE" {
-				session.AccountErrorCode = code
-			}
-		}
-	}
-	// 公开站点信息用于识别 New API，同时取得真实额度单位。
-	if session.Provider == objects.UpstreamProviderUnknown || session.Provider == objects.UpstreamProviderNewAPI {
-		metadata, err := c.request(ctx, "/api/status", "", 0)
-		recordDetectionError(err)
-		if err == nil {
-			data := record(metadata["data"])
-			if _, ok := number(data["quota_per_unit"]); ok {
-				session.Provider = objects.UpstreamProviderNewAPI
-				session.Metadata = data
-			}
-		}
-	}
-	if session.Provider == objects.UpstreamProviderUnknown {
-		usage, err := c.request(ctx, "/api/usage/token/", key, 0)
-		recordDetectionError(err)
-		if err == nil && isNewAPIUsage(record(usage["data"])) {
-			session.Provider = objects.UpstreamProviderNewAPI
-		}
-	}
-	if session.Provider == objects.UpstreamProviderUnknown {
-		usage, err := c.request(ctx, "/v1/usage", key, 0)
-		recordDetectionError(err)
-		if err == nil {
-			if _, ok := usage["isValid"].(bool); ok {
-				session.Provider = objects.UpstreamProviderSub2API
-			}
-		}
-	}
-	if session.Provider == objects.UpstreamProviderUnknown {
-		billing, err := c.request(ctx, "/v1/dashboard/billing/subscription", key, 0)
-		recordDetectionError(err)
-		if err == nil && isBilling(billing) {
-			session.Provider = objects.UpstreamProviderBilling
-		}
-	}
-	if session.Provider != objects.UpstreamProviderUnknown {
-		session.AccountErrorCode = ""
-	}
-	if session.Provider == objects.UpstreamProviderNewAPI && credentials != nil && credentials.AccountToken != "" {
-		account, err := session.loadNewAPIAccount(ctx, credentials.AccountToken, credentials.AccountID, key)
-		checkedAt := time.Now().UTC()
-		session.AccountCheckedAt = &checkedAt
-		if err != nil {
-			session.AccountErrorCode = ErrorCode(err)
-		} else {
-			session.Account = account
-		}
 	}
 	return session
 }
