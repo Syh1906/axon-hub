@@ -31,7 +31,7 @@ const rankedSource = compile(readFileSync(join(import.meta.dirname, 'ranked-page
   .replaceAll("'./consumption-slices'", JSON.stringify(moduleURL(slices)))
   .replaceAll("'zod'", JSON.stringify(import.meta.resolve('zod')))
   .replaceAll("import { useMemo } from 'react';", 'const useMemo = (fn) => fn();')
-  .replaceAll("import { useTranslation } from 'react-i18next';", 'const useTranslation = () => ({});')
+  .replaceAll("import { useTranslation } from 'react-i18next';", `import i18next from ${JSON.stringify(import.meta.resolve('i18next'))}; const useTranslation = () => ({ i18n: i18next });`)
   .replaceAll("import { useAuthStore } from '@/stores/authStore';", 'const useAuthStore = (select) => select({ auth: { user: { id: "viewer" } } });')
   .replaceAll("import { graphqlRequest } from '@/gql/graphql';", 'let graphqlRequest; export const setRankRequest = (fn) => { graphqlRequest = fn; };')
   .replaceAll("import { hashKey, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';",
@@ -45,7 +45,7 @@ test('全部榜单刷新时先核对首页，只有版本变化才重新下载�
   setRankRequest(async (_document, { offset }) => {
     reads.push(offset);
     return { consumptionRankedPage: {
-      pending: false, resolvedAt, nextOffset: offset === 0 ? 64 : null,
+      pending: false, resolvedAt, totalCount: 65, nextOffset: offset === 0 ? 64 : null,
       result: { revision, resolvedAt, generatedAt: resolvedAt, rangeStart: null, rangeEnd: resolvedAt, timezone: 'UTC', currencyCode: 'USD',
         entries: [{ id: String(offset), name: revision, models: [], metrics: {
           requestCount: 1, totalTokens: 2, totalCost: 3, pricedRequestCount: 1, unpricedRequestCount: 0,
@@ -270,6 +270,10 @@ test('服务商搜索匹配中文名和带空格名称，切换语言仍复用�
     const selected = useConsumption({ ...filter, search }, 'leaderboard', null);
     assert.deepEqual(selected.queryKey, base.queryKey);
     assert.deepEqual(selected.select(result).entries, [result.entries[index]]);
+  }
+  for (const [search, provider] of [['智谱', 'zhipu'], ['Claude Code', 'claudecode']]) {
+    const paged = useRankedPages({ ...filter, search }, 'leaderboard', null, null, true);
+    assert.ok(paged.providers.includes(provider));
   }
   await i18next.changeLanguage('en');
   try {

@@ -48,6 +48,7 @@ type Handlers struct {
 	OIDC               *api.OIDCHandlers
 	RequestPreview     *api.RequestPreviewHandlers
 	SelfUsageGraphql   *selfusage.GraphqlHandler
+	LeaderboardExport  *api.LeaderboardExportHandler
 	DatabaseTransfer   *api.DatabaseTransferHandlers
 }
 
@@ -127,6 +128,7 @@ func SetupRoutes(server *Server, handlers Handlers, client *ent.Client, services
 		adminGroup.GET("/playground", middleware.WithTimeout(server.Config.RequestTimeout), func(c *gin.Context) {
 			handlers.Graphql.Playground.ServeHTTP(c.Writer, c.Request)
 		})
+		adminGroup.POST("/leaderboard/export", handlers.LeaderboardExport.Download)
 		adminGroup.POST("/invitations", handlers.Invitation.Create)
 
 		adminGroup.POST("/codex/oauth/start", handlers.Codex.StartOAuth)

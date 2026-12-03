@@ -24,7 +24,7 @@ type Column = {
   tooltip?: string;
 };
 
-function columnsFor(dimension: ConsumptionDimension, metric: ConsumptionMetric, view: 'leaderboard' | 'usage', showChannelCost: boolean): Column[] {
+export function columnsFor(dimension: ConsumptionDimension, metric: ConsumptionMetric, view: 'leaderboard' | 'usage', showChannelCost: boolean): Column[] {
   if (metric === 'CACHE') {
     return [
       { key: 'cacheRequests', format: 'number', tooltip: 'cacheRequestsHelp' },
@@ -79,8 +79,21 @@ function columnsFor(dimension: ConsumptionDimension, metric: ConsumptionMetric, 
   ];
 }
 
+export function orderedEntries(entries: ConsumptionEntry[], sort: RankSort) {
+  if (!sort) return entries;
+  const { key, direction } = sort;
+  return [...entries].sort((a, b) => {
+    const left = a.metrics[key],
+      right = b.metrics[key];
+    if (left === null && right === null) return 0;
+    if (left === null) return 1;
+    if (right === null) return -1;
+    return (left - right) * (direction === 'asc' ? 1 : -1);
+  });
+}
+
 export function ConsumptionTable({
-  entries,
+  entries: sorted,
   dimension,
   metric,
   currencyCode,
@@ -88,10 +101,9 @@ export function ConsumptionTable({
   scrollElement,
   view = 'leaderboard',
   showChannelCost = false,
-  sort, serverSorted, onSort, loadMore,
+  sort, onSort, loadMore,
 }: {
   sort: RankSort;
-  serverSorted: boolean;
   showChannelCost?: boolean;
   onSort: (sort: RankSort) => void;
   loadMore?: () => void;
@@ -115,18 +127,6 @@ export function ConsumptionTable({
   const columns = useMemo(() => columnsFor(dimension, metric, view, showChannelCost), [dimension, metric, view, showChannelCost]);
   const visibleSort = sort && columns.some((column) => column.key === sort.key) ? sort : null;
   const headerSort = visibleSort ?? (dimension === 'CHANNEL' && metric === 'COST' ? { key: 'billedCost', direction: 'desc' } : null);
-  const sorted = useMemo(() => {
-    if (serverSorted || !visibleSort) return entries;
-    const { key, direction } = visibleSort;
-    return [...entries].sort((a, b) => {
-      const left = a.metrics[key],
-        right = b.metrics[key];
-      if (left === null && right === null) return 0;
-      if (left === null) return 1;
-      if (right === null) return -1;
-      return (left - right) * (direction === 'asc' ? 1 : -1);
-    });
-  }, [entries, visibleSort, serverSorted]);
   // Flatten expanded models so a single large entity cannot mount an unbounded subtree.
   const rows = useMemo(
     () =>

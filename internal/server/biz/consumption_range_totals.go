@@ -101,7 +101,6 @@ func (r *consumptionRangeTotals) finish(input ConsumptionFilter, page *Consumpti
 	}
 	sortConsumptionModels(result.ModelEntries, input)
 	for id, e := range r.entries {
-		var parentPerformance consumptionGroup
 		for name, g := range e.models {
 			if input.Dimension == ConsumptionDimensionChannel {
 				var perf consumptionGroup
@@ -109,7 +108,6 @@ func (r *consumptionRangeTotals) finish(input ConsumptionFilter, page *Consumpti
 					perf = *sample
 				}
 				replaceRangePerformance(g, perf)
-				parentPerformance.add(perf)
 			}
 			m := g.metrics()
 			if sample := r.cache[id][name]; sample != nil {
@@ -118,7 +116,17 @@ func (r *consumptionRangeTotals) finish(input ConsumptionFilter, page *Consumpti
 			}
 			e.entry.Models = append(e.entry.Models, &ConsumptionModel{Model: name, Metrics: m})
 		}
+		sortConsumptionModels(e.entry.Models, input)
 		if input.Dimension == ConsumptionDimensionChannel {
+			var parentPerformance consumptionGroup
+			if samples := r.attempts[id]; len(samples) > 0 {
+				// 按模型显示顺序相加，保证渠道并列时页面与导出的前 N 名一致。
+				for _, model := range e.entry.Models {
+					if sample := samples[model.Model]; sample != nil {
+						parentPerformance.add(*sample)
+					}
+				}
+			}
 			replaceRangePerformance(&e.total, parentPerformance)
 		}
 		e.entry.Metrics = e.total.metrics()
@@ -130,7 +138,6 @@ func (r *consumptionRangeTotals) finish(input ConsumptionFilter, page *Consumpti
 			e.entry.Metrics.CacheCoefficient = total.coefficient()
 			total.attach(&e.entry.Metrics)
 		}
-		sortConsumptionModels(e.entry.Models, input)
 		result.Entries = append(result.Entries, &e.entry)
 	}
 	sortConsumptionEntries(result.Entries, input)

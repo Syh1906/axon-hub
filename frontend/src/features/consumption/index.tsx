@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
 import { BarChart3, Loader2, Search } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSelectedProjectId } from '@/stores/projectStore';
@@ -14,7 +15,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Header } from '@/components/layout/header';
 import { Main } from '@/components/layout/main';
-import { ConsumptionTable } from './components/consumption-table';
+import { ExportRankingDialog } from './components/export-ranking-dialog';
+import { columnsFor, ConsumptionTable, orderedEntries } from './components/consumption-table';
 import { ConsumptionDateFilter } from './components/date-filter';
 import {
   consumptionQueryInput,
@@ -29,6 +31,7 @@ import {
 import { useRankedPages, type RankSort } from './data/ranked-pages';
 
 export default function ConsumptionPage({ view = 'leaderboard' }: { view?: 'leaderboard' | 'usage' }) {
+  const queryClient = useQueryClient();
   const { t, i18n } = useTranslation();
   const isLeaderboard = view === 'leaderboard';
   const [dimension, setDimension] = useState<ConsumptionDimension>(isLeaderboard ? 'CHANNEL' : 'API_KEY_GROUP');
@@ -70,6 +73,8 @@ export default function ConsumptionPage({ view = 'leaderboard' }: { view?: 'lead
   const paged = daily.preferRanked || daily.data?.useRankedPage === true;
   const ranked = useRankedPages({ ...filter, search: debouncedSearch || undefined }, view, selectedProjectID, rankSort, paged);
   const { data, isLoading, isFetching, error, refetch } = paged ? ranked : daily;
+  const entries = data?.entries;
+  const visibleEntries = useMemo(() => entries && orderedEntries(entries, paged ? null : rankSort), [entries, paged, rankSort]);
   const projects = useConsumptionProjects(isLeaderboard);
   const groupOptions = useConsumptionGroupOptions(
     { ...filter, dimension: 'API_KEY_GROUP', groupRef: undefined, search: undefined },
@@ -89,9 +94,35 @@ export default function ConsumptionPage({ view = 'leaderboard' }: { view?: 'lead
       month: '2-digit',
       day: '2-digit',
     }).format(new Date(value));
-  const dateLabel = data?.rangeStart
-    ? `${formatDate(data.rangeStart)} — ${formatDate(new Date(new Date(data.rangeEnd).getTime() - 1))}`
-    : t('consumption.periods.ALL');
+  let dateLabel = t('consumption.periods.ALL');
+  if (data?.rangeStart) {
+    const end = new Date(data.rangeEnd);
+    const emptyCustomDay = range.period === 'CUSTOM' && end.getTime() === Date.parse(data.rangeStart);
+    dateLabel = emptyCustomDay
+      ? `${range.startDate} — ${range.endDate}`
+      : `${formatDate(data.rangeStart)} — ${formatDate(new Date(end.getTime() - 1))}`;
+  }
+
+  function getExportSelection() {
+    const result = data;
+    const count = paged ? ranked.totalCount : result?.entries.length;
+    if (!result || !count || !visibleEntries) return null;
+    const entity = t(`consumption.dimensions.${dimension}`);
+    const project = projectID === 'all' ? t('consumption.allProjects') : (projects.data?.find(p => p.id === projectID)?.name ?? projectID);
+    const group = filter.groupRef == null ? undefined : (groupOptions.data?.find(g => Number(extractNumberID(g.id)) === filter.groupRef)?.name ?? String(filter.groupRef));
+    const scope = [entity, t(metric === 'COST' ? 'consumption.costRank' : 'consumption.cacheRank'), project,
+      group && t('consumption.export.group', { group }), filter.search && t('consumption.export.search', { search: filter.search }),
+      rankSort && t('consumption.export.sort', { column: t(`consumption.columns.${rankSort.key}`), direction: t(`consumption.export.${rankSort.direction}`) }),
+    ].filter(Boolean).join(' · ');
+    const { resolvedAt, revision, dayRevisions, rangeStart, currencyCode, timezone } = result;
+    return {
+      filter, count, scope, dates: `${rangeStart ? dateLabel : t('consumption.export.allHistory')} · ${timezone}`,
+      entity, locale: i18n.language, sort: rankSort, providers: ranked.providers, visibleEntries,
+      columns: columnsFor(dimension, metric, view, channelCostRank && showChannelCost).map(c => ({ key: c.key, title: t(`consumption.columns.${c.label ?? c.key}`) })),
+      decimals: queryClient.getQueryData<number | null>(['system-currency-display-decimals']),
+      snapshot: { resolvedAt, revision, dayRevisions, currencyCode, timezone },
+    };
+  }
 
   return (
     <div className='flex flex-1 flex-col overflow-hidden'>
@@ -112,21 +143,28 @@ export default function ConsumptionPage({ view = 'leaderboard' }: { view?: 'lead
             )}
           </div>
           {isLeaderboard && (
-            <Select value={projectID} onValueChange={setProjectID} disabled={projects.isLoading}>
-              <SelectTrigger className='w-48' aria-label={t('consumption.project')}>
-                <SelectValue placeholder={t('consumption.allProjects')} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectItem value='all'>{t('consumption.allProjects')}</SelectItem>
-                  {projects.data?.map((project) => (
-                    <SelectItem key={project.id} value={project.id}>
-                      {project.name}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
+            <div className='flex flex-wrap items-center gap-2'>
+              <Select value={projectID} onValueChange={setProjectID} disabled={projects.isLoading}>
+                <SelectTrigger className='w-48' aria-label={t('consumption.project')}>
+                  <SelectValue placeholder={t('consumption.allProjects')} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value='all'>{t('consumption.allProjects')}</SelectItem>
+                    {projects.data?.map((project) => (
+                      <SelectItem key={project.id} value={project.id}>
+                        {project.name}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              <ExportRankingDialog
+                disabled={!data?.entries.length || search !== debouncedSearch || (paged && ranked.isPlaceholderData)}
+                refresh={() => { void refetch(); }}
+                getSelection={getExportSelection}
+              />
+            </div>
           )}
         </div>
         {projects.error && (
@@ -228,17 +266,16 @@ export default function ConsumptionPage({ view = 'leaderboard' }: { view?: 'lead
                     <Skeleton key={row} className='h-14 w-full' />
                   ))}
                 </div>
-              ) : data?.entries.length ? (
+              ) : data && visibleEntries?.length ? (
                 <ConsumptionTable
                   key={tableScope}
                   sort={rankSort}
-                  serverSorted={paged}
                   showChannelCost={(!isLeaderboard || channelCostRank) && showChannelCost}
                   onSort={(sort) => setSortSelection({ scope: sortScope, sort })}
                   loadMore={paged && ranked.hasNextPage && !ranked.isFetching && !ranked.isError ? ranked.fetchNextPage : undefined}
                   scrollElement={tableScrollElement}
                   view={view}
-                  entries={data.entries}
+                  entries={visibleEntries}
                   dimension={dimension}
                   metric={metric}
                   currencyCode={data.currencyCode}

@@ -58,11 +58,11 @@ func sameStatisticsMetadata(a, b string) bool {
 func statisticsDayVersions(rows []*ent.StatisticsRevision, dates []time.Time, version int) []string {
 	if len(dates) == 1 {
 		start := dates[0]
-		return []string{statisticsFingerprint(rows, start, start.AddDate(0, 0, 1), version)}
+		return []string{statisticsFingerprint(rows, start, nextConsumptionDay(start), version)}
 	}
 	daysByHour := make(map[int64][]int)
 	for i, start := range dates {
-		end := start.AddDate(0, 0, 1)
+		end := nextConsumptionDay(start)
 		for hour := start.UTC().Truncate(time.Hour); hour.Before(end); hour = hour.Add(time.Hour) {
 			key := hour.Unix()
 			daysByHour[key] = append(daysByHour[key], i)
@@ -81,7 +81,7 @@ func statisticsDayVersions(rows []*ent.StatisticsRevision, dates []time.Time, ve
 	}
 	versions := make([]string, len(dates))
 	for i, start := range dates {
-		versions[i] = statisticsFingerprint(append(byDay[i], metadata...), start, start.AddDate(0, 0, 1), version)
+		versions[i] = statisticsFingerprint(append(byDay[i], metadata...), start, nextConsumptionDay(start), version)
 	}
 	return versions
 }

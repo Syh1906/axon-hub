@@ -18,7 +18,7 @@ type DayCache = {
   timezone: string;
   currencyCode: string;
   days: Record<string, ConsumptionResult>;
-  verified?: { dates: Set<string>; checkedAt: number; resolvedAt: string };
+  verified?: { startsByDate: Map<string, string | null>; checkedAt: number; resolvedAt: string };
 };
 
 const SUM_FIELDS = [
@@ -73,6 +73,18 @@ function finishMetrics(m: ConsumptionMetrics) {
     const confidence = (clamp(scaled(m.coefficientEligible, m.coefficientSamples)) * factor) / 10000n;
     m.cacheCoefficient = Number((clamp(scaled(m.coefficientObserved, m.coefficientTheoretical)) * confidence) / 10000n);
   }
+}
+
+// 模型指标相同时，页面与服务端按相同的字符顺序确定前 N 名。
+function compareModelNames(a: string, b: string) {
+  let index = 0;
+  while (index < a.length && index < b.length) {
+    const left = a.codePointAt(index)!;
+    const right = b.codePointAt(index)!;
+    if (left !== right) return left - right;
+    index += left > 0xffff ? 2 : 1;
+  }
+  return a.length - b.length;
 }
 
 export function combineConsumptionSlices(
@@ -138,13 +150,9 @@ export function combineConsumptionSlices(
       for (const model of entry.models) reset(model.metrics);
     }
     for (const sample of performanceSamples.values()) {
-      const entry = entries.get(sample.channelID);
-      if (!entry || !models.get(entry.id)!.has(sample.model)) continue;
-      const model = models.get(entry.id)!.get(sample.model);
-      for (const key of performanceKeys) {
-        entry.metrics[key] += sample.metrics[key];
-        if (model) model.metrics[key] += sample.metrics[key];
-      }
+      const model = models.get(sample.channelID)?.get(sample.model);
+      if (!model) continue;
+      for (const key of performanceKeys) model.metrics[key] += sample.metrics[key];
     }
     for (const sample of cacheSamples.values()) {
       const entry = entries.get(sample.channelID);
@@ -161,25 +169,30 @@ export function combineConsumptionSlices(
     }
   }
   for (const entry of entries.values()) {
-    finishMetrics(entry.metrics);
     for (const model of entry.models) finishMetrics(model.metrics);
     entry.models.sort(
       (a, b) =>
         (filter.metric === 'CACHE'
           ? compareNullable(a.metrics.cacheHitRate, b.metrics.cacheHitRate) || b.metrics.requestCount - a.metrics.requestCount
-          : compareCost(a.metrics, b.metrics)) || a.model.localeCompare(b.model)
+          : compareCost(a.metrics, b.metrics)) || compareModelNames(a.model, b.model)
     );
+    if (filter.dimension === 'CHANNEL' && performanceSamples.size > 0) {
+      for (const model of entry.models) {
+        for (const key of performanceKeys) entry.metrics[key] += model.metrics[key];
+      }
+    }
+    finishMetrics(entry.metrics);
   }
   return {
     revision: '',
-    dayRevisions: Object.fromEntries(days.map((day) => [reportingDate(day.rangeStart!, metadata.timezone), day.revision])),
+    dayRevisions: Object.fromEntries(days.map((day) => [day.rangeStart!, day.revision])),
     cacheSamples: [...cacheSamples.values()],
     performanceSamples: [...performanceSamples.values()],
     rangeStart: metadata.rangeStart,
     rangeEnd: metadata.rangeEnd,
     timezone: metadata.timezone,
     currencyCode: metadata.currencyCode,
-    entries: [...entries.values()].sort((a, b) => compare(a.metrics, b.metrics) || a.id.localeCompare(b.id, 'en', { numeric: true })),
+    entries: [...entries.values()].sort((a, b) => compare(a.metrics, b.metrics) || (filter.dimension === 'MODEL' ? compareModelNames(a.id, b.id) : a.id.localeCompare(b.id, 'en', { numeric: true }))),
     generatedAt: days.length
       ? days.reduce((oldest, day) => (Date.parse(day.generatedAt) < Date.parse(oldest) ? day.generatedAt : oldest), days[0].generatedAt)
       : new Date().toISOString(),
@@ -206,27 +219,40 @@ export function consumptionFreshTime(resolvedAt: string | undefined, timezone: s
 
 const addDays = (day: string, count: number) => new Date(Date.parse(`${day}T00:00:00Z`) + count * 86400000).toISOString().slice(0, 10);
 
+const localClockFormats = new Map<string, Intl.DateTimeFormat>();
+
 export function reportingMidnight(day: string, timezone: string) {
   const target = Date.parse(`${day}T00:00:00Z`);
-  let guess = target;
-  const format = new Intl.DateTimeFormat('en-CA', {
-    timeZone: timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  });
-  for (let i = 0; i < 4; i++) {
-    const p = Object.fromEntries(format.formatToParts(guess).map((part) => [part.type, part.value]));
-    const shown = Date.parse(`${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}Z`);
-    const next = guess + target - shown;
-    if (next === guess) break;
-    guess = next;
+  let clock = localClockFormats.get(timezone);
+  if (!clock) {
+    clock = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    });
+    localClockFormats.set(timezone, clock);
   }
-  return new Date(guess).toISOString();
+  const localTime = (instant: number) => {
+    const p = Object.fromEntries(clock.formatToParts(instant).map(part => [part.type, part.value]));
+    return Date.parse(`${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}Z`);
+  };
+  // 优先用调钟前的偏移求零点，午夜重复时保留第一次出现的时刻。
+  let before = target - 86400000;
+  let midnight = target - (localTime(before) - before);
+  const shown = localTime(midnight);
+  if (shown !== target) {
+    midnight += target - shown;
+    if (localTime(midnight) !== target) {
+      // 午夜被跳过，定位前一日与所选日期之间的实际切换时刻。
+      let after = target + 86400000;
+      while (after - before > 1000) {
+        const mid = before + Math.floor((after - before) / 2000) * 1000;
+        if (localTime(mid) >= target) after = mid;
+        else before = mid;
+      }
+      midnight = after;
+    }
+  }
+  return new Date(midnight).toISOString();
 }
 
 function requestedDates(input: ConsumptionFilter, timezone: string, now: number) {
@@ -271,8 +297,9 @@ function cachedRange(input: ConsumptionFilter, cache: DayCache, now: number) {
   const days: ConsumptionResult[] = [];
   // 周、月必须来自一次整段核对；不同读取之间可能发生移组或历史补账。
   for (let date = start; date < coveredEnd; date = addDays(date, 1)) {
-    const day = cache.days[date];
-    if (!day || !cache.verified.dates.has(date)) return null;
+    const start = cache.verified.startsByDate.get(date);
+    const day = start && cache.days[start];
+    if (!day) return null;
     days.push(day);
   }
   if (!days.length) return null;
@@ -427,10 +454,7 @@ export async function loadConsumptionSlices(
       if (!cache || cache.timezone !== page.timezone || cache.currencyCode !== page.currencyCode)
         cache = { timezone: page.timezone, currencyCode: page.currencyCode, days: {} };
       cache = { ...cache, days: { ...cache.days } };
-      for (const day of current) {
-        const date = reportingDate(day.rangeStart!, page.timezone);
-        cache.days[date] = day;
-      }
+      for (const day of current) cache.days[day.rangeStart!] = day;
       trimDays(cache);
       if (page.next && after && page.next <= after)
         throw Object.assign(new Error('统计日期未前进，请重试'), { extensions: { code: 'INTERNAL_SERVER_ERROR' } });
@@ -440,8 +464,16 @@ export async function loadConsumptionSlices(
     const verified = reads === 1 || !(await fetchPage(undefined, used, first!.resolvedAt, true)).pending;
     signal.throwIfAborted();
     if (verified) {
-      const dates = new Set(rangeDays.map((day) => reportingDate(day.rangeStart!, first!.timezone)));
-      cache!.verified = { dates, checkedAt: Date.now(), resolvedAt: first!.resolvedAt };
+      const startsByDate = new Map<string, string | null>();
+      const clock = new Intl.DateTimeFormat('en-GB', { timeZone: first!.timezone, timeStyle: 'medium', hourCycle: 'h23' });
+      for (const day of rangeDays) {
+        const start = new Date(day.rangeStart!);
+        const date = reportingDate(start, first!.timezone);
+        // 午夜调钟可能产生重复日期或非零点起点，这些日期由服务端重新确定范围。
+        const uniqueMidnight = !startsByDate.has(date) && clock.format(start) === '00:00:00';
+        startsByDate.set(date, uniqueMidnight ? day.rangeStart! : null);
+      }
+      cache!.verified = { startsByDate, checkedAt: Date.now(), resolvedAt: first!.resolvedAt };
       client.setQueryData(key, cache);
       return { ...combineConsumptionSlices(rangeDays, first!, input), resolvedAt: first!.resolvedAt };
     }

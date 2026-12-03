@@ -846,7 +846,7 @@ fork 改动，由用户决定。
 
 ### 用量统计与消耗排行榜
 
-[专题维护台账](fork-maintenance-consumption.md)记录各版本的费用归属、日汇总复用、补账与验收结果。
+[专题维护台账](fork-maintenance-consumption.md)记录各版本的费用归属、日汇总复用、补账、排行榜导出与验收结果。
 
 ### 上游余额与按 Key 同步成本倍率
 

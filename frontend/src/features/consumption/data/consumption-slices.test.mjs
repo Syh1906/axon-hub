@@ -61,6 +61,13 @@ const day = (date, metrics) => ({
   currencyCode: 'USD',
 });
 
+test('模型费用并列时，按与服务端一致的模型名称顺序取前 N 名', () => {
+  const fixture = day('2026-11-01', metric({ totalCost: 1 }));
+  fixture.entries = ['model-2', 'model-10'].map(name => ({ id: name, name, metrics: metric({ totalCost: 1 }), models: [] }));
+  const result = combineConsumptionSlices([fixture], fixture, { metric: 'COST', dimension: 'MODEL' });
+  assert.deepEqual(result.entries.map(entry => entry.name), ['model-10', 'model-2']);
+});
+
 test('合并使用真实样本分子分母并保留未计价和模型', () => {
   const a = day(
     '2026-11-01',
@@ -108,9 +115,41 @@ test('合并使用真实样本分子分母并保留未计价和模型', () => {
 });
 
 test('系统自然日覆盖夏令时和半小时时区', () => {
+  assert.equal(reportingMidnight('2018-11-04', 'America/Sao_Paulo'), '2018-11-04T03:00:00.000Z');
   assert.equal(reportingMidnight('2026-03-08', 'America/New_York'), '2026-03-08T05:00:00.000Z');
   assert.equal(reportingMidnight('2026-03-09', 'America/New_York'), '2026-03-09T04:00:00.000Z');
   assert.equal(reportingMidnight('2026-11-13', 'Asia/Kolkata'), '2026-11-12T18:30:00.000Z');
+});
+
+test('渠道速度样本到达次序不同，显示的平均速度和并列名次仍一致', () => {
+  const d = day('2026-11-01', metric());
+  const speeds = { a: 40.1, b: 40.1, c: 100.4 };
+  d.entries = ['2', '1'].map(id => ({ id, name: id, metrics: metric(), models: Object.keys(speeds).map(model => ({ model, metrics: metric() })) }));
+  for (const [id, order] of [['2', 'cab'], ['1', 'abc']]) {
+    for (const model of order) d.performanceSamples.push({ channelID: id, model, metrics: metric({ speedSum: speeds[model], speedSampleCount: 1 }) });
+  }
+  const ranking = combineConsumptionSlices([d], d, { dimension: 'CHANNEL', metric: 'COST' });
+  assert.deepEqual(ranking.entries.map(e => e.metrics.avgTokensPerSecond), Array(2).fill((speeds.a + speeds.b + speeds.c) / 3));
+});
+
+test('导出保留午夜调钟时服务端返回的每个日期版本', async () => {
+  const client = new QueryClient();
+  const key = ['midnight-transition'];
+  const filter = { period: 'CUSTOM', startDate: '2018-11-03', endDate: '2018-11-06', dimension: 'CHANNEL', metric: 'COST' };
+  const starts = ['2018-11-03T03:00:00Z', '2018-11-04T02:00:00Z', '2018-11-05T01:00:00Z', '2018-11-06T01:00:00Z'];
+  const slices = starts.map((rangeStart, i) => ({
+    ...day('2018-11-03', metric({ totalCost: i + 1 })), revision: String(i + 1), rangeStart,
+  }));
+  const states = slices.map(d => ({ start: d.rangeStart, revision: d.revision }));
+  const result = await loadConsumptionSlices(client, key, filter, async () => ({
+    days: states, slices, pending: false, next: null, resolvedAt: '2018-11-10T12:00:00Z',
+    rangeStart: starts[0], rangeEnd: '2018-11-07T02:00:00Z', timezone: 'America/Sao_Paulo', currencyCode: 'USD',
+  }), new AbortController().signal);
+  assert.deepEqual(result.dayRevisions, Object.fromEntries(starts.map((start, i) => [start, String(i + 1)])));
+  assert.equal(result.entries[0].metrics.totalCost, 10);
+  assert.equal(getCachedConsumptionRange(client, key, { ...filter, startDate: '2018-11-05', endDate: '2018-11-05' }), null);
+  assert.equal(getCachedConsumptionRange(client, key, { ...filter, endDate: '2018-11-03' }), null);
+  client.clear();
 });
 
 test('渠道榜按跨日计费金额排列，保留显式零和缺价', () => {

@@ -10,6 +10,8 @@ Cost tracking in AxonHub helps you monitor and control your AI spending across a
 
 Project **Usage statistics** defaults to key groups, with user and API key alternatives and expandable per-model requests, tokens, cache-hit rate and costs. The admin **Consumption leaderboard** adds user/key/channel cost and cache rankings with expandable model details. Both pages support Today, Yesterday, This week, This month, All time and Custom dates in the system timezone; weeks start on Monday.
 
+On the admin consumption leaderboard, choose **Export Excel** to download all matching rows or the first N in the current sort order. The export preserves the selected dates, project, search and key group. Select **Include model details** to add a second worksheet for those rows. The dialog shows the row count for each sheet before download. Both sheets together can contain up to 50,000 data rows. Amounts use the reporting currency, and unknown values remain blank. To include channel cost, enable it on the channel cost ranking before exporting.
+
 Project statistics require `read_requests` for the current project. The system-wide leaderboard requires the system-level `read_leaderboard` permission and has no separate management permission. Overall cache-hit rate divides all cache-read tokens by all input tokens. Cache rankings still include only requests with cache reads or writes. Cache coefficients normally lag by 15–20 minutes; missing historical samples display an em dash. See [statistics semantics](../development/consumption-statistics.md) for fields, formulas, deleted-entity behavior and upgrades.
 
 ### Dashboard cost card

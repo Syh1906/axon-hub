@@ -41,14 +41,14 @@ func (s *ConsumptionService) verifyConsumptionDays(ctx context.Context, projectI
 	if len(known) == 0 {
 		return true, nil
 	}
-	from, until := known[0].Start, known[0].Start.In(location).AddDate(0, 0, 1)
+	from, until := known[0].Start, nextConsumptionDay(known[0].Start.In(location))
 	dates := make([]time.Time, len(known))
 	for i, day := range known {
 		dates[i] = day.Start.In(location)
 		if day.Start.Before(from) {
 			from = day.Start
 		}
-		if next := day.Start.In(location).AddDate(0, 0, 1); next.After(until) {
+		if next := nextConsumptionDay(day.Start.In(location)); next.After(until) {
 			until = next
 		}
 	}
@@ -75,7 +75,7 @@ func (s *ConsumptionService) verifyConsumptionDays(ctx context.Context, projectI
 
 			start := day.Start.In(location)
 
-			key, _, err := consumptionDayKey(projectID, input, start, start.AddDate(0, 0, 1), currency)
+			key, _, err := consumptionDayKey(projectID, input, start, nextConsumptionDay(start), currency)
 			if err != nil {
 				return false, err
 			}
@@ -254,13 +254,13 @@ func (s *ConsumptionService) readSlices(ctx context.Context, input ConsumptionFi
 
 		date := from.In(location)
 
-		cursor := time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, location)
+		cursor := consumptionDateStart(date, location)
 
 		if after != nil {
 
 			at := after.In(location)
 
-			boundary := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, location)
+			boundary := consumptionDateStart(at, location)
 
 			if !at.Equal(boundary) || at.Before(cursor) || !at.Before(end) {
 				return nil, fmt.Errorf("invalid consumption date cursor")
@@ -286,7 +286,7 @@ func (s *ConsumptionService) readSlices(ctx context.Context, input ConsumptionFi
 			if len(waiting) == 0 || waiting[cursor.UTC()] {
 				dates = append(dates, cursor)
 			}
-			cursor = cursor.AddDate(0, 0, 1)
+			cursor = nextConsumptionDay(cursor)
 		}
 
 		if len(waiting) > 0 && len(waiting) != len(dates) {
@@ -490,7 +490,7 @@ func requestConsumptionDays(ctx context.Context, client *ent.Client, projectID i
 
 	now := time.Now().UTC()
 
-	revisionsRows, err := readStatisticsRevisions(ctx, client, projectID, dates[0], dates[len(dates)-1].AddDate(0, 0, 1))
+	revisionsRows, err := readStatisticsRevisions(ctx, client, projectID, dates[0], nextConsumptionDay(dates[len(dates)-1]))
 	if err != nil {
 		return nil, err
 	}
@@ -500,7 +500,7 @@ func requestConsumptionDays(ctx context.Context, client *ent.Client, projectID i
 
 	for i, start := range dates {
 
-		keys[i], queries[i], err = consumptionDayKey(projectID, input, start, start.AddDate(0, 0, 1), currency)
+		keys[i], queries[i], err = consumptionDayKey(projectID, input, start, nextConsumptionDay(start), currency)
 		if err != nil {
 			return nil, err
 		}
@@ -534,7 +534,7 @@ func requestConsumptionDays(ctx context.Context, client *ent.Client, projectID i
 
 	for i, key := range keys {
 		if byKey[key] == nil {
-			create = append(create, client.ConsumptionSnapshot.Create().SetCacheKey(key).SetProjectID(projectID).SetRangeStart(dates[i].UTC()).SetRangeEnd(dates[i].AddDate(0, 0, 1).UTC()).
+			create = append(create, client.ConsumptionSnapshot.Create().SetCacheKey(key).SetProjectID(projectID).SetRangeStart(dates[i].UTC()).SetRangeEnd(nextConsumptionDay(dates[i]).UTC()).
 				SetGeneratedAt(time.Unix(0, 0).UTC()).SetRequestedAt(now).SetQuery(queries[i]).SetSourceVersion(versions[i]))
 		}
 	}
@@ -617,7 +617,7 @@ func consumptionDayKey(projectID int, input ConsumptionFilter, start, end time.T
 		input.GroupRef = nil
 	}
 
-	from, to := start.Format("2006-01-02"), end.AddDate(0, 0, -1).Format("2006-01-02")
+	from, to := start.Format("2006-01-02"), end.Add(-time.Nanosecond).Format("2006-01-02")
 
 	input.Period, input.StartDate, input.EndDate = ConsumptionPeriodCustom, &from, &to
 

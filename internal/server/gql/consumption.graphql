@@ -139,6 +139,7 @@ type ConsumptionResult {
 }
 
 type ConsumptionRankedPage {
+  totalCount: Int!
   pending: Boolean!
   resolvedAt: Time!
   nextOffset: Int

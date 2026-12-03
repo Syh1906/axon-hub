@@ -155,6 +155,7 @@ type ConsumptionSlicePage struct {
 }
 
 type ConsumptionRankedPage struct {
+	TotalCount int
 	Pending    bool
 	ResolvedAt time.Time
 	NextOffset *int
@@ -182,11 +183,47 @@ type ConsumptionPerformanceSample struct {
 	Metrics   ConsumptionMetrics `json:"metrics"`
 }
 
+// consumptionDateStart 返回当地日期的第一个实际时刻。午夜跳过时取调钟后的起点，
+// 午夜重复时取第一次出现的起点；整日跳过时取下一个存在的日期。
+func consumptionDateStart(date time.Time, location *time.Location) time.Time {
+	y, m, d := date.Date()
+	calendar := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	before, after := calendar.Add(-24*time.Hour), calendar.Add(24*time.Hour)
+	_, offset := before.In(location).Zone()
+	midnight := calendar.Add(-time.Duration(offset) * time.Second).In(location)
+	wallTime := func(t time.Time) time.Time {
+		return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.UTC)
+	}
+	shown := wallTime(midnight)
+	if shown.Equal(calendar) {
+		return midnight
+	}
+	midnight = midnight.Add(calendar.Sub(shown))
+	if wallTime(midnight).Equal(calendar) {
+		return midnight
+	}
+	// 零点不存在。时区转换以秒为单位，二分定位第一个进入所选日期的时刻。
+	for after.Sub(before) > time.Second {
+		mid := before.Add((after.Sub(before) / time.Second / 2) * time.Second)
+		if wallTime(mid.In(location)).Before(calendar) {
+			before = mid
+		} else {
+			after = mid
+		}
+	}
+	return after.In(location)
+}
+
+func nextConsumptionDay(start time.Time) time.Time {
+	y, m, d := start.Date()
+	return consumptionDateStart(time.Date(y, m, d+1, 0, 0, 0, 0, time.UTC), start.Location())
+}
+
 // consumptionRange uses calendar days in the configured system timezone.
 // The exclusive upper bound includes the entire selected final day, including DST.
 func consumptionRange(input ConsumptionFilter, now time.Time, location *time.Location) (*time.Time, time.Time, error) {
 	local := now.In(location)
-	start := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, location)
+	start := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
 	end := start.AddDate(0, 0, 1)
 	switch input.Period {
 	case ConsumptionPeriodToday:
@@ -196,7 +233,7 @@ func consumptionRange(input ConsumptionFilter, now time.Time, location *time.Loc
 		start = start.AddDate(0, 0, -(int(start.Weekday())+6)%7)
 		end = start.AddDate(0, 0, 7)
 	case ConsumptionPeriodMonth:
-		start = time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, location)
+		start = time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, time.UTC)
 		end = start.AddDate(0, 1, 0)
 	case ConsumptionPeriodAll:
 		return nil, now.UTC(), nil
@@ -205,11 +242,11 @@ func consumptionRange(input ConsumptionFilter, now time.Time, location *time.Loc
 			return nil, time.Time{}, fmt.Errorf("custom period requires startDate and endDate")
 		}
 		var err error
-		start, err = time.ParseInLocation("2006-01-02", *input.StartDate, location)
+		start, err = time.Parse(time.DateOnly, *input.StartDate)
 		if err != nil {
 			return nil, time.Time{}, fmt.Errorf("invalid startDate: %w", err)
 		}
-		end, err = time.ParseInLocation("2006-01-02", *input.EndDate, location)
+		end, err = time.Parse(time.DateOnly, *input.EndDate)
 		if err != nil {
 			return nil, time.Time{}, fmt.Errorf("invalid endDate: %w", err)
 		}
@@ -222,6 +259,6 @@ func consumptionRange(input ConsumptionFilter, now time.Time, location *time.Loc
 	}
 	// Ent persists UTC timestamps. SQLite compares their textual representation,
 	// so keep calendar arithmetic local and normalize the query boundaries.
-	start = start.UTC()
-	return &start, end.UTC(), nil
+	start = consumptionDateStart(start, location).UTC()
+	return &start, consumptionDateStart(end, location).UTC(), nil
 }

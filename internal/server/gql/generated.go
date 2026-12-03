@@ -1101,6 +1101,7 @@ type ComplexityRoot struct {
 		Pending    func(childComplexity int) int
 		ResolvedAt func(childComplexity int) int
 		Result     func(childComplexity int) int
+		TotalCount func(childComplexity int) int
 	}
 
 	ConsumptionResult struct {
@@ -8337,6 +8338,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.ConsumptionRankedPage.Result(childComplexity), true
+	case "ConsumptionRankedPage.totalCount":
+		if e.complexity.ConsumptionRankedPage.TotalCount == nil {
+			break
+		}
+
+		return e.complexity.ConsumptionRankedPage.TotalCount(childComplexity), true
 
 	case "ConsumptionResult.cacheSamples":
 		if e.complexity.ConsumptionResult.CacheSamples == nil {
@@ -47221,6 +47228,35 @@ func (ec *executionContext) fieldContext_ConsumptionProject_name(_ context.Conte
 	return fc, nil
 }
 
+func (ec *executionContext) _ConsumptionRankedPage_totalCount(ctx context.Context, field graphql.CollectedField, obj *biz.ConsumptionRankedPage) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ConsumptionRankedPage_totalCount,
+		func(ctx context.Context) (any, error) {
+			return obj.TotalCount, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ConsumptionRankedPage_totalCount(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ConsumptionRankedPage",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _ConsumptionRankedPage_pending(ctx context.Context, field graphql.CollectedField, obj *biz.ConsumptionRankedPage) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -83372,6 +83408,8 @@ func (ec *executionContext) fieldContext_Query_consumptionRankedPage(ctx context
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "totalCount":
+				return ec.fieldContext_ConsumptionRankedPage_totalCount(ctx, field)
 			case "pending":
 				return ec.fieldContext_ConsumptionRankedPage_pending(ctx, field)
 			case "resolvedAt":
@@ -151270,6 +151308,11 @@ func (ec *executionContext) _ConsumptionRankedPage(ctx context.Context, sel ast.
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("ConsumptionRankedPage")
+		case "totalCount":
+			out.Values[i] = ec._ConsumptionRankedPage_totalCount(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "pending":
 			out.Values[i] = ec._ConsumptionRankedPage_pending(ctx, field, obj)
 			if out.Values[i] == graphql.Null {

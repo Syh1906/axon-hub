@@ -9,6 +9,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/language"
 )
 
 type consumptionRanking struct {
@@ -29,6 +33,25 @@ func (s *ConsumptionService) RankedPage(ctx context.Context, input ConsumptionFi
 	if offset < 0 || (offset > 0 && revision == nil) {
 		return nil, fmt.Errorf("invalid consumption page offset")
 	}
+	ordered, resolved, err := s.orderedRanking(ctx, input, projectUsage, revision, order, descending, providers, asOf)
+	if err != nil {
+		return nil, err
+	}
+	if ordered == nil {
+		return &ConsumptionRankedPage{Pending: true, ResolvedAt: resolved}, nil
+	}
+	page, err := consumptionRankWindow(ordered, input.Dimension, offset)
+	if err == nil {
+		page.ResolvedAt = resolved
+		page.Result.ResolvedAt = resolved
+		if input.Period == ConsumptionPeriodAll {
+			page.Result.RangeEnd = resolved
+		}
+	}
+	return page, err
+}
+
+func (s *ConsumptionService) orderedRanking(ctx context.Context, input ConsumptionFilter, projectUsage bool, revision, order *string, descending bool, providers []string, asOf *time.Time) (*ConsumptionResult, time.Time, error) {
 	var project int
 	var err error
 	view := "leaderboard"
@@ -39,7 +62,7 @@ func (s *ConsumptionService) RankedPage(ctx context.Context, input ConsumptionFi
 		project, err = leaderboardProjectID(ctx, input)
 	}
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	filter := input
 	filter.AllowRankedPage = false
@@ -51,11 +74,11 @@ func (s *ConsumptionService) RankedPage(ctx context.Context, input ConsumptionFi
 	}
 	scope, err := json.Marshal([]any{view, project, filter})
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	prefix := fmt.Sprintf("consumption:ranked:v1:%x:", sha256.Sum256(scope))
 	if asOf != nil && asOf.After(time.Now().Add(time.Second)) {
-		return nil, fmt.Errorf("invalid consumption snapshot time")
+		return nil, time.Time{}, fmt.Errorf("invalid consumption snapshot time")
 	}
 	var result *ConsumptionResult
 	if revision != nil && len(*revision) == 64 {
@@ -70,7 +93,7 @@ func (s *ConsumptionService) RankedPage(ctx context.Context, input ConsumptionFi
 		for {
 			page, err := s.ReadSlices(ctx, manifest, cursor, nil, asOf, false, view)
 			if err != nil {
-				return nil, err
+				return nil, time.Time{}, err
 			}
 			if first == nil {
 				first = page
@@ -80,7 +103,7 @@ func (s *ConsumptionService) RankedPage(ctx context.Context, input ConsumptionFi
 				}
 			}
 			if page.Pending {
-				return &ConsumptionRankedPage{Pending: true, ResolvedAt: *asOf}, nil
+				return nil, *asOf, nil
 			}
 			states = append(states, page.Days...)
 			cursor = page.Next
@@ -91,10 +114,10 @@ func (s *ConsumptionService) RankedPage(ctx context.Context, input ConsumptionFi
 		if first.Next != nil {
 			check, err := s.ReadSlices(ctx, filter, nil, states, asOf, true, view)
 			if err != nil {
-				return nil, err
+				return nil, time.Time{}, err
 			}
 			if check.Pending {
-				return &ConsumptionRankedPage{Pending: true, ResolvedAt: *asOf}, nil
+				return nil, *asOf, nil
 			}
 		}
 		// ALL 的截止时刻随每次刷新变化。同一批日期及修订复用数值，响应仍采用本次读取的截止时刻。
@@ -102,13 +125,12 @@ func (s *ConsumptionService) RankedPage(ctx context.Context, input ConsumptionFi
 		if filter.Period != ConsumptionPeriodAll {
 			revisionEnd = &first.RangeEnd
 		}
-		bytes, err := json.Marshal([]any{first.Timezone, first.CurrencyCode, first.RangeStart, revisionEnd, states})
+		version, err := rankingRevision(first.Timezone, first.CurrencyCode, first.RangeStart, revisionEnd, states)
 		if err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
-		version := fmt.Sprintf("%x", sha256.Sum256(bytes))
 		if revision != nil && *revision != version {
-			return nil, fmt.Errorf("consumption ranking changed; refresh the table")
+			return nil, time.Time{}, ErrRankingChanged
 		}
 		key := prefix + version
 		result, err = s.sharedQuery(ctx, key, func(ctx context.Context) (*ConsumptionResult, error) {
@@ -151,10 +173,10 @@ func (s *ConsumptionService) RankedPage(ctx context.Context, input ConsumptionFi
 			return value, nil
 		})
 		if err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 		if result == nil {
-			return &ConsumptionRankedPage{Pending: true, ResolvedAt: *asOf}, nil
+			return nil, *asOf, nil
 		}
 	}
 	var ordered *ConsumptionResult
@@ -162,7 +184,7 @@ func (s *ConsumptionService) RankedPage(ctx context.Context, input ConsumptionFi
 	if order != nil || input.Search != nil || input.GroupRef != nil {
 		params, err := json.Marshal([]any{input.Search, input.GroupRef, providers, order, descending})
 		if err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 		orderKey = fmt.Sprintf("%s%s:order:%x", prefix, result.Revision, sha256.Sum256(params))
 		ordered = s.cachedRanking(orderKey)
@@ -170,24 +192,24 @@ func (s *ConsumptionService) RankedPage(ctx context.Context, input ConsumptionFi
 	if ordered == nil {
 		ordered, err = orderConsumptionRanking(result, input, providers, order, descending)
 		if err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 		if orderKey != "" && max(len(ordered.Entries), len(ordered.ModelEntries)) > consumptionRankPageSize {
 			s.rankings.Add(orderKey, consumptionRanking{ordered, time.Now().Add(5 * time.Minute)})
 		}
 	}
-	page, err := consumptionRankWindow(ordered, input.Dimension, offset)
-	if err != nil {
-		return nil, err
-	}
 	if asOf != nil {
-		page.ResolvedAt = *asOf
-		page.Result.ResolvedAt = *asOf
-		if filter.Period == ConsumptionPeriodAll {
-			page.Result.RangeEnd = *asOf
-		}
+		return ordered, *asOf, nil
 	}
-	return page, nil
+	return ordered, ordered.ResolvedAt, nil
+}
+
+func rankingRevision(timezone, currency string, start, end *time.Time, days []*ConsumptionSliceRevision) (string, error) {
+	b, err := json.Marshal([]any{timezone, currency, start, end, days})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b)), nil
 }
 
 const consumptionRankPageSize = 64
@@ -195,10 +217,15 @@ const consumptionRankPageSize = 64
 func orderConsumptionRanking(full *ConsumptionResult, input ConsumptionFilter, providers []string, order *string, descending bool) (*ConsumptionResult, error) {
 	out := *full
 	search := ""
+	var lower cases.Caser
 	if input.Search != nil {
-		search = strings.ToLower(strings.TrimSpace(*input.Search))
+		// 与浏览器 trim().toLowerCase() 一致，包括会转成多个字符的名称。
+		lower = cases.Lower(language.Und)
+		search = lower.String(strings.TrimFunc(*input.Search, func(r rune) bool {
+			return r == '\ufeff' || (r != '\u0085' && unicode.IsSpace(r))
+		}))
 	}
-	match := func(value string) bool { return strings.Contains(strings.ToLower(value), search) }
+	match := func(value string) bool { return search == "" || strings.Contains(lower.String(value), search) }
 	if (input.Dimension == ConsumptionDimensionAPIKeyGroup && (search != "" || input.GroupRef != nil)) || (input.Dimension == ConsumptionDimensionChannel && search != "") {
 		out.Entries = nil
 		for _, entry := range full.Entries {
@@ -222,12 +249,12 @@ func orderConsumptionRanking(full *ConsumptionResult, input ConsumptionFilter, p
 	if order != nil {
 		out.Entries = slices.Clone(out.Entries)
 		out.ModelEntries = slices.Clone(out.ModelEntries)
-		if _, ok := rankMetric(ConsumptionMetrics{}, *order); !ok {
+		if _, ok := (ConsumptionMetrics{}).RankingMetric(*order); !ok {
 			return nil, fmt.Errorf("unknown consumption sort field")
 		}
 		compare := func(a, b ConsumptionMetrics) int {
-			left, _ := rankMetric(a, *order)
-			right, _ := rankMetric(b, *order)
+			left, _ := a.RankingMetric(*order)
+			right, _ := b.RankingMetric(*order)
 			if left == nil || right == nil {
 				if left == right {
 					return 0
@@ -251,7 +278,10 @@ func orderConsumptionRanking(full *ConsumptionResult, input ConsumptionFilter, p
 
 func consumptionRankWindow(full *ConsumptionResult, dimension ConsumptionDimension, offset int) (*ConsumptionRankedPage, error) {
 	out := *full
-	total := max(len(out.Entries), len(out.ModelEntries))
+	total := len(out.Entries)
+	if dimension == ConsumptionDimensionModel {
+		total = len(out.ModelEntries)
+	}
 	if offset > total {
 		return nil, fmt.Errorf("invalid consumption rank offset")
 	}
@@ -261,14 +291,14 @@ func consumptionRankWindow(full *ConsumptionResult, dimension ConsumptionDimensi
 	} else {
 		out.Entries = out.Entries[offset:end]
 	}
-	page := &ConsumptionRankedPage{Result: &out, ResolvedAt: out.ResolvedAt}
+	page := &ConsumptionRankedPage{TotalCount: total, Result: &out, ResolvedAt: out.ResolvedAt}
 	if end < total {
 		page.NextOffset = &end
 	}
 	return page, nil
 }
 
-func rankMetric(m ConsumptionMetrics, key string) (*float64, bool) {
+func (m ConsumptionMetrics) RankingMetric(key string) (*float64, bool) {
 	switch key {
 	case "requestCount":
 		return new(float64(m.RequestCount)), true

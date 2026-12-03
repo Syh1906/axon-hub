@@ -74,7 +74,7 @@ func leaderboardProjectID(ctx context.Context, input ConsumptionFilter) (int, er
 func requireLeaderboardReader(ctx context.Context) error {
 	user, ok := contexts.GetUser(ctx)
 	if !ok || user == nil || !scopes.HasSystemScope(user, scopes.ScopeReadLeaderboard) {
-		return fmt.Errorf("permission denied: read_leaderboard is required")
+		return ErrLeaderboardPermission
 	}
 	return nil
 }

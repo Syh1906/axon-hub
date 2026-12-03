@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -131,6 +132,44 @@ func TestConsumptionRankWindowSortsAllRows(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, ordered.Entries, 1)
 	require.Equal(t, 130, ordered.Entries[0].ID.ID)
+}
+
+func TestConsumptionRangeUsesStableModelOrderForChannelSpeed(t *testing.T) {
+	input := ConsumptionFilter{Dimension: ConsumptionDimensionChannel, Metric: ConsumptionMetricCost}
+	day := &ConsumptionResult{}
+	speeds := map[string]float64{"a": 40.1, "b": 40.1, "c": 100.4}
+	for i, order := range [][]string{{"c", "a", "b"}, {"a", "b", "c"}} {
+		entry := &ConsumptionEntry{ID: objects.GUID{Type: ent.TypeChannel, ID: i + 1}}
+		for _, name := range order {
+			entry.Models = append(entry.Models, &ConsumptionModel{Model: name})
+			day.PerformanceSamples = append(day.PerformanceSamples, &ConsumptionPerformanceSample{
+				ChannelID: entry.ID, Model: name, Metrics: ConsumptionMetrics{SpeedSum: speeds[name], SpeedSampleCount: 1},
+			})
+		}
+		day.Entries = append(day.Entries, entry)
+	}
+	totals := newConsumptionRangeTotals()
+	totals.add(day)
+	ranking := totals.finish(input, &ConsumptionSlicePage{}, "test")
+	want := (speeds["a"] + speeds["b"] + speeds["c"]) / 3
+	for _, entry := range ranking.Entries {
+		require.NotNil(t, entry.Metrics.AvgTokensPerSecond)
+		require.Equal(t, want, *entry.Metrics.AvgTokensPerSecond)
+	}
+}
+
+func TestConsumptionRankMatchesBrowserSearch(t *testing.T) {
+	rows := &ConsumptionResult{Entries: []*ConsumptionEntry{{Name: "İstanbul"}, {Name: "Istanbul"}, {Name: "ΟΣ"}}}
+	for _, tc := range []struct{ search, want string }{
+		{"istan", "Istanbul"},
+		{"\ufeffİs\ufeff", "İstanbul"},
+		{"ος", "ΟΣ"},
+	} {
+		result, err := orderConsumptionRanking(rows, ConsumptionFilter{Dimension: ConsumptionDimensionChannel, Search: &tc.search}, nil, nil, false)
+		require.NoError(t, err)
+		require.Len(t, result.Entries, 1)
+		require.Equal(t, tc.want, result.Entries[0].Name)
+	}
 }
 
 func TestConsumptionAdaptivePoolLimits(t *testing.T) {
@@ -286,4 +325,95 @@ func TestConsumptionConcurrentColdSQLite(t *testing.T) {
 		require.NoError(t, <-errors)
 	}
 	require.Equal(t, 1, client.ConsumptionSnapshot.Query().CountX(ctx))
+}
+
+func TestConsumptionExportUsesDisplayedSnapshot(t *testing.T) {
+	f := newConsumptionFixture(t)
+	at := time.Now().UTC().Add(-48 * time.Hour)
+	location, err := time.LoadLocation("Asia/Shanghai")
+	require.NoError(t, err)
+	date := at.In(location).Format(time.DateOnly)
+	f.addRequest(t, at, "model-2", request.StatusCompleted, 100, 0, 0, 0, 2, nil)
+	f.addRequest(t, at, "model-10", request.StatusCompleted, 200, 0, 0, 0, 9, nil)
+	input := ConsumptionFilter{Period: ConsumptionPeriodCustom, StartDate: &date, EndDate: &date, Dimension: ConsumptionDimensionModel, Metric: ConsumptionMetricCost}
+	ctx := f.viewer(t, f.project.ID, "read_leaderboard")
+	daily, err := f.readSlices(t, ctx, input, nil, "leaderboard")
+	require.NoError(t, err)
+	snapshot := RankingSnapshot{AsOf: daily.ResolvedAt, Days: daily.Days, Currency: daily.CurrencyCode, Timezone: daily.Timezone}
+	desc := true
+	order := "totalCost"
+	result, err := f.service.ExportRanking(ctx, input, snapshot, &order, desc, nil, new(1), false)
+	require.NoError(t, err)
+	require.Len(t, result.ModelEntries, 1)
+	require.Equal(t, "model-10", result.ModelEntries[0].Model)
+	require.Equal(t, 9.0, result.ModelEntries[0].Metrics.TotalCost)
+
+	page, err := f.service.RankedPage(ctx, input, false, 0, &result.Revision, &order, desc, nil, &daily.ResolvedAt)
+	require.NoError(t, err)
+	require.Equal(t, 2, page.TotalCount)
+	snapshot = RankingSnapshot{Revision: page.Result.Revision, AsOf: page.ResolvedAt}
+	// 命中整榜缓存时，导出全部行也应直接使用已核对的数据。
+	var queries atomic.Int64
+	f.client.Intercept(ent.InterceptFunc(func(next ent.Querier) ent.Querier {
+		return ent.QuerierFunc(func(ctx context.Context, q ent.Query) (ent.Value, error) { queries.Add(1); return next.Query(ctx, q) })
+	}))
+	all, err := f.service.ExportRanking(ctx, input, snapshot, &order, desc, nil, nil, false)
+	require.NoError(t, err)
+	require.Len(t, all.ModelEntries, 2)
+	require.Same(t, result.ModelEntries[0], all.ModelEntries[0])
+	input.Search = new("model-2")
+	matches, err := f.service.ExportRanking(ctx, input, snapshot, &order, desc, nil, nil, false)
+	require.NoError(t, err)
+	require.Len(t, matches.ModelEntries, 1)
+	require.Equal(t, "model-2", matches.ModelEntries[0].Model)
+	require.Zero(t, queries.Load())
+	input.Search = nil
+	_, err = f.service.ExportRanking(f.ctx, input, snapshot, nil, false, nil, nil, false)
+	require.ErrorIs(t, err, ErrLeaderboardPermission)
+	snapshot.Revision = strings.Repeat("0", 64)
+	_, err = f.service.ExportRanking(ctx, input, snapshot, nil, false, nil, nil, false)
+	require.ErrorIs(t, err, ErrRankingChanged)
+}
+
+func TestConsumptionCivilDayBoundaries(t *testing.T) {
+	for _, tc := range []struct{ zone, date, start string }{
+		{"America/New_York", "2040-12-31", "2040-12-31T05:00:00Z"},
+		{"America/Sao_Paulo", "2018-11-04", "2018-11-04T03:00:00Z"},
+		{"America/Havana", "2025-11-02", "2025-11-02T04:00:00Z"},
+		{"Pacific/Apia", "2011-12-30", "2011-12-30T10:00:00Z"},
+	} {
+		location, err := time.LoadLocation(tc.zone)
+		require.NoError(t, err)
+		date, err := time.Parse(time.DateOnly, tc.date)
+		require.NoError(t, err)
+		require.Equal(t, tc.start, consumptionDateStart(date, location).UTC().Format(time.RFC3339))
+	}
+}
+
+func TestConsumptionExportAfterMidnightClockChange(t *testing.T) {
+	f := newConsumptionFixture(t)
+	require.NoError(t, f.service.system.SetGeneralSettings(f.ctx, SystemGeneralSettings{Timezone: "America/Sao_Paulo", CurrencyCode: "USD"}))
+	input := ConsumptionFilter{Period: ConsumptionPeriodCustom, StartDate: new("2018-11-03"), EndDate: new("2018-11-04"), Dimension: ConsumptionDimensionModel, Metric: ConsumptionMetricCost}
+	ctx := f.viewer(t, f.project.ID, "read_leaderboard")
+	f.addRequest(t, time.Date(2018, 11, 3, 12, 0, 0, 0, time.UTC), "a", request.StatusCompleted, 100, 0, 0, 0, 1, nil)
+	f.addRequest(t, time.Date(2018, 11, 4, 12, 0, 0, 0, time.UTC), "b", request.StatusCompleted, 200, 0, 0, 0, 2, nil)
+	daily, err := f.readSlices(t, ctx, input, nil, "leaderboard")
+	require.NoError(t, err)
+	ranking, err := f.service.ExportRanking(ctx, input, RankingSnapshot{AsOf: daily.ResolvedAt, Days: daily.Days, Currency: daily.CurrencyCode, Timezone: daily.Timezone}, nil, false, nil, nil, false)
+	require.NoError(t, err)
+	require.Len(t, ranking.ModelEntries, 2)
+	require.Equal(t, "b", ranking.ModelEntries[0].Model)
+}
+
+func TestConsumptionExportCountsOnlySelectedDetailRows(t *testing.T) {
+	big := &ConsumptionEntry{Models: make([]*ConsumptionModel, MaxLeaderboardExportRows)}
+	result := ConsumptionResult{Entries: []*ConsumptionEntry{{}, big}}
+	limited := result
+	require.NoError(t, selectExportRows(&limited, ConsumptionDimensionChannel, new(1), true))
+	require.Len(t, limited.Entries, 1)
+	require.NoError(t, selectExportRows(&result, ConsumptionDimensionChannel, nil, false))
+	require.ErrorIs(t, selectExportRows(&result, ConsumptionDimensionChannel, nil, true), ErrExportTooLarge)
+	big.Models = big.Models[:MaxLeaderboardExportRows-2]
+	require.NoError(t, selectExportRows(&result, ConsumptionDimensionChannel, nil, true))
+	require.Equal(t, MaxLeaderboardExportRows-2, result.ModelCount())
 }

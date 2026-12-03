@@ -8,7 +8,7 @@ import { modelResultSchema, resultSchema, type ConsumptionFilter, type Consumpti
 import { consumptionFreshTime, waitForSummary } from './consumption-slices';
 
 export type RankSort = { key: keyof ConsumptionMetrics; direction: 'asc' | 'desc' } | null;
-type RankPage = { result: ConsumptionResult; nextOffset: number | null; checkedAt: number };
+type RankPage = { totalCount: number; result: ConsumptionResult; nextOffset: number | null; checkedAt: number };
 type Cursor = { offset: number; revision?: string; asOf?: string };
 
 export function useRankedPages(
@@ -23,12 +23,17 @@ export function useRankedPages(
   const project = view === 'usage' ? currentProject : undefined;
   const user = useAuthStore((state) => state.auth.user);
   const search = input.search?.trim().toLowerCase();
-  const providers =
-    search && input.dimension === 'CHANNEL'
-      ? Object.entries(i18n.t('channels.providers', { returnObjects: true }) as Record<string, string>)
-          .filter(([, label]) => String(label).toLowerCase().includes(search))
-          .map(([key]) => key)
-      : [];
+  const matchProvider = input.dimension === 'CHANNEL' && !!search;
+  const language = i18n.resolvedLanguage ?? i18n.language;
+  const providerLabels = useMemo(() => {
+    if (!matchProvider) return [];
+    const prefix = 'channels.providers.';
+    const labels = i18n.getFixedT(language);
+    return Object.keys(i18n.getResourceBundle('en', 'translation'))
+      .filter(key => key.startsWith(prefix))
+      .map(key => ({ provider: key.slice(prefix.length), label: labels(key).toLowerCase() }));
+  }, [matchProvider, i18n, language]);
+  const providers = useMemo(() => search ? providerLabels.filter(p => p.label.includes(search)).map(p => p.provider) : [], [providerLabels, search]);
   const scope = ['consumption', 'ranked', view, project, user?.id, user?.isOwner, user?.scopes, user?.projects, input, providers];
   const queryKey = [...scope, sort];
   const query = useInfiniteQuery<RankPage, Error, InfiniteData<RankPage>, readonly unknown[], Cursor>({
@@ -67,11 +72,12 @@ export function useRankedPages(
           : `entries { id name ${input.dimension === 'CHANNEL' ? 'channelRemark channelProvider channelTags duplicateName' : ''} metrics { ${metrics} } models { model metrics { ${metrics} } } }`;
       const document = `query RankedConsumption($input:ConsumptionFilter!, $usage:Boolean!, $offset:Int!, $revision:String, $sort:String, $desc:Boolean!, $providers:[String!], $asOf:Time) {
         consumptionRankedPage(input:$input,projectUsage:$usage,offset:$offset,revision:$revision,sort:$sort,descending:$desc,providerMatches:$providers,asOf:$asOf) {
-          pending resolvedAt nextOffset result { revision resolvedAt generatedAt rangeStart rangeEnd timezone currencyCode ${entries} }
+          pending resolvedAt nextOffset totalCount result { revision resolvedAt generatedAt rangeStart rangeEnd timezone currencyCode ${entries} }
         }
       }`;
       const schema = z.object({
         pending: z.boolean(),
+        totalCount: z.number().int().nonnegative(),
         resolvedAt: z.string(),
         nextOffset: z.number().nullable(),
         result: (input.dimension === 'MODEL' ? modelResultSchema : resultSchema).nullable(),
@@ -96,7 +102,7 @@ export function useRankedPages(
           { signal }
         );
         const page = schema.parse(value.consumptionRankedPage);
-        if (!page.pending && page.result) return { result: page.result, nextOffset: page.nextOffset, checkedAt: Date.now() };
+        if (!page.pending && page.result) return { totalCount: page.totalCount, result: page.result, nextOffset: page.nextOffset, checkedAt: Date.now() };
         if (!page.pending || Date.now() - started > 180000)
           throw Object.assign(new Error('统计汇总尚未完成，请重试'), { extensions: { code: 'STATISTICS_PENDING' } });
         asOf ??= page.resolvedAt;
@@ -126,5 +132,5 @@ export function useRankedPages(
     const pages = query.data?.pages;
     return pages?.length ? { ...pages[0].result, entries: pages.flatMap((page) => page.result.entries) } : undefined;
   }, [query.data]);
-  return { ...query, data };
+  return { ...query, data, totalCount: query.data?.pages[0]?.totalCount, providers };
 }
