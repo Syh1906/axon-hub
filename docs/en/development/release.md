@@ -1,5 +1,7 @@
 # Independent releases and upstream maintenance
 
+On December 3, 2026, the Yunyou and Quange sites upgraded from fork.31 to the [fork.32 image release](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.32). This release retains consumption history for deleted channels and updates upstream balance and daily usage refreshes. The [deployment record](../../fork-maintenance.md#rc1-fork32-已删除渠道的历史消耗与上游余额刷新2026-12-03) lists the image digest, billing checks and request outcomes during each switch.
+
 On November 30, 2026, Yunyou and Quange upgraded from the fork.30 snapshot to the [fork.31 image-only release](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.31). Both sites run commit `3cf98a63`, which fixes billing for interrupted Sub2API streams. [Pinned image digest and deployment checks](../../fork-maintenance.md#rc1-fork31-中断请求结算浏览器内存与后台刷新2026-11-30)
 
 On November 29, 2026 (Singapore time), Yunyou and Quange upgraded from fork.29 to the [fork.30 image-only release](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.30). Both sites displayed week, month and all-time results on the project usage page and consumption leaderboard. Switching from all time back to the week took 0.28–0.33 seconds. Some periods took over 15 seconds to display on first access at Quange. [Per-site timings and deployment record](../../fork-maintenance.md#rc1-fork30-用量周期切换渠道今日用量与旧账补算2026-11-29)
