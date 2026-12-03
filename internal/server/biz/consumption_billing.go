@@ -52,7 +52,9 @@ func queryAdditionalChannelBilling(ctx context.Context, client *ent.Client, proj
 			From(u).Join(r).OnP(sql.And(sql.ColumnsEQ(u.C("request_id"), r.C("id")), sql.ColumnsEQ(u.C("project_id"), r.C("project_id")))).
 			Where(sql.And(sql.GT(u.C("channel_id"), 0), sql.Or(sql.IsNull(r.C("channel_id")), sql.ColumnsNEQ(u.C("channel_id"), r.C("channel_id"))), sql.LT(r.C("created_at"), end))).
 			GroupBy(keys...)
-		if q.Dialect() == dialect.Postgres {
+		if input.deletedChannelsOnly {
+			units.Where(deletedConsumptionChannel(q.Dialect(), u.C("channel_id")))
+		} else if q.Dialect() == dialect.Postgres {
 			// Drive the ledger lookup from the bounded request range. Rebuild
 			// the FROM/JOIN so the same ledger is not joined twice.
 			bills := postgresConsumptionUsage(r.C("id"), r.C("project_id"), "billing_usage")

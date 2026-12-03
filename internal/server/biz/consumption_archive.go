@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	"entgo.io/ent/dialect"
 	"entgo.io/ent/dialect/sql"
 	"github.com/looplj/axonhub/internal/ent/usagearchive"
 	"github.com/looplj/axonhub/internal/pkg/usageanalytics"
@@ -21,12 +22,17 @@ func (s *ConsumptionService) queryArchivedGroups(ctx context.Context, projectID 
 	var rows []consumptionGroup
 	err := query.Modify(func(q *sql.Selector) {
 		speedVersion := strconv.Itoa(usageanalytics.OutputSpeedVersion)
-		u := usageForConsumption(projectID, q.Dialect(), start, end, input)
-		match := sql.And(sql.ColumnsEQ(q.C("request_id"), u.C("request_id")), sql.ColumnsEQ(q.C("project_id"), u.C("project_id")))
-		if input.Dimension == ConsumptionDimensionChannel {
-			match = sql.And(match, sql.ColumnsEQ(q.C("channel_id"), u.C("channel_id")))
+		var u *sql.Selector
+		if q.Dialect() == dialect.Postgres && input.Dimension == ConsumptionDimensionChannel {
+			u = joinPostgresConsumptionUsage(q, q.C("request_id"), input)
+		} else {
+			u = usageForConsumption(projectID, q.Dialect(), start, end, input)
+			match := sql.And(sql.ColumnsEQ(q.C("request_id"), u.C("request_id")), sql.ColumnsEQ(q.C("project_id"), u.C("project_id")))
+			if input.Dimension == ConsumptionDimensionChannel {
+				match = sql.And(match, sql.ColumnsEQ(q.C("channel_id"), u.C("channel_id")))
+			}
+			q.LeftJoin(u).OnP(match)
 		}
-		q.LeftJoin(u).OnP(match)
 		// Older snapshots contain only final-channel billing. Prefer preserved
 		// bills; if they are gone, retain the known amount without claiming that
 		// it proves complete all-attempt pricing.

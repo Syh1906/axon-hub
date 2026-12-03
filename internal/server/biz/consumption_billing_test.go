@@ -23,7 +23,11 @@ import (
 
 func addCrossChannelBilling(t *testing.T, f *consumptionFixture, failedCost *float64) (*ent.Request, *ent.Channel) {
 	t.Helper()
-	at := time.Now().Add(-time.Hour)
+	return addCrossChannelBillingAt(t, f, time.Now().Add(-time.Hour), failedCost)
+}
+
+func addCrossChannelBillingAt(t *testing.T, f *consumptionFixture, at time.Time, failedCost *float64) (*ent.Request, *ent.Channel) {
+	t.Helper()
 	req, winner := f.addRequest(t, at, "model-a", request.StatusCompleted, 1000, 100, 800, 0, 0.03, lo.ToPtr[int64](200))
 	f.client.Request.UpdateOne(req).SetResultExecutionID(winner.ID).ExecX(f.ctx)
 	other := f.client.Channel.Create().SetName("失败但已计费的渠道").SetType("openai").SetBaseURL("https://example.test").

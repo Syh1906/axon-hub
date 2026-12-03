@@ -123,7 +123,6 @@ const consumptionSnapshotVersion = 3
 
 func consumptionVersion(input ConsumptionFilter) int {
 	if input.Dimension == ConsumptionDimensionChannel {
-		// 旧渠道汇总已过滤删除的渠道，需从保留的请求和归档重新计算。
 		return 6
 	}
 	if input.Metric == ConsumptionMetricCost {
@@ -627,7 +626,10 @@ func consumptionDayKey(projectID int, input ConsumptionFilter, start, end time.T
 	input.ProjectID = nil
 
 	query := consumptionDayQuery{Version: consumptionVersion(input), Project: projectID, Timezone: start.Location().String(), Currency: currency, Start: start.UTC(), End: end.UTC(), Filter: input}
+	return query.cacheKey()
+}
 
+func (query consumptionDayQuery) cacheKey() (string, []byte, error) {
 	bytes, err := json.Marshal(query)
 	if err != nil {
 		return "", nil, err

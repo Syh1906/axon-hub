@@ -13,6 +13,7 @@ import (
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
+	"github.com/looplj/axonhub/internal/ent/consumptionsnapshot"
 	"github.com/looplj/axonhub/internal/ent/enttest"
 	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/ent/requestexecution"
@@ -169,14 +170,17 @@ func TestConsumptionRetainsDeletedChannelHistory(t *testing.T) {
 			require.NoError(t, err)
 			version, err := f.service.consumptionFingerprint(f.ctx, legacy)
 			require.NoError(t, err)
+			payload, err := json.Marshal(ConsumptionResult{RangeStart: &legacy.Start, RangeEnd: legacy.End, CurrencyCode: legacy.Currency, Timezone: legacy.Timezone, Entries: []*ConsumptionEntry{}})
+			require.NoError(t, err)
 			f.client.ConsumptionSnapshot.Create().SetCacheKey(fmt.Sprintf("%x", sha256.Sum256(query))).SetQuery(query).
 				SetProjectID(0).SetRangeStart(legacy.Start).SetRangeEnd(legacy.End).SetGeneratedAt(time.Now()).
-				SetSourceVersion(version).SetSnapshotVersion(version).SetFingerprint(version).SetPending(false).SetPayload([]byte(`{"entries":[]}`)).ExecX(f.ctx)
+				SetSourceVersion(version).SetSnapshotVersion(version).SetFingerprint(version).SetPending(false).SetPayload(payload).ExecX(f.ctx)
 
 			page, err := f.readSlices(t, ctx, filter, nil, "leaderboard")
 			require.NoError(t, err)
 			require.Len(t, page.Slices, 1)
 			require.Len(t, page.Slices[0].Entries, 1)
+			require.Zero(t, f.client.ConsumptionSnapshot.Query().Where(consumptionsnapshot.QueryIsNil()).CountX(f.ctx), "匹配的旧日汇总只需补算已删除渠道")
 			entry := page.Slices[0].Entries[0]
 			require.Equal(t, f.channel.ID, entry.ID.ID)
 			require.Equal(t, f.channel.Name, entry.Name)
@@ -188,6 +192,15 @@ func TestConsumptionRetainsDeletedChannelHistory(t *testing.T) {
 				require.Equal(t, lo.ToPtr(5.0), entry.Metrics.BilledCost)
 				require.Equal(t, lo.ToPtr(5.0), entry.Metrics.ChannelCost)
 			}
+			// 新实例没有进程内缓存，首次读取应直接返回数据库中已完成的同一天。
+			client := ent.NewClient(ent.Driver(f.client.Driver()))
+			reader := NewConsumptionService(client, NewSystemService(SystemServiceParams{Ent: client}), xcache.Config{})
+			reopened, err := reader.Slices(ctx, filter, nil, "leaderboard")
+			require.NoError(t, err)
+			require.False(t, reopened.Pending)
+			require.Len(t, reopened.Slices, 1)
+			require.Equal(t, page.Slices[0].GeneratedAt, reopened.Slices[0].GeneratedAt)
+			require.Equal(t, page.Slices[0].Entries, reopened.Slices[0].Entries)
 		})
 	}
 }

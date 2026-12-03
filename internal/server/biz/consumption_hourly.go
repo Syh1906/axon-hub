@@ -104,8 +104,13 @@ func (s *ConsumptionService) prepareConsumptionHours(ctx context.Context, query 
 		if err != nil {
 			return err
 		}
-		i = end
 		batchSize = min(2*batchSize, 6)
+		// 历史渠道榜首次计算先保存一小时，再一次读取剩余时段。若大批次超时，
+		// 下次领取会保留首小时，并沿用小批次逐步提交。
+		if i == 0 && job.LeaseToken == "" && len(job.Payload) == 0 && query.Filter.Dimension == ConsumptionDimensionChannel && !query.End.After(time.Now()) {
+			batchSize = len(hours)
+		}
+		i = end
 	}
 	return nil
 }
@@ -131,22 +136,7 @@ func (s *ConsumptionService) prepareHourBatch(ctx context.Context, query consump
 		if err != nil {
 			return err
 		}
-		payloads := make(map[int64]*consumptionHourPayload)
-		for _, row := range facts.rows {
-			payload := rangeGroup(payloads, row.HourBucket)
-			row.HourBucket = 0
-			payload.Rows = append(payload.Rows, row)
-		}
-		for _, row := range facts.attempts {
-			payload := rangeGroup(payloads, row.HourBucket)
-			row.HourBucket = 0
-			payload.Attempts = append(payload.Attempts, row)
-		}
-		for _, row := range facts.cache {
-			payload := rangeGroup(payloads, row.HourBucket)
-			row.HourBucket = 0
-			payload.Cache = append(payload.Cache, row)
-		}
+		payloads := splitConsumptionHours(facts)
 		for _, hour := range hours[i:end] {
 			var bucket int64
 			if filter.groupByHour {
@@ -166,23 +156,44 @@ func (s *ConsumptionService) prepareHourBatch(ctx context.Context, query consump
 	return s.client.ConsumptionSnapshot.CreateBulk(writes...).OnConflictColumns(consumptionsnapshot.FieldCacheKey).UpdateNewValues().Exec(ctx)
 }
 
-func (s *ConsumptionService) readConsumptionHour(ctx context.Context, query consumptionDayQuery, hour consumptionHour) (*consumptionFacts, error) {
+func splitConsumptionHours(facts *consumptionFacts) map[int64]*consumptionHourPayload {
+	payloads := make(map[int64]*consumptionHourPayload)
+	for _, row := range facts.rows {
+		payload := rangeGroup(payloads, row.HourBucket)
+		row.HourBucket = 0
+		payload.Rows = append(payload.Rows, row)
+	}
+	for _, row := range facts.attempts {
+		payload := rangeGroup(payloads, row.HourBucket)
+		row.HourBucket = 0
+		payload.Attempts = append(payload.Attempts, row)
+	}
+	for _, row := range facts.cache {
+		payload := rangeGroup(payloads, row.HourBucket)
+		row.HourBucket = 0
+		payload.Cache = append(payload.Cache, row)
+	}
+	return payloads
+}
+
+func (s *ConsumptionService) readConsumptionHour(ctx context.Context, query consumptionDayQuery, hour consumptionHour) (*consumptionHourPayload, error) {
 	if hour.current() {
 		var payload consumptionHourPayload
 		if err := json.Unmarshal(hour.stored.Payload, &payload); err != nil {
 			return nil, fmt.Errorf("decode consumption hour: %w", err)
 		}
-		return &consumptionFacts{rows: payload.Rows, attempts: payload.Attempts, cache: payload.Cache}, nil
+		return &payload, nil
 	}
 	facts, err := s.queryGroupsFactsSnapshot(ctx, query.Project, query.Filter, &hour.start, hour.end)
 	if err != nil {
 		return nil, err
 	}
-	write, err := s.consumptionHourWrite(query.Project, hour, &consumptionHourPayload{Rows: facts.rows, Attempts: facts.attempts, Cache: facts.cache})
+	payload := &consumptionHourPayload{Rows: facts.rows, Attempts: facts.attempts, Cache: facts.cache}
+	write, err := s.consumptionHourWrite(query.Project, hour, payload)
 	if err != nil {
 		return nil, err
 	}
-	return facts, write.OnConflictColumns(consumptionsnapshot.FieldCacheKey).UpdateNewValues().Exec(ctx)
+	return payload, write.OnConflictColumns(consumptionsnapshot.FieldCacheKey).UpdateNewValues().Exec(ctx)
 }
 
 func (s *ConsumptionService) consumptionHourWrite(project int, hour consumptionHour, payload *consumptionHourPayload) (*ent.ConsumptionSnapshotCreate, error) {
@@ -205,6 +216,27 @@ func (s *ConsumptionService) consumptionHourlyFacts(ctx context.Context, query c
 	if err != nil {
 		return nil, err
 	}
+	parts := make([]*consumptionHourPayload, 0, len(hours))
+	var touch []int
+	for _, hour := range hours {
+		part, err := s.readConsumptionHour(ctx, query, hour)
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, part)
+		if hour.stored != nil && time.Since(hour.stored.RequestedAt) > 24*time.Hour {
+			touch = append(touch, hour.stored.ID)
+		}
+	}
+	if len(touch) > 0 {
+		if err := s.client.ConsumptionSnapshot.Update().Where(consumptionsnapshot.IDIn(touch...)).SetRequestedAt(time.Now().UTC()).Exec(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return mergeConsumptionHours(parts), nil
+}
+
+func mergeConsumptionHours(parts []*consumptionHourPayload) *consumptionFacts {
 	result := &consumptionFacts{}
 	parents := map[int]*consumptionBillingTotals{}
 	type cacheKey struct {
@@ -212,14 +244,9 @@ func (s *ConsumptionService) consumptionHourlyFacts(ctx context.Context, query c
 		model, ttl string
 	}
 	cache := map[cacheKey]consumptionCacheGroup{}
-	var touch []int
-	for _, hour := range hours {
-		facts, err := s.readConsumptionHour(ctx, query, hour)
-		if err != nil {
-			return nil, err
-		}
+	for _, part := range parts {
 		seen := map[int]bool{}
-		for _, row := range facts.rows {
+		for _, row := range part.Rows {
 			if row.ChannelTotal == nil || seen[row.EntityID] {
 				continue
 			}
@@ -232,17 +259,14 @@ func (s *ConsumptionService) consumptionHourlyFacts(ctx context.Context, query c
 				TokenPricedRequests: p.TokenPricedRequests, TokenPricedCost: p.TokenPricedCost, PricedTokens: p.PricedTokens,
 				UnpricedRequests: p.UnpricedRequests, CacheRequests: p.CacheRequests})
 		}
-		result.rows = mergeConsumptionGroups(result.rows, facts.rows)
-		result.attempts = mergeConsumptionGroups(result.attempts, facts.attempts)
-		for _, group := range facts.cache {
+		result.rows = mergeConsumptionGroups(result.rows, part.Rows)
+		result.attempts = mergeConsumptionGroups(result.attempts, part.Attempts)
+		for _, group := range part.Cache {
 			key := cacheKey{group.ChannelID, group.Model, group.TTL}
 			value := cache[key]
 			value.ChannelID, value.Model, value.TTL = group.ChannelID, group.Model, group.TTL
 			value.add(group)
 			cache[key] = value
-		}
-		if hour.stored != nil && time.Since(hour.stored.RequestedAt) > 24*time.Hour {
-			touch = append(touch, hour.stored.ID)
 		}
 	}
 	for i := range result.rows {
@@ -251,10 +275,5 @@ func (s *ConsumptionService) consumptionHourlyFacts(ctx context.Context, query c
 	for _, group := range cache {
 		result.cache = append(result.cache, group)
 	}
-	if len(touch) > 0 {
-		if err := s.client.ConsumptionSnapshot.Update().Where(consumptionsnapshot.IDIn(touch...)).SetRequestedAt(time.Now().UTC()).Exec(ctx); err != nil {
-			return nil, err
-		}
-	}
-	return result, nil
+	return result
 }

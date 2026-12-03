@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"testing/synctest"
@@ -13,9 +14,16 @@ import (
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/consumptionsnapshot"
 	"github.com/looplj/axonhub/internal/ent/request"
+	"github.com/looplj/axonhub/internal/scopes"
 )
 
 func TestConsumptionWorkerBudgetKeepsProgress(t *testing.T) {
+	for _, dimension := range []ConsumptionDimension{ConsumptionDimensionAPIKey, ConsumptionDimensionChannel} {
+		t.Run(string(dimension), func(t *testing.T) { testConsumptionWorkerBudgetKeepsProgress(t, dimension) })
+	}
+}
+
+func testConsumptionWorkerBudgetKeepsProgress(t *testing.T, dimension ConsumptionDimension) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newConsumptionFixture(t)
 		loc := f.service.system.TimeLocation(f.ctx)
@@ -23,10 +31,15 @@ func TestConsumptionWorkerBudgetKeepsProgress(t *testing.T) {
 		start := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, loc)
 		f.addRequest(t, start.Add(time.Hour), "model-a", request.StatusCompleted, 100, 20, 0, 0, 2, nil)
 		day := start.Format("2006-01-02")
-		input := ConsumptionFilter{Dimension: ConsumptionDimensionAPIKey, Metric: ConsumptionMetricCost,
-			Period: ConsumptionPeriodCustom, StartDate: &day, EndDate: &day, OmitPerformance: true}
+		input := ConsumptionFilter{Dimension: dimension, Metric: ConsumptionMetricCost,
+			Period: ConsumptionPeriodCustom, StartDate: &day, EndDate: &day, OmitPerformance: dimension != ConsumptionDimensionChannel}
 		ctx := contexts.WithProjectID(contexts.WithUser(f.ctx, f.user), f.project.ID)
-		_, err := f.service.Slices(ctx, input, nil, "usage")
+		view := "usage"
+		if dimension == ConsumptionDimensionChannel {
+			ctx = f.viewer(t, f.project.ID, string(scopes.ScopeReadLeaderboard))
+			view = "leaderboard"
+		}
+		_, err := f.service.Slices(ctx, input, nil, view)
 		require.NoError(t, err)
 		stalled := false
 		f.client.ConsumptionSnapshot.Use(func(next ent.Mutator) ent.Mutator {
@@ -34,6 +47,9 @@ func TestConsumptionWorkerBudgetKeepsProgress(t *testing.T) {
 				if from, ok := m.Field("range_start"); m.Op().Is(ent.OpCreate) && ok && from.(time.Time).Equal(start.Add(3*time.Hour)) && !stalled {
 					stalled = true
 					<-ctx.Done()
+					if dimension == ConsumptionDimensionChannel {
+						return nil, sql.ErrTxDone
+					}
 					return nil, ctx.Err()
 				}
 				return next.Mutate(ctx, m)
@@ -47,8 +63,12 @@ func TestConsumptionWorkerBudgetKeepsProgress(t *testing.T) {
 		require.False(t, job.Failed)
 		require.False(t, job.LeaseUntil.After(time.Now()))
 		hours := f.client.ConsumptionSnapshot.Query().Where(consumptionsnapshot.QueryIsNil()).AllX(f.ctx)
-		require.Len(t, hours, 3)
-		page, err := f.readSlices(t, ctx, input, nil, "usage")
+		expected := 3
+		if dimension == ConsumptionDimensionChannel {
+			expected = 1
+		}
+		require.Len(t, hours, expected)
+		page, err := f.readSlices(t, ctx, input, nil, view)
 		require.NoError(t, err)
 		require.Equal(t, 2.0, page.Slices[0].Entries[0].Metrics.TotalCost)
 		for _, hour := range hours {

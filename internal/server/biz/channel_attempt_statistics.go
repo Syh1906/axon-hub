@@ -87,7 +87,7 @@ func readChannelAttemptGroups(ctx context.Context, client *ent.Client, projectID
 			q.Join(r).OnP(sql.And(sql.ColumnsEQ(q.C("request_id"), r.C("id")), sql.ColumnsEQ(q.C("project_id"), r.C("project_id"))))
 		}
 		model := "COALESCE(NULLIF(TRIM(" + q.C("model_id") + "), ''), " + sql.Table(request.Table).As("attempt_request").C("model_id") + ")"
-		selectConsumptionEntity(q, ConsumptionFilter{Dimension: ConsumptionDimensionChannel, Search: input.Search}, model)
+		selectConsumptionEntity(q, ConsumptionFilter{Dimension: ConsumptionDimensionChannel, Search: input.Search, deletedChannelsOnly: input.deletedChannelsOnly}, model)
 		if hourly {
 			q.AppendSelect(sql.As(statisticsTimeBucket(q.Dialect(), q.C("created_at"), 3600), "hour_bucket")).GroupBy("hour_bucket")
 		}
@@ -110,7 +110,7 @@ func readChannelAttemptGroups(ctx context.Context, client *ent.Client, projectID
 	}
 	var archived []consumptionGroup
 	err = archives.Modify(func(q *sql.Selector) {
-		selectConsumptionEntity(q, ConsumptionFilter{Dimension: ConsumptionDimensionChannel, Search: input.Search}, q.C("model_id"))
+		selectConsumptionEntity(q, ConsumptionFilter{Dimension: ConsumptionDimensionChannel, Search: input.Search, deletedChannelsOnly: input.deletedChannelsOnly}, q.C("model_id"))
 		if hourly {
 			q.AppendSelect(sql.As(statisticsTimeBucket(q.Dialect(), q.C("occurred_at"), 3600), "hour_bucket")).GroupBy("hour_bucket")
 		}

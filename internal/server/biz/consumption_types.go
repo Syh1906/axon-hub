@@ -52,6 +52,8 @@ type ConsumptionFilter struct {
 	StartDate       *string
 	EndDate         *string
 	Search          *string
+	// 仅用于从旧渠道榜补算已删除渠道，不属于公开筛选或缓存键。
+	deletedChannelsOnly bool
 }
 
 type ConsumptionProject struct {

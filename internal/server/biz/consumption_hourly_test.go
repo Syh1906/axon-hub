@@ -47,6 +47,9 @@ func TestConsumptionColdDayQueryCount(t *testing.T) {
 			require.Equal(t, 48, result.Entries[0].Metrics.RequestCount)
 			require.Equal(t, 96.0, result.Entries[0].Metrics.TotalCost)
 			require.Less(t, reads, 100, "相邻小时应合并读取")
+			if dim == ConsumptionDimensionChannel {
+				require.Less(t, reads, 45, "无旧汇总的历史渠道榜应合并读取剩余小时")
+			}
 		})
 	}
 }
