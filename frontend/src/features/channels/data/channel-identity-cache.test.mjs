@@ -22,7 +22,7 @@ test('编辑渠道保存标签后，只有观察中的普通和分页渠道榜�
   const shared = {
     useQueryClient: () => client,
     useAuthStore: (select) => select({ auth: { user: { id: 'viewer' } } }),
-    useTranslation: () => ({}),
+    useTranslation: () => ({ i18n: { resolvedLanguage: 'zh-CN' } }),
   };
   const daily = readHook('../../consumption/data/consumption.ts', 'useConsumption', {
     ...shared, useQuery: (options) => options, useCallback: (fn) => fn, consumptionQueryInput: (input) => input,
