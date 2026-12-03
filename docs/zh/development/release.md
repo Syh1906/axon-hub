@@ -1,5 +1,7 @@
 # 独立维护、同步上游与发版
 
+2026-12-03，云悠和泉哥已从 fork.32 升级至 [fork.33 正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.33)。本版支持按当前排行榜范围导出 Excel，并缩短历史渠道榜首次计算时间。两站的镜像摘要、恢复健康耗时和在途请求结果见[部署台账](../../fork-maintenance.md#rc1-fork33-排行榜-excel-导出与历史渠道榜提速2026-12-03)。
+
 2026-12-03，云悠和泉哥已从 fork.31 升级至 [fork.32 精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.32)。本版保留已删除渠道的历史消耗，改进上游余额及今日用量刷新。两站的运行版本、镜像摘要、账单抽查和切换期间请求结果见[部署台账](../../fork-maintenance.md#rc1-fork32-已删除渠道的历史消耗与上游余额刷新2026-12-03)。
 
 2026-11-30，云悠和泉哥已从 fork.30 快照升级至 [fork.31 精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.31)，两站均运行修复 Sub2API 中断计费的提交 `3cf98a63`。[固定镜像摘要与双站验收](../../fork-maintenance.md#rc1-fork31-中断请求结算浏览器内存与后台刷新2026-11-30)
