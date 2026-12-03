@@ -8,6 +8,7 @@ import (
 
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/channel"
+	"github.com/looplj/axonhub/internal/ent/schema/schematype"
 	"github.com/looplj/axonhub/internal/objects"
 )
 
@@ -36,7 +37,8 @@ func loadConsumptionChannelIdentity(ctx context.Context, client *ent.Client, dim
 	if dimension != ConsumptionDimensionChannel {
 		return nil, nil
 	}
-	channels, err := client.Channel.Query().Select(channel.FieldID, channel.FieldName, channel.FieldType, channel.FieldTags, channel.FieldRemark).Order(ent.Asc(channel.FieldID)).All(ctx)
+	channels, err := client.Channel.Query().Select(channel.FieldID, channel.FieldName, channel.FieldType, channel.FieldTags, channel.FieldRemark).
+		Order(ent.Asc(channel.FieldID)).All(schematype.SkipSoftDelete(ctx))
 	if err != nil {
 		return nil, err
 	}

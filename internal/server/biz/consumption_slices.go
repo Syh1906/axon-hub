@@ -122,6 +122,10 @@ func (s *ConsumptionService) verifyConsumptionDays(ctx context.Context, projectI
 const consumptionSnapshotVersion = 3
 
 func consumptionVersion(input ConsumptionFilter) int {
+	if input.Dimension == ConsumptionDimensionChannel {
+		// 旧渠道汇总已过滤删除的渠道，需从保留的请求和归档重新计算。
+		return 6
+	}
 	if input.Metric == ConsumptionMetricCost {
 		return 5
 	}

@@ -187,8 +187,8 @@ func (s *ConsumptionService) queryWithFacts(ctx context.Context, input Consumpti
 			return nil, err
 		}
 		key := fmt.Sprintf("consumption:v9:%x:%s", sha256.Sum256(keyInput), keyRevision)
-		if input.channelCostRanking() {
-			key += ":dual-cost-v2"
+		if input.Dimension == ConsumptionDimensionChannel {
+			key += fmt.Sprintf(":channel-v%d", consumptionVersion(input))
 		} else if input.Metric == ConsumptionMetricCost {
 			key += ":channel-cost-v1"
 		}

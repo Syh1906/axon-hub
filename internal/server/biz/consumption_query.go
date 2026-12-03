@@ -401,7 +401,6 @@ func selectConsumptionEntity(q *sql.Selector, input ConsumptionFilter, model str
 	case ConsumptionDimensionChannel:
 		ch := sql.Table(channel.Table).As("channel")
 		q.Join(ch).On(q.C("channel_id"), ch.C("id"))
-		q.Where(sql.EQ(ch.C("deleted_at"), 0))
 		entityID = ch.C("id")
 		names = []string{ch.C("name")}
 		searchColumns = names

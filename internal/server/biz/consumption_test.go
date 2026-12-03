@@ -2,6 +2,8 @@ package biz
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -132,6 +134,62 @@ func TestConsumptionCountsModelsAndCacheDenominator(t *testing.T) {
 	require.Equal(t, 1, result.Entries[0].Metrics.RequestCount)
 	require.Equal(t, 2.0, result.Entries[0].Metrics.CacheCreationCost)
 	require.Len(t, result.Entries[0].Models, 1)
+}
+
+func TestConsumptionRetainsDeletedChannelHistory(t *testing.T) {
+	f := newConsumptionFixture(t)
+	f.channel.Update().SetTags([]string{"retired"}).ExecX(f.ctx)
+	at := time.Now().AddDate(0, 0, -3)
+	archived, _ := f.addRequest(t, at, "model-a", request.StatusCompleted, 100, 10, 40, 0, 2, nil)
+	f.addRequest(t, at, "model-b", request.StatusCompleted, 200, 20, 80, 0, 3, nil)
+	require.NoError(t, ArchiveRequestStatistics(f.ctx, f.client, []int{archived.ID}))
+	bills := f.client.UsageLog.Query().Where(usagelog.RequestIDEQ(archived.ID)).Select(ArchivedUsageFields...).AllX(f.ctx)
+	require.NoError(t, ArchiveUsageStatistics(f.ctx, f.client, bills))
+	f.client.UsageLog.Delete().Where(usagelog.RequestIDEQ(archived.ID)).ExecX(f.ctx)
+
+	ctx := f.viewer(t, f.project.ID, string(scopes.ScopeReadLeaderboard))
+	channels := NewChannelServiceForTest(f.client)
+	require.NoError(t, channels.DeleteChannel(f.ctx, f.channel.ID))
+	_, err := f.client.Channel.Get(f.ctx, f.channel.ID)
+	require.True(t, ent.IsNotFound(err))
+
+	loc := f.service.system.TimeLocation(f.ctx)
+	day := at.In(loc).Format("2006-01-02")
+	for _, tc := range []struct {
+		metric        ConsumptionMetric
+		legacyVersion int
+	}{{ConsumptionMetricCost, 5}, {ConsumptionMetricCache, 3}} {
+		t.Run(string(tc.metric), func(t *testing.T) {
+			filter := ConsumptionFilter{Dimension: ConsumptionDimensionChannel, Metric: tc.metric, Period: ConsumptionPeriodCustom, StartDate: &day, EndDate: &day}
+			// 旧版在渠道删除后已把这个日期算成空榜，升级时仍可读到该汇总。
+			start, end, err := consumptionRange(filter, time.Now(), loc)
+			require.NoError(t, err)
+			legacy := consumptionDayQuery{Version: tc.legacyVersion, Timezone: loc.String(), Currency: "USD", Start: start.UTC(), End: end.UTC(), Filter: filter}
+			query, err := json.Marshal(legacy)
+			require.NoError(t, err)
+			version, err := f.service.consumptionFingerprint(f.ctx, legacy)
+			require.NoError(t, err)
+			f.client.ConsumptionSnapshot.Create().SetCacheKey(fmt.Sprintf("%x", sha256.Sum256(query))).SetQuery(query).
+				SetProjectID(0).SetRangeStart(legacy.Start).SetRangeEnd(legacy.End).SetGeneratedAt(time.Now()).
+				SetSourceVersion(version).SetSnapshotVersion(version).SetFingerprint(version).SetPending(false).SetPayload([]byte(`{"entries":[]}`)).ExecX(f.ctx)
+
+			page, err := f.readSlices(t, ctx, filter, nil, "leaderboard")
+			require.NoError(t, err)
+			require.Len(t, page.Slices, 1)
+			require.Len(t, page.Slices[0].Entries, 1)
+			entry := page.Slices[0].Entries[0]
+			require.Equal(t, f.channel.ID, entry.ID.ID)
+			require.Equal(t, f.channel.Name, entry.Name)
+			require.Equal(t, []string{"retired"}, entry.ChannelTags)
+			require.Equal(t, 2, entry.Metrics.RequestCount)
+			require.EqualValues(t, 330, entry.Metrics.TotalTokens)
+			require.Len(t, entry.Models, 2)
+			if tc.metric == ConsumptionMetricCost {
+				require.Equal(t, lo.ToPtr(5.0), entry.Metrics.BilledCost)
+				require.Equal(t, lo.ToPtr(5.0), entry.Metrics.ChannelCost)
+			}
+		})
+	}
 }
 
 func TestConsumptionModelTotalsSearchAndArchive(t *testing.T) {
