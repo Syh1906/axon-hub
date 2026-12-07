@@ -78,8 +78,8 @@ func (r *Resolver) requestControls(ctx context.Context, req *ent.Request) (*biz.
 		return nil, nil
 	}
 	if cache, ok := ctx.Value(requestControlCacheKey{}).(*sync.Map); ok {
-		if value, found := cache.Load(req.ID); found {
-			row := value.(requestControlResult)
+		value, _ := cache.Load(req.ID)
+		if row, found := value.(requestControlResult); found {
 			return row.state, nil
 		}
 	}

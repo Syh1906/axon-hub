@@ -107,7 +107,7 @@ func TestTerminateSessionConcurrentRedis(t *testing.T) {
 func TestTerminateSessionWithThreadOnly(t *testing.T) {
 	rs := miniredis.RunT(t)
 	for _, cfg := range []xcache.Config{{Mode: xcache.ModeMemory}, {Mode: xcache.ModeRedis, Redis: xredis.Config{Addr: rs.Addr()}}} {
-		t.Run(string(cfg.Mode), func(t *testing.T) {
+		t.Run(cfg.Mode, func(t *testing.T) {
 			ctx, db, service := newRequestStickyTestService(t, xcache.Config{Mode: xcache.ModeMemory}, cfg)
 			thread, _, channel := createRequestStickyScope(t, ctx, db)
 			ctx = contexts.WithThread(contexts.WithProjectID(ctx, thread.ProjectID), thread)

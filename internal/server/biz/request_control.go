@@ -40,9 +40,15 @@ func (s *RequestService) TrackActiveRequest(id int, run ActiveRequest) func() {
 	return func() { s.activeRequests.CompareAndDelete(id, run) }
 }
 
+func (s *RequestService) activeRequest(id int) (ActiveRequest, bool) {
+	value, _ := s.activeRequests.Load(id)
+	run, ok := value.(ActiveRequest)
+	return run, ok
+}
+
 func (s *RequestService) InterruptRequest(id int) bool {
-	run, ok := s.activeRequests.Load(id)
-	return ok && run.(ActiveRequest).Interrupt()
+	run, ok := s.activeRequest(id)
+	return ok && run.Interrupt()
 }
 
 type sessionGenerationKey struct{}
@@ -74,8 +80,8 @@ func (s *RequestService) canResetSession() bool {
 	return store != nil && (store.memory != nil || store.redis != nil)
 }
 
-// A request keeps its routing generation through retries and accounting. An older
-// request can finish normally, but its cached channel is invisible after a reset.
+// WithRoutingGeneration pins retries and accounting to the request's routing
+// generation so a late write cannot restore a binding that was reset.
 func (s *RequestService) WithRoutingGeneration(ctx context.Context) context.Context {
 	if !s.canResetSession() {
 		return ctx
@@ -168,8 +174,8 @@ func (s *RequestService) RequestControlStates(ctx context.Context, projectID int
 			}
 		}
 		if req.Status == request.StatusProcessing {
-			if run, ok := s.activeRequests.Load(req.ID); ok {
-				control.CanInterrupt = run.(ActiveRequest).CanInterrupt()
+			if run, ok := s.activeRequest(req.ID); ok {
+				control.CanInterrupt = run.CanInterrupt()
 			}
 		}
 		result[req.ID] = &control

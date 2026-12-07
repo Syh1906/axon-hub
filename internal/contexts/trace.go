@@ -20,8 +20,8 @@ func GetTrace(ctx context.Context) (*ent.Trace, bool) {
 	return container.Trace, container.Trace != nil
 }
 
-// A reused trace belongs to its original thread. An explicit different thread
-// routes independently, while the stored trace still identifies the request.
+// RoutingSessionIDs returns the thread and trace used for channel selection.
+// An explicit thread takes precedence over a trace from a different thread.
 func RoutingSessionIDs(ctx context.Context) (threadID, traceID int) {
 	tr, _ := GetTrace(ctx)
 	if tr != nil {

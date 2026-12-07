@@ -31,6 +31,7 @@ type responsesWebSocketDeliveryStream struct {
 // its write. Err alone cannot exercise this timing.
 type interruptedDeliveryStream struct {
 	streams.Stream[*httpclient.StreamEvent]
+
 	writesBeforeInterrupt int
 }
 

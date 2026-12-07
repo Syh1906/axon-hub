@@ -125,7 +125,7 @@ func TestAdministratorInterruptKeepsSiblingAndUsage(t *testing.T) {
 	require.True(t, processor.RequestService.InterruptRequest(first.RequestID))
 	require.NoError(t, first.ChatCompletionStream.Close())
 	usage := db.UsageLog.Query().Where(usagelog.RequestIDEQ(first.RequestID)).OnlyX(ctx)
-	require.Equal(t, int64(10), int64(usage.TotalTokens))
+	require.Equal(t, int64(10), usage.TotalTokens)
 	require.Equal(t, "processing", db.Request.GetX(ctx, second.RequestID).Status.String())
 	close(finish)
 	for second.ChatCompletionStream.Next() {
