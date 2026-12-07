@@ -1,5 +1,16 @@
 # Independent releases and upstream maintenance
 
+## fork.34 request interruption and session termination (2026-12-07)
+
+The [fork.34 image release](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.34) was published at 11:58 Singapore time on December 7 from `8cc0fe5422bf953fba30962d1c593dfd30399ce8`. Branch tests, builds, lint and Go vulnerability checks passed. The release workflow built Linux amd64 and arm64 images and verified startup with PostgreSQL 17. Both sites upgraded from fork.33 to `sha256:1c89fd3a0f7e5f2cc37d10bda267327f16662081d591d93d9cefc336c19cac6d`. [Branch tests](https://github.com/Syh1906/axon-hub/actions/runs/47744340621) · [Release workflow](https://github.com/Syh1906/axon-hub/actions/runs/47745217778)
+
+| Site | Local health restored (SGT) | Recreate to healthy | Requests sampled before the switch | New requests between recovery and verification |
+| --- | --- | ---: | --- | --- |
+| Yunyou | 12:01:42 | 7.734 s | 0 | None observed by 12:04:58 |
+| Quange | 12:07:09 | 9.492 s | 2 completed, 12 canceled and 2 failed out of 16 | 8 completed and 9 processing at 12:07:36 |
+
+Public and local health returned the release commit at both sites. All 34 site-hosted homepage assets were accessible at each site, and the management endpoint returned 401 to anonymous requests. Both PostgreSQL containers kept running. The new nullable column was present, and sampled pre-upgrade rows retained null values. At Quange, 25 new requests recorded their routing thread. The actions were exercised through the real management API in an isolated environment. Production checks observed ordinary traffic. Temporary configuration copies were removed, and both sites retained the fork.33 image. Disable automatic schema migration in fork.33 before an application rollback to preserve the new column. No database backup was created.
+
 On December 3, 2026, Yunyou and Quange upgraded from fork.32 to the [fork.33 release](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.33). Administrators can export the current leaderboard selection to Excel. Historical channel rankings also take less time to compute on first access. The [deployment record](../../fork-maintenance.md#rc1-fork33-排行榜-excel-导出与历史渠道榜提速2026-12-03) lists the pinned image digest, time to local health and outcomes of requests sampled during each switch.
 
 On December 3, 2026, the Yunyou and Quange sites upgraded from fork.31 to the [fork.32 image release](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.32). This release retains consumption history for deleted channels and updates upstream balance and daily usage refreshes. The [deployment record](../../fork-maintenance.md#rc1-fork32-已删除渠道的历史消耗与上游余额刷新2026-12-03) lists the image digest, billing checks and request outcomes during each switch.
