@@ -104,6 +104,8 @@ function buildRequestsQuery(
           node {
             id
             clientSessionID
+            projectID
+            controls { canInterrupt sessionID bindingVersion }
             ${mode === 'list' ? 'continuationCount' : ''}
             createdAt
             updatedAt${apiKeyFields}${requestChannelFields}
@@ -217,6 +219,7 @@ function buildRequestDetailQuery(
       node(id: $id) {
         ... on Request {
           id
+          controls { canInterrupt sessionID bindingVersion }
           createdAt
           updatedAt${apiKeyFields}${requestChannelFields}
           ${permissions.canViewChannels ? 'sessionExecution { id }' : ''}
@@ -280,6 +283,7 @@ function buildRequestDetailPollingQuery(permissions: { canViewApiKeys: boolean; 
       node(id: $id) {
         ... on Request {
           id
+          controls { canInterrupt sessionID bindingVersion }
           createdAt
           updatedAt${apiKeyFields}${requestChannelFields}
           ${permissions.canViewChannels ? 'sessionExecution { id }' : ''}

@@ -1212,35 +1212,35 @@ func init() {
 	// request.DefaultProjectID holds the default value on creation for the project_id field.
 	request.DefaultProjectID = requestDescProjectID.Default.(int)
 	// requestDescClientSessionID is the schema descriptor for client_session_id field.
-	requestDescClientSessionID := requestFields[6].Descriptor()
+	requestDescClientSessionID := requestFields[7].Descriptor()
 	// request.ClientSessionIDValidator is a validator for the "client_session_id" field. It is called by the builders before save.
 	request.ClientSessionIDValidator = requestDescClientSessionID.Validators[0].(func(string) error)
 	// requestDescContinuationKey is the schema descriptor for continuation_key field.
-	requestDescContinuationKey := requestFields[7].Descriptor()
+	requestDescContinuationKey := requestFields[8].Descriptor()
 	// request.ContinuationKeyValidator is a validator for the "continuation_key" field. It is called by the builders before save.
 	request.ContinuationKeyValidator = requestDescContinuationKey.Validators[0].(func(string) error)
 	// requestDescFormat is the schema descriptor for format field.
-	requestDescFormat := requestFields[12].Descriptor()
+	requestDescFormat := requestFields[13].Descriptor()
 	// request.DefaultFormat holds the default value on creation for the format field.
 	request.DefaultFormat = requestDescFormat.Default.(string)
 	// requestDescExternalID is the schema descriptor for external_id field.
-	requestDescExternalID := requestFields[21].Descriptor()
+	requestDescExternalID := requestFields[22].Descriptor()
 	// request.ExternalIDValidator is a validator for the "external_id" field. It is called by the builders before save.
 	request.ExternalIDValidator = requestDescExternalID.Validators[0].(func(string) error)
 	// requestDescStream is the schema descriptor for stream field.
-	requestDescStream := requestFields[25].Descriptor()
+	requestDescStream := requestFields[26].Descriptor()
 	// request.DefaultStream holds the default value on creation for the stream field.
 	request.DefaultStream = requestDescStream.Default.(bool)
 	// requestDescClientIP is the schema descriptor for client_ip field.
-	requestDescClientIP := requestFields[26].Descriptor()
+	requestDescClientIP := requestFields[27].Descriptor()
 	// request.DefaultClientIP holds the default value on creation for the client_ip field.
 	request.DefaultClientIP = requestDescClientIP.Default.(string)
 	// requestDescUserAgent is the schema descriptor for user_agent field.
-	requestDescUserAgent := requestFields[27].Descriptor()
+	requestDescUserAgent := requestFields[28].Descriptor()
 	// request.DefaultUserAgent holds the default value on creation for the user_agent field.
 	request.DefaultUserAgent = requestDescUserAgent.Default.(string)
 	// requestDescContentSaved is the schema descriptor for content_saved field.
-	requestDescContentSaved := requestFields[32].Descriptor()
+	requestDescContentSaved := requestFields[33].Descriptor()
 	// request.DefaultContentSaved holds the default value on creation for the content_saved field.
 	request.DefaultContentSaved = requestDescContentSaved.Default.(bool)
 	requestexecutionMixin := schema.RequestExecution{}.Mixin()

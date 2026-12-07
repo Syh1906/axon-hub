@@ -18,6 +18,7 @@ import { useRequestLogTimezone } from '../data/requests';
 import { Request } from '../data/schema';
 import { RequestLogStatusCell, RequestChannelCell, RequestCacheCell, RequestDurationCell, finalRequestChannel, requestProvider, type RequestDiagnosticTab } from './request-log-cells';
 import { RequestModelCell } from './request-model-cell';
+import { RequestControlButtons } from './request-control-buttons';
 
 interface UseRequestsColumnsOptions {
   allowContinuationExpansion?: boolean;
@@ -450,23 +451,27 @@ export function useRequestsColumns(options?: UseRequestsColumnsOptions): ColumnD
       },
       {
         id: 'details',
+        meta: { className: 'sticky right-0 z-10 bg-[var(--table-background)] shadow-[-1px_0_var(--table-border)] [&:is(th)]:bg-[var(--table-header)]' },
         header: () => <span className='sr-only'>{t('requests.columns.details')}</span>,
         cell: ({ row }) => (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type='button'
-                variant='ghost'
-                size='icon-sm'
-                className='h-8 w-8'
-                onClick={() => openDetail(row.original.id)}
-                aria-label={t('requests.actions.viewDetails')}
-              >
-                <FileText className='h-4 w-4' />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t('requests.actions.viewDetails')}</TooltipContent>
-          </Tooltip>
+          <div className='flex items-center justify-end gap-1'>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='icon-sm'
+                  className='h-8 w-8'
+                  onClick={() => openDetail(row.original.id)}
+                  aria-label={t('requests.actions.viewDetails')}
+                >
+                  <FileText className='h-4 w-4' />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{t('requests.actions.viewDetails')}</TooltipContent>
+            </Tooltip>
+            <RequestControlButtons request={row.original} compact />
+          </div>
         ),
         enableHiding: false,
       },

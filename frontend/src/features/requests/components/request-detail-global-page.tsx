@@ -12,6 +12,7 @@ import { Header } from '@/components/layout/header';
 import { Main } from '@/components/layout/main';
 import { useRequest } from '../data';
 import { RequestDetailContent } from './request-detail-content';
+import { RequestControlButtons } from './request-control-buttons';
 
 export default function RequestDetailGlobalPage() {
   const { t } = useTranslation();
@@ -30,7 +31,7 @@ export default function RequestDetailGlobalPage() {
 
   return (
     <div className='flex h-full flex-col'>
-      <Header className='bg-background/95 supports-[backdrop-filter]:bg-background/60 border-b backdrop-blur'>
+      <Header className='bg-background/95 supports-[backdrop-filter]:bg-background/60 h-auto min-h-16 flex-wrap border-b backdrop-blur'>
         <div className='flex items-center space-x-4'>
           <Button variant='ghost' size='sm' onClick={() => router.history.back()} className='hover:bg-accent'>
             <ArrowLeft className='mr-2 h-4 w-4' />
@@ -64,6 +65,9 @@ export default function RequestDetailGlobalPage() {
               )}
             </div>
           </div>
+        </div>
+        <div className='ml-auto flex shrink-0 items-center gap-2'>
+          <RequestControlButtons key={requestId} request={request} />
         </div>
       </Header>
 

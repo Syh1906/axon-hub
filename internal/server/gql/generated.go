@@ -1816,6 +1816,7 @@ type ComplexityRoot struct {
 		EnableSelectedChannelAPIKeys          func(childComplexity int, channelID objects.GUID, keys []string) int
 		InstallPlugin                         func(childComplexity int, file graphql.Upload, grantedPermissions []string, grantedNetwork []string) int
 		InstallPluginFromMarket               func(childComplexity int, pluginID string, version string, grantedPermissions []string, grantedNetwork []string) int
+		InterruptRequest                      func(childComplexity int, requestID objects.GUID) int
 		LoadAPIKeyProfileTemplate             func(childComplexity int, input LoadAPIKeyProfileTemplateInput) int
 		PreviewKeyManagement                  func(childComplexity int, rows []*biz.KeyManagementRow) int
 		PreviewPromptProtectionRule           func(childComplexity int, input PromptProtectionRulePreviewInput) int
@@ -1846,6 +1847,7 @@ type ComplexityRoot struct {
 		SetUpstreamHTTPProtocol               func(childComplexity int, protocol httpclient.ProtocolPreference) int
 		StartCleanupTask                      func(childComplexity int, input gc.TriggerGcCleanupInput) int
 		SyncChannelModels                     func(childComplexity int, channelID objects.GUID, pattern *string) int
+		TerminateRequestSession               func(childComplexity int, requestID objects.GUID, bindingVersion string) int
 		TestChannel                           func(childComplexity int, input TestChannelInput) int
 		TestChannelAPIKey                     func(childComplexity int, channelID objects.GUID, key string, modelID *string) int
 		TestChannelAPIKeys                    func(childComplexity int, channelID objects.GUID, modelID *string) int
@@ -2567,6 +2569,7 @@ type ComplexityRoot struct {
 		ContentStorageID           func(childComplexity int) int
 		ContentStorageKey          func(childComplexity int) int
 		ContinuationCount          func(childComplexity int) int
+		Controls                   func(childComplexity int) int
 		CostRecalculationPreview   func(childComplexity int) int
 		CreatedAt                  func(childComplexity int) int
 		DataStorage                func(childComplexity int) int
@@ -2610,6 +2613,12 @@ type ComplexityRoot struct {
 		Edges      func(childComplexity int) int
 		PageInfo   func(childComplexity int) int
 		TotalCount func(childComplexity int) int
+	}
+
+	RequestControls struct {
+		BindingVersion func(childComplexity int) int
+		CanInterrupt   func(childComplexity int) int
+		SessionID      func(childComplexity int) int
 	}
 
 	RequestCostSnapshot struct {
@@ -3927,6 +3936,8 @@ type MutationResolver interface {
 	RevealChannelCredential(ctx context.Context, channelID objects.GUID, keyRef *string, accountRef *string) (string, error)
 	ProbeChannelAddress(ctx context.Context, url string, channelID *objects.GUID) (*objects.ChannelAddressProbe, error)
 	RefreshChannelUpstreams(ctx context.Context, channelIds []*objects.GUID, force bool, includeDisabled bool, keyRef string) (*objects.RefreshChannelUpstreamsResult, error)
+	InterruptRequest(ctx context.Context, requestID objects.GUID) (bool, error)
+	TerminateRequestSession(ctx context.Context, requestID objects.GUID, bindingVersion string) (bool, error)
 	CreatePrompt(ctx context.Context, input ent.CreatePromptInput) (*ent.Prompt, error)
 	UpdatePrompt(ctx context.Context, id objects.GUID, input ent.UpdatePromptInput) (*ent.Prompt, error)
 	DeletePrompt(ctx context.Context, id objects.GUID) (bool, error)
@@ -4152,6 +4163,7 @@ type RequestResolver interface {
 	ContinuationCount(ctx context.Context, obj *ent.Request) (int, error)
 	SessionExecution(ctx context.Context, obj *ent.Request) (*RequestSessionExecution, error)
 	ResultExecution(ctx context.Context, obj *ent.Request) (*RequestResultExecution, error)
+	Controls(ctx context.Context, obj *ent.Request) (*biz.RequestControls, error)
 	OutputBatches(ctx context.Context, obj *ent.Request) (*biz.RequestOutputBatches, error)
 	OutputRate(ctx context.Context, obj *ent.Request) (*biz.RequestOutputRate, error)
 	OutputTokensPerSecond(ctx context.Context, obj *ent.Request) (*float64, error)
@@ -11607,6 +11619,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Mutation.InstallPluginFromMarket(childComplexity, args["pluginID"].(string), args["version"].(string), args["grantedPermissions"].([]string), args["grantedNetwork"].([]string)), true
+	case "Mutation.interruptRequest":
+		if e.complexity.Mutation.InterruptRequest == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_interruptRequest_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.complexity.Mutation.InterruptRequest(childComplexity, args["requestID"].(objects.GUID)), true
 	case "Mutation.loadApiKeyProfileTemplate":
 		if e.complexity.Mutation.LoadAPIKeyProfileTemplate == nil {
 			break
@@ -11927,6 +11950,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Mutation.SyncChannelModels(childComplexity, args["channelID"].(objects.GUID), args["pattern"].(*string)), true
+	case "Mutation.terminateRequestSession":
+		if e.complexity.Mutation.TerminateRequestSession == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_terminateRequestSession_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.complexity.Mutation.TerminateRequestSession(childComplexity, args["requestID"].(objects.GUID), args["bindingVersion"].(string)), true
 	case "Mutation.testChannel":
 		if e.complexity.Mutation.TestChannel == nil {
 			break
@@ -15843,6 +15877,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Request.ContinuationCount(childComplexity), true
+	case "Request.controls":
+		if e.complexity.Request.Controls == nil {
+			break
+		}
+
+		return e.complexity.Request.Controls(childComplexity), true
 	case "Request.costRecalculationPreview":
 		if e.complexity.Request.CostRecalculationPreview == nil {
 			break
@@ -16094,6 +16134,25 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.RequestConnection.TotalCount(childComplexity), true
+
+	case "RequestControls.bindingVersion":
+		if e.complexity.RequestControls.BindingVersion == nil {
+			break
+		}
+
+		return e.complexity.RequestControls.BindingVersion(childComplexity), true
+	case "RequestControls.canInterrupt":
+		if e.complexity.RequestControls.CanInterrupt == nil {
+			break
+		}
+
+		return e.complexity.RequestControls.CanInterrupt(childComplexity), true
+	case "RequestControls.sessionID":
+		if e.complexity.RequestControls.SessionID == nil {
+			break
+		}
+
+		return e.complexity.RequestControls.SessionID(childComplexity), true
 
 	case "RequestCostSnapshot.applied":
 		if e.complexity.RequestCostSnapshot.Applied == nil {
@@ -20962,7 +21021,7 @@ func (ec *executionContext) introspectType(name string) (*introspection.Type, er
 	return introspection.WrapTypeFromDef(ec.Schema(), ec.Schema().Types[name]), nil
 }
 
-//go:embed "request_reasoning_evidence.graphql" "request_stream_timing.graphql" "protocol_routes.graphql" "maintenance.graphql" "axonhub.graphql" "ent.graphql" "dashboard.graphql" "dashboard_cost.graphql" "scopes.graphql" "me.graphql" "system.graphql" "filter.graphql" "model.graphql" "backup.graphql" "channel_probe.graphql" "channel_health_gate.graphql" "channel_websocket.graphql" "channel_routing.graphql" "channel_upstream.graphql" "channel_usage.graphql" "channel_accounts.graphql" "request_routing.graphql" "request_diagnostics.graphql" "request_speed.graphql" "request_usage.graphql" "managed_group_usage.graphql" "prompt.graphql" "prompt_protection_rule.graphql" "service_tier.graphql" "cost_pricing_evidence.graphql" "price.graphql" "cost.graphql" "usage_cost.graphql" "analytics.graphql" "consumption.graphql" "key_channel_rate.graphql" "api_key_group.graphql" "key_management.graphql" "budget_types.graphql" "budget.graphql" "plugin.graphql"
+//go:embed "request_reasoning_evidence.graphql" "request_stream_timing.graphql" "protocol_routes.graphql" "maintenance.graphql" "axonhub.graphql" "ent.graphql" "dashboard.graphql" "dashboard_cost.graphql" "scopes.graphql" "me.graphql" "system.graphql" "filter.graphql" "model.graphql" "backup.graphql" "channel_probe.graphql" "channel_health_gate.graphql" "channel_websocket.graphql" "channel_routing.graphql" "channel_upstream.graphql" "channel_usage.graphql" "channel_accounts.graphql" "request_routing.graphql" "request_diagnostics.graphql" "request_control.graphql" "request_speed.graphql" "request_usage.graphql" "managed_group_usage.graphql" "prompt.graphql" "prompt_protection_rule.graphql" "service_tier.graphql" "cost_pricing_evidence.graphql" "price.graphql" "cost.graphql" "usage_cost.graphql" "analytics.graphql" "consumption.graphql" "key_channel_rate.graphql" "api_key_group.graphql" "key_management.graphql" "budget_types.graphql" "budget.graphql" "plugin.graphql"
 var sourcesFS embed.FS
 
 func sourceData(filename string) string {
@@ -20997,6 +21056,7 @@ var sources = []*ast.Source{
 	{Name: "channel_accounts.graphql", Input: sourceData("channel_accounts.graphql"), BuiltIn: false},
 	{Name: "request_routing.graphql", Input: sourceData("request_routing.graphql"), BuiltIn: false},
 	{Name: "request_diagnostics.graphql", Input: sourceData("request_diagnostics.graphql"), BuiltIn: false},
+	{Name: "request_control.graphql", Input: sourceData("request_control.graphql"), BuiltIn: false},
 	{Name: "request_speed.graphql", Input: sourceData("request_speed.graphql"), BuiltIn: false},
 	{Name: "request_usage.graphql", Input: sourceData("request_usage.graphql"), BuiltIn: false},
 	{Name: "managed_group_usage.graphql", Input: sourceData("managed_group_usage.graphql"), BuiltIn: false},
@@ -22190,6 +22250,17 @@ func (ec *executionContext) field_Mutation_installPlugin_args(ctx context.Contex
 	return args, nil
 }
 
+func (ec *executionContext) field_Mutation_interruptRequest_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "requestID", ec.unmarshalNID2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐGUID)
+	if err != nil {
+		return nil, err
+	}
+	args["requestID"] = arg0
+	return args, nil
+}
+
 func (ec *executionContext) field_Mutation_loadApiKeyProfileTemplate_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
@@ -22635,6 +22706,22 @@ func (ec *executionContext) field_Mutation_syncChannelModels_args(ctx context.Co
 		return nil, err
 	}
 	args["pattern"] = arg1
+	return args, nil
+}
+
+func (ec *executionContext) field_Mutation_terminateRequestSession_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "requestID", ec.unmarshalNID2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐGUID)
+	if err != nil {
+		return nil, err
+	}
+	args["requestID"] = arg0
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "bindingVersion", ec.unmarshalNString2string)
+	if err != nil {
+		return nil, err
+	}
+	args["bindingVersion"] = arg1
 	return args, nil
 }
 
@@ -67169,6 +67256,88 @@ func (ec *executionContext) fieldContext_Mutation_refreshChannelUpstreams(ctx co
 	return fc, nil
 }
 
+func (ec *executionContext) _Mutation_interruptRequest(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Mutation_interruptRequest,
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.resolvers.Mutation().InterruptRequest(ctx, fc.Args["requestID"].(objects.GUID))
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Mutation_interruptRequest(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Mutation",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_interruptRequest_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Mutation_terminateRequestSession(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Mutation_terminateRequestSession,
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.resolvers.Mutation().TerminateRequestSession(ctx, fc.Args["requestID"].(objects.GUID), fc.Args["bindingVersion"].(string))
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Mutation_terminateRequestSession(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Mutation",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_terminateRequestSession_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Mutation_createPrompt(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -86771,6 +86940,43 @@ func (ec *executionContext) fieldContext_Request_resultExecution(_ context.Conte
 	return fc, nil
 }
 
+func (ec *executionContext) _Request_controls(ctx context.Context, field graphql.CollectedField, obj *ent.Request) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Request_controls,
+		func(ctx context.Context) (any, error) {
+			return ec.resolvers.Request().Controls(ctx, obj)
+		},
+		nil,
+		ec.marshalORequestControls2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐRequestControls,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_Request_controls(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Request",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "canInterrupt":
+				return ec.fieldContext_RequestControls_canInterrupt(ctx, field)
+			case "sessionID":
+				return ec.fieldContext_RequestControls_sessionID(ctx, field)
+			case "bindingVersion":
+				return ec.fieldContext_RequestControls_bindingVersion(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type RequestControls", field.Name)
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Request_outputBatches(ctx context.Context, field graphql.CollectedField, obj *ent.Request) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -87086,6 +87292,93 @@ func (ec *executionContext) fieldContext_RequestConnection_totalCount(_ context.
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _RequestControls_canInterrupt(ctx context.Context, field graphql.CollectedField, obj *biz.RequestControls) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_RequestControls_canInterrupt,
+		func(ctx context.Context) (any, error) {
+			return obj.CanInterrupt, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_RequestControls_canInterrupt(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "RequestControls",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _RequestControls_sessionID(ctx context.Context, field graphql.CollectedField, obj *biz.RequestControls) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_RequestControls_sessionID,
+		func(ctx context.Context) (any, error) {
+			return obj.SessionID, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_RequestControls_sessionID(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "RequestControls",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _RequestControls_bindingVersion(ctx context.Context, field graphql.CollectedField, obj *biz.RequestControls) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_RequestControls_bindingVersion,
+		func(ctx context.Context) (any, error) {
+			return obj.BindingVersion, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_RequestControls_bindingVersion(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "RequestControls",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
 		},
 	}
 	return fc, nil
@@ -87416,6 +87709,8 @@ func (ec *executionContext) fieldContext_RequestEdge_node(_ context.Context, fie
 				return ec.fieldContext_Request_sessionExecution(ctx, field)
 			case "resultExecution":
 				return ec.fieldContext_Request_resultExecution(ctx, field)
+			case "controls":
+				return ec.fieldContext_Request_controls(ctx, field)
 			case "outputBatches":
 				return ec.fieldContext_Request_outputBatches(ctx, field)
 			case "outputRate":
@@ -88589,6 +88884,8 @@ func (ec *executionContext) fieldContext_RequestExecution_request(_ context.Cont
 				return ec.fieldContext_Request_sessionExecution(ctx, field)
 			case "resultExecution":
 				return ec.fieldContext_Request_resultExecution(ctx, field)
+			case "controls":
+				return ec.fieldContext_Request_controls(ctx, field)
 			case "outputBatches":
 				return ec.fieldContext_Request_outputBatches(ctx, field)
 			case "outputRate":
@@ -106987,6 +107284,8 @@ func (ec *executionContext) fieldContext_UsageLog_request(_ context.Context, fie
 				return ec.fieldContext_Request_sessionExecution(ctx, field)
 			case "resultExecution":
 				return ec.fieldContext_Request_resultExecution(ctx, field)
+			case "controls":
+				return ec.fieldContext_Request_controls(ctx, field)
 			case "outputBatches":
 				return ec.fieldContext_Request_outputBatches(ctx, field)
 			case "outputRate":
@@ -156941,6 +157240,20 @@ func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "interruptRequest":
+			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
+				return ec._Mutation_interruptRequest(ctx, field)
+			})
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "terminateRequestSession":
+			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
+				return ec._Mutation_terminateRequestSession(ctx, field)
+			})
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "createPrompt":
 			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
 				return ec._Mutation_createPrompt(ctx, field)
@@ -165308,6 +165621,39 @@ func (ec *executionContext) _Request(ctx context.Context, sel ast.SelectionSet, 
 			}
 
 			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return innerFunc(ctx, out) })
+		case "controls":
+			field := field
+
+			innerFunc := func(ctx context.Context, _ *graphql.FieldSet) (res graphql.Marshaler) {
+				defer func() {
+					if r := recover(); r != nil {
+						ec.Error(ctx, ec.Recover(ctx, r))
+					}
+				}()
+				res = ec._Request_controls(ctx, field, obj)
+				return res
+			}
+
+			if field.Deferrable != nil {
+				dfs, ok := deferred[field.Deferrable.Label]
+				di := 0
+				if ok {
+					dfs.AddField(field)
+					di = len(dfs.Values) - 1
+				} else {
+					dfs = graphql.NewFieldSet([]graphql.CollectedField{field})
+					deferred[field.Deferrable.Label] = dfs
+				}
+				dfs.Concurrently(di, func(ctx context.Context) graphql.Marshaler {
+					return innerFunc(ctx, dfs)
+				})
+
+				// don't run the out.Concurrently() call below
+				out.Values[i] = graphql.Null
+				continue
+			}
+
+			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return innerFunc(ctx, out) })
 		case "outputBatches":
 			field := field
 
@@ -165519,6 +165865,55 @@ func (ec *executionContext) _RequestConnection(ctx context.Context, sel ast.Sele
 			}
 		case "totalCount":
 			out.Values[i] = ec._RequestConnection_totalCount(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
+var requestControlsImplementors = []string{"RequestControls"}
+
+func (ec *executionContext) _RequestControls(ctx context.Context, sel ast.SelectionSet, obj *biz.RequestControls) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, requestControlsImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("RequestControls")
+		case "canInterrupt":
+			out.Values[i] = ec._RequestControls_canInterrupt(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "sessionID":
+			out.Values[i] = ec._RequestControls_sessionID(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "bindingVersion":
+			out.Values[i] = ec._RequestControls_bindingVersion(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
@@ -191774,6 +192169,13 @@ func (ec *executionContext) marshalORequest2ᚖgithubᚗcomᚋloopljᚋaxonhub�
 		return graphql.Null
 	}
 	return ec._Request(ctx, sel, v)
+}
+
+func (ec *executionContext) marshalORequestControls2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐRequestControls(ctx context.Context, sel ast.SelectionSet, v *biz.RequestControls) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return ec._RequestControls(ctx, sel, v)
 }
 
 func (ec *executionContext) marshalORequestCostSnapshot2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐRequestCostSnapshot(ctx context.Context, sel ast.SelectionSet, v *objects.RequestCostSnapshot) graphql.Marshaler {

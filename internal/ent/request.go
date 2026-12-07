@@ -40,6 +40,8 @@ type Request struct {
 	ProjectID int `json:"project_id,omitempty"`
 	// Trace ID that this request belongs to
 	TraceID int `json:"trace_id,omitempty"`
+	// Effective routing thread at dispatch; zero for a standalone trace, null when not recorded
+	RoutingThreadID *int `json:"routing_thread_id,omitempty"`
 	// Session identifier supplied by the client
 	ClientSessionID *string `json:"client_session_id,omitempty"`
 	// SHA256 of explicit client session, thread and turn identity
@@ -214,7 +216,7 @@ func (*Request) scanValues(columns []string) ([]any, error) {
 			values[i] = new([]byte)
 		case request.FieldStream, request.FieldContentSaved:
 			values[i] = new(sql.NullBool)
-		case request.FieldID, request.FieldAPIKeyID, request.FieldUserID, request.FieldBillingGroupRef, request.FieldProjectID, request.FieldTraceID, request.FieldDataStorageID, request.FieldChannelID, request.FieldResultExecutionID, request.FieldClientStatusCode, request.FieldMetricsLatencyMs, request.FieldMetricsFirstTokenLatencyMs, request.FieldMetricsReasoningDurationMs, request.FieldContentStorageID:
+		case request.FieldID, request.FieldAPIKeyID, request.FieldUserID, request.FieldBillingGroupRef, request.FieldProjectID, request.FieldTraceID, request.FieldRoutingThreadID, request.FieldDataStorageID, request.FieldChannelID, request.FieldResultExecutionID, request.FieldClientStatusCode, request.FieldMetricsLatencyMs, request.FieldMetricsFirstTokenLatencyMs, request.FieldMetricsReasoningDurationMs, request.FieldContentStorageID:
 			values[i] = new(sql.NullInt64)
 		case request.FieldRestoreRef, request.FieldClientSessionID, request.FieldContinuationKey, request.FieldSource, request.FieldModelID, request.FieldReasoningEffort, request.FieldFormat, request.FieldExternalID, request.FieldStatus, request.FieldClientIP, request.FieldUserAgent, request.FieldContentStorageKey:
 			values[i] = new(sql.NullString)
@@ -291,6 +293,13 @@ func (_m *Request) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field trace_id", values[i])
 			} else if value.Valid {
 				_m.TraceID = int(value.Int64)
+			}
+		case request.FieldRoutingThreadID:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field routing_thread_id", values[i])
+			} else if value.Valid {
+				_m.RoutingThreadID = new(int)
+				*_m.RoutingThreadID = int(value.Int64)
 			}
 		case request.FieldClientSessionID:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -597,6 +606,11 @@ func (_m *Request) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("trace_id=")
 	builder.WriteString(fmt.Sprintf("%v", _m.TraceID))
+	builder.WriteString(", ")
+	if v := _m.RoutingThreadID; v != nil {
+		builder.WriteString("routing_thread_id=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
 	if v := _m.ClientSessionID; v != nil {
 		builder.WriteString("client_session_id=")

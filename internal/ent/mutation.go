@@ -31510,6 +31510,8 @@ type RequestMutation struct {
 	adduser_id                        *int
 	billing_group_ref                 *int
 	addbilling_group_ref              *int
+	routing_thread_id                 *int
+	addrouting_thread_id              *int
 	client_session_id                 *string
 	continuation_key                  *string
 	source                            *request.Source
@@ -32062,6 +32064,76 @@ func (m *RequestMutation) TraceIDCleared() bool {
 func (m *RequestMutation) ResetTraceID() {
 	m.trace = nil
 	delete(m.clearedFields, request.FieldTraceID)
+}
+
+// SetRoutingThreadID sets the "routing_thread_id" field.
+func (m *RequestMutation) SetRoutingThreadID(i int) {
+	m.routing_thread_id = &i
+	m.addrouting_thread_id = nil
+}
+
+// RoutingThreadID returns the value of the "routing_thread_id" field in the mutation.
+func (m *RequestMutation) RoutingThreadID() (r int, exists bool) {
+	v := m.routing_thread_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRoutingThreadID returns the old "routing_thread_id" field's value of the Request entity.
+// If the Request object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RequestMutation) OldRoutingThreadID(ctx context.Context) (v *int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRoutingThreadID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRoutingThreadID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRoutingThreadID: %w", err)
+	}
+	return oldValue.RoutingThreadID, nil
+}
+
+// AddRoutingThreadID adds i to the "routing_thread_id" field.
+func (m *RequestMutation) AddRoutingThreadID(i int) {
+	if m.addrouting_thread_id != nil {
+		*m.addrouting_thread_id += i
+	} else {
+		m.addrouting_thread_id = &i
+	}
+}
+
+// AddedRoutingThreadID returns the value that was added to the "routing_thread_id" field in this mutation.
+func (m *RequestMutation) AddedRoutingThreadID() (r int, exists bool) {
+	v := m.addrouting_thread_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearRoutingThreadID clears the value of the "routing_thread_id" field.
+func (m *RequestMutation) ClearRoutingThreadID() {
+	m.routing_thread_id = nil
+	m.addrouting_thread_id = nil
+	m.clearedFields[request.FieldRoutingThreadID] = struct{}{}
+}
+
+// RoutingThreadIDCleared returns if the "routing_thread_id" field was cleared in this mutation.
+func (m *RequestMutation) RoutingThreadIDCleared() bool {
+	_, ok := m.clearedFields[request.FieldRoutingThreadID]
+	return ok
+}
+
+// ResetRoutingThreadID resets all changes to the "routing_thread_id" field.
+func (m *RequestMutation) ResetRoutingThreadID() {
+	m.routing_thread_id = nil
+	m.addrouting_thread_id = nil
+	delete(m.clearedFields, request.FieldRoutingThreadID)
 }
 
 // SetClientSessionID sets the "client_session_id" field.
@@ -33899,7 +33971,7 @@ func (m *RequestMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *RequestMutation) Fields() []string {
-	fields := make([]string, 0, 38)
+	fields := make([]string, 0, 39)
 	if m.created_at != nil {
 		fields = append(fields, request.FieldCreatedAt)
 	}
@@ -33923,6 +33995,9 @@ func (m *RequestMutation) Fields() []string {
 	}
 	if m.trace != nil {
 		fields = append(fields, request.FieldTraceID)
+	}
+	if m.routing_thread_id != nil {
+		fields = append(fields, request.FieldRoutingThreadID)
 	}
 	if m.client_session_id != nil {
 		fields = append(fields, request.FieldClientSessionID)
@@ -34038,6 +34113,8 @@ func (m *RequestMutation) Field(name string) (ent.Value, bool) {
 		return m.ProjectID()
 	case request.FieldTraceID:
 		return m.TraceID()
+	case request.FieldRoutingThreadID:
+		return m.RoutingThreadID()
 	case request.FieldClientSessionID:
 		return m.ClientSessionID()
 	case request.FieldContinuationKey:
@@ -34123,6 +34200,8 @@ func (m *RequestMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldProjectID(ctx)
 	case request.FieldTraceID:
 		return m.OldTraceID(ctx)
+	case request.FieldRoutingThreadID:
+		return m.OldRoutingThreadID(ctx)
 	case request.FieldClientSessionID:
 		return m.OldClientSessionID(ctx)
 	case request.FieldContinuationKey:
@@ -34247,6 +34326,13 @@ func (m *RequestMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetTraceID(v)
+		return nil
+	case request.FieldRoutingThreadID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRoutingThreadID(v)
 		return nil
 	case request.FieldClientSessionID:
 		v, ok := value.(string)
@@ -34472,6 +34558,9 @@ func (m *RequestMutation) AddedFields() []string {
 	if m.addbilling_group_ref != nil {
 		fields = append(fields, request.FieldBillingGroupRef)
 	}
+	if m.addrouting_thread_id != nil {
+		fields = append(fields, request.FieldRoutingThreadID)
+	}
 	if m.addresult_execution_id != nil {
 		fields = append(fields, request.FieldResultExecutionID)
 	}
@@ -34502,6 +34591,8 @@ func (m *RequestMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedUserID()
 	case request.FieldBillingGroupRef:
 		return m.AddedBillingGroupRef()
+	case request.FieldRoutingThreadID:
+		return m.AddedRoutingThreadID()
 	case request.FieldResultExecutionID:
 		return m.AddedResultExecutionID()
 	case request.FieldClientStatusCode:
@@ -34536,6 +34627,13 @@ func (m *RequestMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddBillingGroupRef(v)
+		return nil
+	case request.FieldRoutingThreadID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRoutingThreadID(v)
 		return nil
 	case request.FieldResultExecutionID:
 		v, ok := value.(int)
@@ -34601,6 +34699,9 @@ func (m *RequestMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(request.FieldTraceID) {
 		fields = append(fields, request.FieldTraceID)
+	}
+	if m.FieldCleared(request.FieldRoutingThreadID) {
+		fields = append(fields, request.FieldRoutingThreadID)
 	}
 	if m.FieldCleared(request.FieldClientSessionID) {
 		fields = append(fields, request.FieldClientSessionID)
@@ -34693,6 +34794,9 @@ func (m *RequestMutation) ClearField(name string) error {
 		return nil
 	case request.FieldTraceID:
 		m.ClearTraceID()
+		return nil
+	case request.FieldRoutingThreadID:
+		m.ClearRoutingThreadID()
 		return nil
 	case request.FieldClientSessionID:
 		m.ClearClientSessionID()
@@ -34788,6 +34892,9 @@ func (m *RequestMutation) ResetField(name string) error {
 		return nil
 	case request.FieldTraceID:
 		m.ResetTraceID()
+		return nil
+	case request.FieldRoutingThreadID:
+		m.ResetRoutingThreadID()
 		return nil
 	case request.FieldClientSessionID:
 		m.ResetClientSessionID()

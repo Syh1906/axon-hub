@@ -8,10 +8,13 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 
+	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/orchestrator"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/streams"
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 )
 
 type responsesWebSocketDeliveryStream struct {
@@ -22,6 +25,50 @@ type responsesWebSocketDeliveryStream struct {
 	acknowledgedC chan struct{}
 	closedC       chan struct{}
 	closeOnce     sync.Once
+}
+
+// Models an interruption after Next returned and before the transport commits
+// its write. Err alone cannot exercise this timing.
+type interruptedDeliveryStream struct {
+	streams.Stream[*httpclient.StreamEvent]
+	writesBeforeInterrupt int
+}
+
+func (s *interruptedDeliveryStream) Deliver(_ context.Context, write func() (bool, error)) error {
+	if s.writesBeforeInterrupt > 0 {
+		s.writesBeforeInterrupt--
+		_, err := write()
+		return err
+	}
+	return biz.ErrRequestInterrupted
+}
+
+func TestAdministratorInterruptIsolatedToWebSocketLane(t *testing.T) {
+	process := func(_ context.Context, request *httpclient.Request) (orchestrator.ChatCompletionResult, error) {
+		stream := newResponsesWebSocketDeliveryStream("response.completed")
+		result := orchestrator.ChatCompletionResult{ChatCompletionStream: stream}
+		if gjson.GetBytes(request.Body, "input").String() == "interrupt" {
+			result.ChatCompletionStream = &interruptedDeliveryStream{Stream: stream}
+		}
+		return result, nil
+	}
+	orch := &orchestrator.ChatCompletionOrchestrator{Inbound: responses.NewInboundTransformer()}
+	server := newResponsesWebSocketTestServer(t, process, func(ctx context.Context, err error) *httpclient.Error {
+		return transformOrchestratorError(ctx, err, orch)
+	})
+	conn := dialResponsesWebSocket(t, server.URL, nil)
+	defer conn.Close()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","stream_id":"lane-a","model":"gpt-test","input":"interrupt"}`)))
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","stream_id":"lane-b","model":"gpt-test","input":"continue"}`)))
+	events := map[string][]byte{}
+	for range 2 {
+		_, event, err := conn.ReadMessage()
+		require.NoError(t, err)
+		events[gjson.GetBytes(event, "stream_id").String()] = event
+	}
+	require.Equal(t, "admin_interrupted", gjson.GetBytes(events["lane-a"], "error.code").String())
+	require.Equal(t, "response.completed", gjson.GetBytes(events["lane-b"], "type").String())
 }
 
 func (s *responsesWebSocketDeliveryStream) AcknowledgeDelivery() {

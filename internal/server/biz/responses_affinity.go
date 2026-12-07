@@ -110,7 +110,8 @@ func (s *RequestService) GetResponsesAffinity(ctx context.Context, model, previo
 		fingerprints = append(fingerprints, responsesDigest("encrypted:"+encryptedContent))
 	}
 	for _, fingerprint := range fingerprints {
-		route, found, err := s.responsesAffinity.get(ctx, responsesAffinityKey(projectID, apiKeyID, model, fingerprint))
+		key := sessionCacheKey(ctx, responsesAffinityKey(projectID, apiKeyID, model, fingerprint))
+		route, found, err := s.responsesAffinity.get(ctx, key)
 		if found || err != nil {
 			return route, found, err
 		}
@@ -159,7 +160,8 @@ func (s *RequestService) RecordResponsesAffinity(ctx context.Context, execution 
 		route.KeyHint = ""
 	}
 	for fingerprint := range fingerprints {
-		if err := s.responsesAffinity.put(ctx, responsesAffinityKey(projectID, apiKeyID, model, fingerprint), route); err != nil {
+		key := sessionCacheKey(ctx, responsesAffinityKey(projectID, apiKeyID, model, fingerprint))
+		if err := s.responsesAffinity.put(ctx, key, route); err != nil {
 			return err
 		}
 	}

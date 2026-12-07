@@ -11,6 +11,7 @@ import (
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/pkg/xcontext"
+	"github.com/looplj/axonhub/internal/server/biz"
 
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/pipeline"
@@ -64,9 +65,16 @@ func persistRequestFailure(ctx context.Context, state *PersistenceState, err err
 	}
 	persistCtx, cancel := xcontext.DetachWithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	if requestWasInterrupted(ctx) || errors.Is(err, biz.ErrRequestInterrupted) {
+		err, failure = biz.ErrRequestInterrupted, adminInterruptFailure()
+	}
 	if updateErr := state.RequestService.UpdateRequestStatusFromError(persistCtx, state.Request, err, failure); updateErr != nil {
 		log.Warn(persistCtx, "Failed to persist request failure", log.Cause(updateErr))
 	}
+}
+
+func adminInterruptFailure() *objects.RequestFailure {
+	return &objects.RequestFailure{Stage: "gateway", Type: "canceled", Code: biz.ErrRequestInterrupted.Detail.Code, Message: biz.ErrRequestInterrupted.Detail.Message}
 }
 
 // A provider-specific 400 must match the observed size rejection, rather than
@@ -109,6 +117,9 @@ func requestFailureCode(err error) string {
 // Classify for persistence and the final client error, never as input to retry
 // decisions. A canceled client is not an upstream timeout.
 func classifyRequestFailure(ctx context.Context, err error) error {
+	if err != nil && requestWasInterrupted(ctx) {
+		return biz.ErrRequestInterrupted
+	}
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		return err
 	}
@@ -161,4 +172,11 @@ func classifyRequestFailure(ctx context.Context, err error) error {
 		}}
 	}
 	return err
+}
+
+func requestWasInterrupted(ctx context.Context) bool {
+	if parent, _ := ctx.Value(titleRequestContextKey{}).(context.Context); parent != nil && errors.Is(context.Cause(parent), biz.ErrRequestInterrupted) {
+		return true
+	}
+	return errors.Is(context.Cause(ctx), biz.ErrRequestInterrupted)
 }

@@ -76,6 +76,8 @@ func (Request) Fields() []ent.Field {
 			Optional().
 			Immutable().
 			Comment("Trace ID that this request belongs to"),
+		field.Int("routing_thread_id").Optional().Nillable().Immutable().Annotations(entgql.Skip()).
+			Comment("Effective routing thread at dispatch; zero for a standalone trace, null when not recorded"),
 		field.String("client_session_id").MaxLen(256).Optional().Nillable().
 			SchemaType(map[string]string{dialect.MySQL: "varbinary(256)"}).
 			Comment("Session identifier supplied by the client").Annotations(entgql.Skip(entgql.SkipMutationCreateInput, entgql.SkipMutationUpdateInput)),

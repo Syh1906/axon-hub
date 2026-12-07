@@ -95,6 +95,11 @@ func TraceID(v int) predicate.Request {
 	return predicate.Request(sql.FieldEQ(FieldTraceID, v))
 }
 
+// RoutingThreadID applies equality check predicate on the "routing_thread_id" field. It's identical to RoutingThreadIDEQ.
+func RoutingThreadID(v int) predicate.Request {
+	return predicate.Request(sql.FieldEQ(FieldRoutingThreadID, v))
+}
+
 // ClientSessionID applies equality check predicate on the "client_session_id" field. It's identical to ClientSessionIDEQ.
 func ClientSessionID(v string) predicate.Request {
 	return predicate.Request(sql.FieldEQ(FieldClientSessionID, v))
@@ -528,6 +533,56 @@ func TraceIDIsNil() predicate.Request {
 // TraceIDNotNil applies the NotNil predicate on the "trace_id" field.
 func TraceIDNotNil() predicate.Request {
 	return predicate.Request(sql.FieldNotNull(FieldTraceID))
+}
+
+// RoutingThreadIDEQ applies the EQ predicate on the "routing_thread_id" field.
+func RoutingThreadIDEQ(v int) predicate.Request {
+	return predicate.Request(sql.FieldEQ(FieldRoutingThreadID, v))
+}
+
+// RoutingThreadIDNEQ applies the NEQ predicate on the "routing_thread_id" field.
+func RoutingThreadIDNEQ(v int) predicate.Request {
+	return predicate.Request(sql.FieldNEQ(FieldRoutingThreadID, v))
+}
+
+// RoutingThreadIDIn applies the In predicate on the "routing_thread_id" field.
+func RoutingThreadIDIn(vs ...int) predicate.Request {
+	return predicate.Request(sql.FieldIn(FieldRoutingThreadID, vs...))
+}
+
+// RoutingThreadIDNotIn applies the NotIn predicate on the "routing_thread_id" field.
+func RoutingThreadIDNotIn(vs ...int) predicate.Request {
+	return predicate.Request(sql.FieldNotIn(FieldRoutingThreadID, vs...))
+}
+
+// RoutingThreadIDGT applies the GT predicate on the "routing_thread_id" field.
+func RoutingThreadIDGT(v int) predicate.Request {
+	return predicate.Request(sql.FieldGT(FieldRoutingThreadID, v))
+}
+
+// RoutingThreadIDGTE applies the GTE predicate on the "routing_thread_id" field.
+func RoutingThreadIDGTE(v int) predicate.Request {
+	return predicate.Request(sql.FieldGTE(FieldRoutingThreadID, v))
+}
+
+// RoutingThreadIDLT applies the LT predicate on the "routing_thread_id" field.
+func RoutingThreadIDLT(v int) predicate.Request {
+	return predicate.Request(sql.FieldLT(FieldRoutingThreadID, v))
+}
+
+// RoutingThreadIDLTE applies the LTE predicate on the "routing_thread_id" field.
+func RoutingThreadIDLTE(v int) predicate.Request {
+	return predicate.Request(sql.FieldLTE(FieldRoutingThreadID, v))
+}
+
+// RoutingThreadIDIsNil applies the IsNil predicate on the "routing_thread_id" field.
+func RoutingThreadIDIsNil() predicate.Request {
+	return predicate.Request(sql.FieldIsNull(FieldRoutingThreadID))
+}
+
+// RoutingThreadIDNotNil applies the NotNil predicate on the "routing_thread_id" field.
+func RoutingThreadIDNotNil() predicate.Request {
+	return predicate.Request(sql.FieldNotNull(FieldRoutingThreadID))
 }
 
 // ClientSessionIDEQ applies the EQ predicate on the "client_session_id" field.

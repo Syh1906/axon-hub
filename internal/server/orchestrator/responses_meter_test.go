@@ -251,14 +251,15 @@ func (e *silentMeterHTTP) DoStream(ctx context.Context, r *httpclient.Request) (
 
 func TestResponsesMeterLimits(t *testing.T) {
 	for _, tc := range []struct {
-		name                     string
-		uploaded, full, internal bool
-		wait                     time.Duration
+		name                                  string
+		uploaded, full, internal, interrupted bool
+		wait                                  time.Duration
 	}{
-		{"silent after upload", true, false, false, time.Minute},
-		{"unsent", false, false, false, 0},
-		{"pool full", true, true, false, 0},
-		{"local timeout", true, false, true, 0},
+		{name: "silent after upload", uploaded: true, wait: time.Minute},
+		{name: "unsent"},
+		{name: "pool full", uploaded: true, full: true},
+		{name: "local timeout", uploaded: true, internal: true},
+		{name: "client leaves after administrator interrupts", uploaded: true, interrupted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -280,7 +281,10 @@ func TestResponsesMeterLimits(t *testing.T) {
 					returned <- err
 				}()
 				<-remote.sent
-				if tc.internal {
+				if tc.interrupted {
+					require.True(t, owner.Interrupt())
+					disconnect()
+				} else if tc.internal {
 					stopAttempt(context.DeadlineExceeded)
 				} else {
 					disconnect()

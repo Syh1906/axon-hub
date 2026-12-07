@@ -19,6 +19,7 @@ import (
 
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/log"
+	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/lifecycle"
 	"github.com/looplj/axonhub/internal/server/orchestrator"
 	"github.com/looplj/axonhub/llm/httpclient"
@@ -753,6 +754,9 @@ func writeResponsesWebSocketResult(
 					(eventType == "response.completed" || eventType == "") &&
 					(status == "completed" || status == ""), nil
 			}); err != nil {
+				if errors.Is(err, biz.ErrRequestInterrupted) {
+					return writeResponsesWebSocketError(writer, transformResponsesWebSocketError(ctx, err, transformError), streamID)
+				}
 				return err
 			}
 		}

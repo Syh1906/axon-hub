@@ -107,7 +107,7 @@ func sessionOwnerKey(threadID, traceID int) string {
 // readSessionOwner must run under the authoritative key's lock. It preserves
 // expired identity for completion's late-migration guard, but reports found=false.
 func (s *RequestService) readSessionOwner(ctx context.Context, ownerKey string) (SessionOwner, bool, error) {
-	owner, err := s.sessionOwnerCache.Get(ctx, ownerKey)
+	owner, err := s.sessionOwnerCache.Get(ctx, sessionCacheKey(ctx, ownerKey))
 	var missing *store.NotFound
 	if err != nil {
 		if !errors.As(err, &missing) {
@@ -123,7 +123,7 @@ func (s *RequestService) readSessionOwner(ctx context.Context, ownerKey string) 
 
 func (s *RequestService) cacheSessionOwner(ctx context.Context, key string, owner SessionOwner) error {
 	retention := max(time.Until(owner.ExpiresAt), 0) + sessionOwnerExpiryRetention
-	return s.sessionOwnerCache.Set(ctx, key, owner, store.WithExpiration(retention))
+	return s.sessionOwnerCache.Set(ctx, sessionCacheKey(ctx, key), owner, store.WithExpiration(retention))
 }
 
 // UpdateSessionOwner serializes read/modify/write for an authoritative session

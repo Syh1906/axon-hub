@@ -9,6 +9,7 @@ import (
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/pkg/xcontext"
+	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/biz/upstream"
 )
 
@@ -96,6 +97,9 @@ func (p *PersistentOutboundTransformer) OnRetryStopped(ctx context.Context, reas
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {
 		reason = "client_canceled"
+	}
+	if errors.Is(context.Cause(ctx), biz.ErrRequestInterrupted) {
+		reason = "admin_interrupted"
 	}
 	p.recordRetryDecision(ctx, reason)
 }

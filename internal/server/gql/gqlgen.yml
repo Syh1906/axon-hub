@@ -25,6 +25,7 @@ schema:
   - channel_accounts.graphql
   - request_routing.graphql
   - request_diagnostics.graphql
+  - request_control.graphql
   - request_speed.graphql
   - request_usage.graphql
   - managed_group_usage.graphql
@@ -132,6 +133,8 @@ models:
     model: github.com/looplj/axonhub/internal/server/gql.ProtocolRouteDetail
   ProtocolRouteEvidence:
     model: github.com/looplj/axonhub/internal/server/gql.ProtocolRouteEvidence
+  RequestControls:
+    model: github.com/looplj/axonhub/internal/server/biz.RequestControls
   RequestUsageSummary:
     model:
       - github.com/looplj/axonhub/internal/server/biz.RequestUsageSummary

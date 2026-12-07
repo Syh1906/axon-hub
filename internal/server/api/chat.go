@@ -16,6 +16,7 @@ import (
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/pkg/xcontext"
+	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/orchestrator"
 	"github.com/looplj/axonhub/internal/server/safeguards"
 	"github.com/looplj/axonhub/llm"
@@ -142,7 +143,7 @@ func (handlers *ChatCompletionHandlers) ChatCompletionWithRequest(c *gin.Context
 		}()
 	}
 	if err != nil {
-		if isCanceledRequest(ctx, err) {
+		if errors.Is(err, biz.ErrRequestInterrupted) || isCanceledRequest(ctx, err) {
 			log.Info(ctx, "Chat request canceled", log.Cause(err))
 		} else {
 			log.Error(ctx, "Error processing chat completion", log.Cause(err))
@@ -402,6 +403,10 @@ func writeSSEStreamWithoutHeartbeat(c *gin.Context, stream streams.Stream[*httpc
 			}
 			return terminal, nil
 		}); err != nil {
+			if errors.Is(err, biz.ErrRequestInterrupted) {
+				writeSSEStreamEnd(c, ctx, err, formatErr, terminalSeen, &clientDisconnected)
+				return
+			}
 			clientDisconnected = true
 			log.Warn(ctx, "Failed to write SSE event", log.Cause(err))
 
@@ -514,6 +519,10 @@ func writeEncodedSSEStreamWithHeartbeat(
 				}
 				return terminal, nil
 			}); err != nil {
+				if errors.Is(err, biz.ErrRequestInterrupted) {
+					writeSSEStreamEnd(c, ctx, err, formatErr, terminalSeen, &clientDisconnected)
+					return
+				}
 				clientDisconnected = true
 				log.Warn(ctx, "Failed to write SSE event", log.Cause(err))
 
@@ -573,6 +582,10 @@ func writeSSEStreamEnd(
 		if err := writeSSEErrorEvent(ctx, c.Writer, formatErr, streamErr); err != nil {
 			*clientDisconnected = true
 			log.Warn(ctx, "Failed to write SSE deadline error", log.Cause(err))
+		}
+	case errors.Is(streamErr, biz.ErrRequestInterrupted) && ctx.Err() == nil:
+		if err := writeSSEErrorEvent(ctx, c.Writer, formatErr, streamErr); err != nil {
+			*clientDisconnected = true
 		}
 	case streamErr != nil:
 		if errors.Is(streamErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
@@ -775,6 +788,13 @@ func WriteBinaryStream(c *gin.Context, stream streams.Stream[*httpclient.StreamE
 	clientDisconnected := false
 	headersWritten := false
 	contentType := "application/octet-stream"
+	writeFailure := func(err error) {
+		if headersWritten {
+			panic(http.ErrAbortHandler)
+		}
+		failure := orchestrator.ClassifyUpstreamTransportError(err)
+		c.JSON(streamErrorStatus(failure), FormatStreamError(ctx, failure))
+	}
 
 	defer func() {
 		if clientDisconnected {
@@ -800,13 +820,8 @@ func WriteBinaryStream(c *gin.Context, stream streams.Stream[*httpclient.StreamE
 					}
 				} else {
 					log.Error(ctx, "Error in binary stream", log.Cause(err))
-					if !headersWritten {
-						failure := orchestrator.ClassifyUpstreamTransportError(err)
-						c.JSON(streamErrorStatus(failure), FormatStreamError(ctx, failure))
-
-						return
-					}
-					panic(http.ErrAbortHandler)
+					writeFailure(err)
+					return
 				}
 			} else if errors.Is(ctx.Err(), context.Canceled) {
 				clientDisconnected = true
@@ -815,6 +830,10 @@ func WriteBinaryStream(c *gin.Context, stream streams.Stream[*httpclient.StreamE
 			if err := writeStreamDelivery(ctx, stream, func() (bool, error) {
 				return terminalDelivered, flushResponseWriter(c.Writer)
 			}); err != nil {
+				if errors.Is(err, biz.ErrRequestInterrupted) {
+					writeFailure(err)
+					return
+				}
 				clientDisconnected = true
 				log.Warn(ctx, "Failed to flush binary stream", log.Cause(err))
 			}
@@ -844,33 +863,33 @@ func WriteBinaryStream(c *gin.Context, stream streams.Stream[*httpclient.StreamE
 			continue
 		}
 
-		if !headersWritten {
-			if ct := strings.TrimSpace(cur.Type); ct != "" {
-				contentType = ct
+		err := writeStreamDelivery(ctx, stream, func() (bool, error) {
+			if !headersWritten {
+				if ct := strings.TrimSpace(cur.Type); ct != "" {
+					contentType = ct
+				}
+
+				c.Header("Content-Type", contentType)
+				c.Header("Cache-Control", "no-cache")
+				c.Header("Connection", "keep-alive")
+				c.Header("Access-Control-Allow-Origin", "*")
+				headersWritten = true
 			}
 
-			c.Header("Content-Type", contentType)
-			c.Header("Cache-Control", "no-cache")
-			c.Header("Connection", "keep-alive")
-			c.Header("Access-Control-Allow-Origin", "*")
-			headersWritten = true
-		}
-
-		if n, err := c.Writer.Write(cur.Data); err != nil {
+			if n, err := c.Writer.Write(cur.Data); err != nil {
+				return false, err
+			} else if n != len(cur.Data) {
+				return false, io.ErrShortWrite
+			}
+			return false, flushResponseWriter(c.Writer)
+		})
+		if err != nil {
+			if errors.Is(err, biz.ErrRequestInterrupted) {
+				writeFailure(err)
+				return
+			}
 			clientDisconnected = true
-			log.Warn(ctx, "Failed to write binary stream chunk", log.Cause(err))
-
-			return
-		} else if n != len(cur.Data) {
-			clientDisconnected = true
-			log.Warn(ctx, "Failed to write binary stream chunk", log.Cause(io.ErrShortWrite))
-
-			return
-		}
-
-		if err := flushResponseWriter(c.Writer); err != nil {
-			clientDisconnected = true
-			log.Warn(ctx, "Failed to flush binary stream", log.Cause(err))
+			log.Warn(ctx, "Failed to deliver binary stream chunk", log.Cause(err))
 
 			return
 		}

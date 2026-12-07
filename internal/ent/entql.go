@@ -755,6 +755,7 @@ var schemaGraph = func() *sqlgraph.Schema {
 			request.FieldBillingGroupRef:            {Type: field.TypeInt, Column: request.FieldBillingGroupRef},
 			request.FieldProjectID:                  {Type: field.TypeInt, Column: request.FieldProjectID},
 			request.FieldTraceID:                    {Type: field.TypeInt, Column: request.FieldTraceID},
+			request.FieldRoutingThreadID:            {Type: field.TypeInt, Column: request.FieldRoutingThreadID},
 			request.FieldClientSessionID:            {Type: field.TypeString, Column: request.FieldClientSessionID},
 			request.FieldContinuationKey:            {Type: field.TypeString, Column: request.FieldContinuationKey},
 			request.FieldDataStorageID:              {Type: field.TypeInt, Column: request.FieldDataStorageID},
@@ -5413,6 +5414,11 @@ func (f *RequestFilter) WhereProjectID(p entql.IntP) {
 // WhereTraceID applies the entql int predicate on the trace_id field.
 func (f *RequestFilter) WhereTraceID(p entql.IntP) {
 	f.Where(p.Field(request.FieldTraceID))
+}
+
+// WhereRoutingThreadID applies the entql int predicate on the routing_thread_id field.
+func (f *RequestFilter) WhereRoutingThreadID(p entql.IntP) {
+	f.Where(p.Field(request.FieldRoutingThreadID))
 }
 
 // WhereClientSessionID applies the entql string predicate on the client_session_id field.

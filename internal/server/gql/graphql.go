@@ -104,6 +104,8 @@ type GraphqlHandler struct {
 // operations and the single-key test. BulkImportChannels manages one
 // transaction per row to preserve its partial-success behavior.
 var skipMutationTransaction = entgql.SkipIfHasFields(
+	"interruptRequest",
+	"terminateRequestSession",
 	"testChannel",
 	"testChannelAPIKeys",
 	"testChannelAPIKey",
@@ -168,6 +170,7 @@ func NewGraphqlHandlers(deps Dependencies) *GraphqlHandler {
 			ctx = withChannelHealthGateCache(withChannelReadCache(ctx))
 		}
 		ctx = withRequestChannelSessionCache(ctx)
+		ctx = withRequestControlCache(ctx)
 		ctx = withRequestContinuationCache(ctx)
 		return next(withRequestUsageCache(withRequestSpeedCache(withKeyIdentityCache(withUsagePriceLoader(ctx, deps.Ent)))))
 	})

@@ -100,9 +100,10 @@ export function RequestDiagnostics({
   const requestFailure = request.failure ? (
     <Alert variant='destructive'>
       <AlertCircle />
-      <AlertTitle>{t(selected ? 'requests.diagnostics.gatewayDeliveryFailure' : 'requests.diagnostics.gatewayFailure')}</AlertTitle>
+      <AlertTitle>{t(request.failure.code === 'admin_interrupted' ? 'requests.diagnostics.decisions.admin_interrupted'
+        : selected ? 'requests.diagnostics.gatewayDeliveryFailure' : 'requests.diagnostics.gatewayFailure')}</AlertTitle>
       <AlertDescription>
-        <p className='break-words'>{request.failure.message}</p>
+        {request.failure.code !== 'admin_interrupted' && <p className='break-words'>{request.failure.message}</p>}
         <p>{t(`requests.diagnostics.stages.${request.failure.stage}`, { defaultValue: unknown })}</p>
         {request.failure.code && <p className='break-all'>{request.failure.code}</p>}
       </AlertDescription>

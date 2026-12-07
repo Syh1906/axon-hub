@@ -231,6 +231,9 @@ func (processor *ChatCompletionOrchestrator) Process(ctx context.Context, reques
 func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx context.Context, request *httpclient.Request, hedgeDelay time.Duration) (completion ChatCompletionResult, processErr error) {
 	lifecycleOwner, executionCtx := newStreamLifecycle(ctx)
 	ctx = biz.WithRequestBodyInspection(executionCtx)
+	if processor.RequestService != nil {
+		ctx = processor.RequestService.WithRoutingGeneration(ctx)
+	}
 	var preparedResponsesBody []byte
 	var previousID string
 	var continuation *responsesContinuation
@@ -324,8 +327,10 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 		var err error
 		state.Request, err = processor.RequestService.CreateRequest(ctx, metadata, request, persistedRequestAPIFormat(ctx, llm.APIFormatOpenAIResponse))
 		if err != nil {
+			lifecycleOwner.Close()
 			return ChatCompletionResult{}, err
 		}
+		lifecycleOwner.unregister = processor.RequestService.TrackActiveRequest(state.Request.ID, lifecycleOwner)
 		previousID = responsePreviousID(request.Body)
 		ctx = context.WithValue(ctx, responsesPreviousIDContextKey{}, previousID)
 	}
@@ -381,6 +386,12 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 		outcome := processor.raceTitle(ctx, state, prepared, pipe, outbound, healthGateTracker, retryPolicy, hedgeDelay)
 		state, outbound, healthGateTracker, ctx = outcome.state, outcome.outbound, outcome.tracker, outcome.ctx
 		result, err = outcome.result, outcome.err
+		if err == nil && result != nil && !result.Stream {
+			err = lifecycleOwner.finishRequestControl()
+		}
+		if err == nil && result != nil && result.Stream {
+			err = lifecycleOwner.controlWinningStream(outcome.lifecycle)
+		}
 		continuation = state.ResponsesContinuation
 		if err == nil && state.RequestExec != nil {
 			err = state.RequestService.AdoptRequestExecution(ctx, state.RequestExec,
@@ -409,6 +420,9 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 		state.BudgetAttempt = nil
 	}
 	if err != nil {
+		if interrupted := lifecycleOwner.finishRequestControl(); interrupted != nil {
+			err = interrupted
+		}
 		err = classifyRequestFailure(ctx, err)
 		if endErr := outbound.endBudgetAttempt(ctx); endErr != nil {
 			log.Error(ctx, "close budget attempt", log.Cause(endErr))
@@ -493,7 +507,7 @@ func maybeEvaluateChannelAPIKeyRulesOnFailure(
 	outbound *PersistentOutboundTransformer,
 	rawErr error,
 ) {
-	if currentWSProbe(ctx) != nil || isLocalAdmissionError(rawErr) {
+	if currentWSProbe(ctx) != nil || isLocalAdmissionError(rawErr) || errors.Is(rawErr, biz.ErrRequestInterrupted) {
 		return
 	}
 	if outbound == nil || outbound.state == nil || outbound.state.ChannelService == nil {

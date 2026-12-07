@@ -60,14 +60,7 @@ func (s *LoadBalancedSelector) healthGateSessionDecision(ctx context.Context, mo
 	if !d.sticky {
 		return d, true
 	}
-	trace, hasTrace := contexts.GetTrace(ctx)
-	if hasTrace && trace != nil {
-		d.traceID = trace.ID
-		d.threadID = trace.ThreadID
-	}
-	if thread, ok := contexts.GetThread(ctx); ok && thread != nil {
-		d.threadID = thread.ID
-	}
+	d.threadID, d.traceID = contexts.RoutingSessionIDs(ctx)
 	provider, ok := s.previousChannelProvider.(healthGateSessionOwnerProvider)
 	if !ok || provider == nil {
 		return d, s.previousChannelProvider == nil

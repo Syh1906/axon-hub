@@ -487,6 +487,9 @@ func (ts *OutboundPersistentStream) persistExecutionFailure(ctx context.Context,
 	if ts.requestExec == nil {
 		return
 	}
+	if requestWasInterrupted(ts.ctx) {
+		rawErr = biz.ErrRequestInterrupted
+	}
 
 	err := persistRequestExecutionFailure(ctx, ts.RequestService, ts.requestExec, rawErr, ts.executionMetrics(), nil, ts.upstreamModelID, ts.responseHeaders(), ts.responseChunks...)
 	if err != nil {
@@ -496,7 +499,9 @@ func (ts *OutboundPersistentStream) persistExecutionFailure(ctx context.Context,
 	// has left that loop and can no longer be retried.
 	if ts.state.StreamReturned {
 		reason := "stream_returned"
-		if errors.Is(rawErr, context.Canceled) {
+		if errors.Is(rawErr, biz.ErrRequestInterrupted) {
+			reason = "admin_interrupted"
+		} else if errors.Is(rawErr, context.Canceled) {
 			reason = "client_canceled"
 		} else if errors.Is(rawErr, context.DeadlineExceeded) {
 			reason = "context_done"

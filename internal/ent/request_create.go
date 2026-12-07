@@ -142,6 +142,20 @@ func (_c *RequestCreate) SetNillableTraceID(v *int) *RequestCreate {
 	return _c
 }
 
+// SetRoutingThreadID sets the "routing_thread_id" field.
+func (_c *RequestCreate) SetRoutingThreadID(v int) *RequestCreate {
+	_c.mutation.SetRoutingThreadID(v)
+	return _c
+}
+
+// SetNillableRoutingThreadID sets the "routing_thread_id" field if the given value is not nil.
+func (_c *RequestCreate) SetNillableRoutingThreadID(v *int) *RequestCreate {
+	if v != nil {
+		_c.SetRoutingThreadID(*v)
+	}
+	return _c
+}
+
 // SetClientSessionID sets the "client_session_id" field.
 func (_c *RequestCreate) SetClientSessionID(v string) *RequestCreate {
 	_c.mutation.SetClientSessionID(v)
@@ -730,6 +744,10 @@ func (_c *RequestCreate) createSpec() (*Request, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.BillingGroupRef(); ok {
 		_spec.SetField(request.FieldBillingGroupRef, field.TypeInt, value)
 		_node.BillingGroupRef = &value
+	}
+	if value, ok := _c.mutation.RoutingThreadID(); ok {
+		_spec.SetField(request.FieldRoutingThreadID, field.TypeInt, value)
+		_node.RoutingThreadID = &value
 	}
 	if value, ok := _c.mutation.ClientSessionID(); ok {
 		_spec.SetField(request.FieldClientSessionID, field.TypeString, value)
@@ -1478,6 +1496,9 @@ func (u *RequestUpsertOne) UpdateNewValues() *RequestUpsertOne {
 		}
 		if _, exists := u.create.mutation.TraceID(); exists {
 			s.SetIgnore(request.FieldTraceID)
+		}
+		if _, exists := u.create.mutation.RoutingThreadID(); exists {
+			s.SetIgnore(request.FieldRoutingThreadID)
 		}
 		if _, exists := u.create.mutation.DataStorageID(); exists {
 			s.SetIgnore(request.FieldDataStorageID)
@@ -2241,6 +2262,9 @@ func (u *RequestUpsertBulk) UpdateNewValues() *RequestUpsertBulk {
 			}
 			if _, exists := b.mutation.TraceID(); exists {
 				s.SetIgnore(request.FieldTraceID)
+			}
+			if _, exists := b.mutation.RoutingThreadID(); exists {
+				s.SetIgnore(request.FieldRoutingThreadID)
 			}
 			if _, exists := b.mutation.DataStorageID(); exists {
 				s.SetIgnore(request.FieldDataStorageID)

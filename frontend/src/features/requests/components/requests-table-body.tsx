@@ -22,7 +22,7 @@ export const REQUEST_COLUMN_WIDTHS: Record<string, number> = {
   duration: 160,
   caller: 185,
   createdAt: 160,
-  details: 50,
+  details: 124,
   apiFormat: 160,
   clientIP: 160,
 };

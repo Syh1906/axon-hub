@@ -926,6 +926,45 @@ func TestWriteBinaryStream_WriteErrorStopsConsuming(t *testing.T) {
 	require.Empty(t, w.Body.Bytes())
 }
 
+func TestWriteBinaryStream_AdministratorInterruptBeforeChunk(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	audio := streams.SliceStream([]*httpclient.StreamEvent{{Type: "audio/wav", Data: []byte("uncommitted audio")}})
+	WriteBinaryStream(c, &interruptedDeliveryStream{Stream: audio})
+	require.Equal(t, 499, w.Code)
+	require.Contains(t, w.Body.String(), "admin_interrupted")
+	require.NotContains(t, w.Body.String(), "uncommitted audio")
+}
+
+func TestWriteBinaryStream_AdministratorInterruptAfterChunk(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		next *httpclient.StreamEvent
+	}{
+		{"before next chunk", &httpclient.StreamEvent{Type: "audio/wav", Data: []byte("uncommitted")}},
+		{"before final flush", &httpclient.StreamEvent{Type: httpclient.BinaryStreamDoneEventType}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router := gin.New()
+			router.GET("/", func(c *gin.Context) {
+				audio := streams.SliceStream([]*httpclient.StreamEvent{
+					{Type: "audio/wav", Data: []byte("first")}, tc.next,
+				})
+				WriteBinaryStream(c, &interruptedDeliveryStream{Stream: audio, writesBeforeInterrupt: 1})
+			})
+			server := httptest.NewServer(router)
+			defer server.Close()
+			resp, err := server.Client().Get(server.URL)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			require.Equal(t, "first", string(body))
+			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		})
+	}
+}
+
 func TestFormatStreamError_PlainError(t *testing.T) {
 	err := errors.New("something went wrong")
 	result := FormatStreamError(context.Background(), err)
@@ -1561,6 +1600,7 @@ func TestTransformOrchestratorErrorClassifiesCanceledRequest(t *testing.T) {
 		status int
 	}{
 		{"request canceled", true, fmt.Errorf("request failed: %w", context.Canceled), 499},
+		{"administrator stopped a connected request", false, biz.ErrRequestInterrupted, 499},
 		{"upstream cancellation", false, context.Canceled, 500},
 		{"real error wins cancellation race", true, &llm.ResponseError{StatusCode: 524, Detail: llm.ErrorDetail{Code: "upstream_timeout", Message: "upstream timed out"}}, 524},
 		{"deadline is not cancellation", true, &llm.ResponseError{StatusCode: 504, Detail: llm.ErrorDetail{Code: "request_deadline_exceeded", Message: "request deadline exceeded"}}, 504},
@@ -1578,8 +1618,20 @@ func TestTransformOrchestratorErrorClassifiesCanceledRequest(t *testing.T) {
 			if tc.status == 499 {
 				require.Contains(t, string(wire.Body), "request_canceled")
 			}
+			if errors.Is(tc.err, biz.ErrRequestInterrupted) {
+				require.Contains(t, string(wire.Body), "admin_interrupted")
+			}
 		})
 	}
+}
+
+func TestAdministratorInterruptReportsStreamError(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	WriteSSEStream(c, &errorAfterStream{err: biz.ErrRequestInterrupted})
+	require.Contains(t, w.Body.String(), "event:error")
+	require.Contains(t, w.Body.String(), "admin_interrupted")
 }
 
 func TestTransformOrchestratorErrorResponsesEventWithoutStatus(t *testing.T) {

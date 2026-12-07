@@ -28,7 +28,7 @@ func TestRequestResultSchemaUpgrade(t *testing.T) {
 		}
 		columns := table.Columns[:0]
 		for _, col := range table.Columns {
-			if col.Name != "result_execution_id" {
+			if col.Name != "result_execution_id" && col.Name != "routing_thread_id" {
 				columns = append(columns, col)
 			}
 		}
@@ -42,11 +42,17 @@ func TestRequestResultSchemaUpgrade(t *testing.T) {
 	require.NoError(t, client.Schema.Create(ctx, migrate.WithForeignKeys(false)))
 	loaded := client.Request.GetX(ctx, record.ID)
 	require.Nil(t, loaded.ResultExecutionID, "old requests must not acquire an invented winner")
+	require.Nil(t, loaded.RoutingThreadID, "upgrades must preserve unknown routing ownership")
 	require.Equal(t, 7, loaded.ChannelID)
 	require.Equal(t, "preserved", loaded.ModelID)
 	require.Equal(t, "completed", string(loaded.Status))
 	require.NoError(t, client.Request.UpdateOneID(record.ID).SetResultExecutionID(11).Exec(ctx))
 	require.Equal(t, 11, *client.Request.GetX(ctx, record.ID).ResultExecutionID)
+	for _, threadID := range []int{0, 42} {
+		row := client.Request.Create().SetProjectID(1).SetModelID("new").SetStatus("completed").
+			SetRequestBody([]byte(`{}`)).SetRoutingThreadID(threadID).SaveX(ctx)
+		require.Equal(t, &threadID, client.Request.GetX(ctx, row.ID).RoutingThreadID)
+	}
 }
 
 func TestRequestBillingSchemaUpgrade(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/tidwall/gjson"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/log"
+	"github.com/looplj/axonhub/internal/pkg/xcontext"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
@@ -219,6 +221,9 @@ func hasNonEmptyJSONStringField(data []byte, arrayPath, field string) bool {
 }
 
 func (ts *InboundPersistentStream) Err() error {
+	if ts.lifecycle != nil && requestWasInterrupted(ts.ctx) {
+		return biz.ErrRequestInterrupted
+	}
 	if ts.state.StreamTerminalError != nil {
 		return ts.state.StreamTerminalError
 	}
@@ -365,6 +370,19 @@ func (ts *InboundPersistentStream) Close() error {
 	}()
 
 	log.Debug(ctx, "Closing persistent stream", log.Int("chunk_count", ts.count), log.Bool("request_completed", ts.state.StreamCompleted))
+
+	if requestWasInterrupted(ctx) && !ts.outcome.deliveryAcknowledged {
+		ts.terminalState = streamTerminalCanceled
+		ts.outcome.observeDeliveryError(biz.ErrRequestInterrupted)
+		if ts.request != nil {
+			persistCtx, cancel := xcontext.DetachWithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			if err := ts.requestService.UpdateRequestStatusFromError(persistCtx, ts.request, biz.ErrRequestInterrupted, adminInterruptFailure(), ts.responseChunks...); err != nil {
+				log.Warn(ctx, "Failed to persist interrupted request", log.Cause(err))
+			}
+		}
+		return ts.stream.Close()
+	}
 
 	streamErr := ts.Err()
 	ctxErr := ctx.Err()

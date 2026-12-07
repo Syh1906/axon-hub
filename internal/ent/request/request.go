@@ -34,6 +34,8 @@ const (
 	FieldProjectID = "project_id"
 	// FieldTraceID holds the string denoting the trace_id field in the database.
 	FieldTraceID = "trace_id"
+	// FieldRoutingThreadID holds the string denoting the routing_thread_id field in the database.
+	FieldRoutingThreadID = "routing_thread_id"
 	// FieldClientSessionID holds the string denoting the client_session_id field in the database.
 	FieldClientSessionID = "client_session_id"
 	// FieldContinuationKey holds the string denoting the continuation_key field in the database.
@@ -172,6 +174,7 @@ var Columns = []string{
 	FieldBillingGroupRef,
 	FieldProjectID,
 	FieldTraceID,
+	FieldRoutingThreadID,
 	FieldClientSessionID,
 	FieldContinuationKey,
 	FieldDataStorageID,
@@ -349,6 +352,11 @@ func ByProjectID(opts ...sql.OrderTermOption) OrderOption {
 // ByTraceID orders the results by the trace_id field.
 func ByTraceID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldTraceID, opts...).ToFunc()
+}
+
+// ByRoutingThreadID orders the results by the routing_thread_id field.
+func ByRoutingThreadID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRoutingThreadID, opts...).ToFunc()
 }
 
 // ByClientSessionID orders the results by the client_session_id field.

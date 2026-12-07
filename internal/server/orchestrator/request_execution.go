@@ -436,6 +436,10 @@ func extractExecutionErrorInfo(err error, secret string) *biz.ExecutionErrorInfo
 	}
 	failure := &objects.RequestExecutionFailure{Source: "gateway"}
 	info := &biz.ExecutionErrorInfo{Failure: failure}
+	if errors.Is(err, biz.ErrRequestInterrupted) {
+		failure.Code, failure.Type = "admin_interrupted", "canceled"
+		return info
+	}
 	if isChannelCooldownError(err) {
 		failure.Code = channelCooldownCode
 		failure.Type = "rate_limit_error"

@@ -42,6 +42,7 @@ func (r *queryResolver) RequestContinuations(ctx context.Context, requestID obje
 			return nil, err
 		}
 		cacheRequestChannelSessions(ctx, r.client, records, true)
+		r.primeRequestControls(ctx, records)
 	}
 	return cacheRequestSpeeds(ctx, r.client, page, err)
 }
@@ -113,6 +114,7 @@ func (r *queryResolver) RequestLogs(ctx context.Context, after *entgql.Cursor[in
 			return nil, err
 		}
 		cacheRequestChannelSessions(ctx, r.client, requests, true)
+		r.primeRequestControls(ctx, requests)
 		if err := cacheRequestContinuationCounts(ctx, r.client, requests); err != nil {
 			return nil, err
 		}
@@ -158,7 +160,7 @@ func (r *requestResolver) ResultExecution(ctx context.Context, obj *ent.Request)
 	}
 	return &RequestResultExecution{
 		OutboundServiceTier: execution.OutboundServiceTier(),
-		ID: objects.GUID{Type: ent.TypeRequestExecution, ID: execution.ID}, ResponseStatusCode: execution.ResponseStatusCode,
+		ID:                  objects.GUID{Type: ent.TypeRequestExecution, ID: execution.ID}, ResponseStatusCode: execution.ResponseStatusCode,
 		ReasoningEffort: execution.ReasoningEvidence.Effective(execution.ReasoningEffort), ReasoningEvidence: execution.ReasoningEvidence,
 	}, nil
 }

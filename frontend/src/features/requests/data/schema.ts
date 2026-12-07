@@ -123,6 +123,8 @@ export const requestRoutingDecisionSchema = z.object({
 
 // Request
 export const requestSchema = z.object({
+  projectID: z.string().optional(),
+  controls: z.object({ canInterrupt: z.boolean(), sessionID: z.string(), bindingVersion: z.string() }).nullish(),
   clientSessionID: z.string().nullish(),
   continuationCount: z.number().int().nonnegative().optional(),
   outputTokensPerSecond: z.number().nullable().optional(),

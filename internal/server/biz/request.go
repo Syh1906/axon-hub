@@ -51,6 +51,7 @@ type RequestService struct {
 	previousChannelCache xcache.Cache[int]
 	responsesAffinity    *responsesAffinityStore
 	sessionOwnerCache    xcache.Cache[SessionOwner]
+	activeRequests       sync.Map // request ID to ActiveRequest
 	metricClaims         *requestMetricClaims
 }
 
@@ -357,6 +358,8 @@ func (s *RequestService) CreateRequest(
 		traceID = trace.ID
 		mut = mut.SetTraceID(traceID)
 	}
+	threadID, _ := contexts.RoutingSessionIDs(ctx)
+	mut.SetRoutingThreadID(threadID)
 
 	if contexts.GetSourceOrDefault(ctx, request.SourceAPI) == request.SourcePlayground {
 		if user, ok := contexts.GetUser(ctx); ok && user != nil {
@@ -1757,7 +1760,7 @@ func (s *RequestService) PreviousChannelCacheEnabled() bool {
 }
 
 func (s *RequestService) previousChannel(ctx context.Context, key string) (int, error) {
-	id, err := s.previousChannelCache.Get(ctx, key)
+	id, err := s.previousChannelCache.Get(ctx, sessionCacheKey(ctx, key))
 	var missing *store.NotFound
 	if errors.As(err, &missing) {
 		return 0, nil
@@ -1766,26 +1769,32 @@ func (s *RequestService) previousChannel(ctx context.Context, key string) (int, 
 }
 
 func (s *RequestService) cachePreviousChannelForRequest(ctx context.Context, req *ent.Request) {
-	if req == nil || req.ChannelID == 0 || req.TraceID == 0 {
+	if req == nil || req.ChannelID == 0 {
 		return
 	}
-
-	s.setPreviousTraceChannelID(ctx, req.TraceID, req.ChannelID)
-
-	// A trace's thread is fixed when the trace is created, so the trace loaded
-	// for this request is authoritative.
 	threadID := 0
-	if currentTrace, ok := contexts.GetTrace(ctx); ok && currentTrace.ID == req.TraceID {
-		threadID = currentTrace.ThreadID
-	} else {
-		currentTrace, err := s.entFromContext(ctx).Trace.Get(ctx, req.TraceID)
-		if err != nil {
-			log.Warn(ctx, "failed to get trace for previous channel cache", log.Cause(err), log.Int("trace_id", req.TraceID))
-			return
-		}
-		threadID = currentTrace.ThreadID
+	if req.RoutingThreadID != nil {
+		threadID = *req.RoutingThreadID
 	}
-
+	if req.TraceID != 0 {
+		tr, _ := contexts.GetTrace(ctx)
+		if tr == nil || tr.ID != req.TraceID {
+			var err error
+			tr, err = s.entFromContext(ctx).Trace.Get(ctx, req.TraceID)
+			if err != nil {
+				log.Warn(ctx, "Failed to read thread for channel binding", log.Int("trace_id", req.TraceID), log.Cause(err))
+				tr = nil
+			}
+		}
+		if tr != nil {
+			if req.RoutingThreadID == nil {
+				threadID = tr.ThreadID
+			}
+			if tr.ThreadID == threadID {
+				s.setPreviousTraceChannelID(ctx, req.TraceID, req.ChannelID)
+			}
+		}
+	}
 	if threadID != 0 {
 		s.setPreviousThreadChannelID(ctx, threadID, req.ChannelID)
 	}
@@ -1800,7 +1809,7 @@ func (s *RequestService) setPreviousThreadChannelID(ctx context.Context, threadI
 }
 
 func (s *RequestService) setPreviousChannelCache(ctx context.Context, cacheKey string, channelID int, expiration time.Duration) {
-	_ = s.previousChannelCache.Set(ctx, cacheKey, channelID, store.WithExpiration(expiration))
+	_ = s.previousChannelCache.Set(ctx, sessionCacheKey(ctx, cacheKey), channelID, store.WithExpiration(expiration))
 }
 
 func buildPreviousTraceChannelCacheKey(traceID int) string {

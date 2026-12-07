@@ -58,6 +58,11 @@ func (m *persistRequestMiddleware) OnInboundLlmRequest(ctx context.Context, llmR
 	}
 
 	m.inbound.state.Request = request
+	// Video submission creates an independent provider job. Disconnecting the
+	// gateway after dispatch cannot confirm whether that job was accepted.
+	if owner := streamLifecycleFromContext(ctx); owner != nil && llmRequest.RequestType != llm.RequestTypeVideo {
+		owner.unregister = m.inbound.state.RequestService.TrackActiveRequest(request.ID, owner)
+	}
 
 	return llmRequest, nil
 }
@@ -178,6 +183,11 @@ func (m *persistRequestMiddleware) OnInboundRawResponse(ctx context.Context, htt
 	}
 
 	llmResp := m.llmResponse
+	if owner := streamLifecycleFromContext(ctx); owner != nil {
+		if err := owner.finishRequestControl(); err != nil {
+			return nil, err
+		}
+	}
 	if llmResp == nil {
 		log.Warn(ctx, "LLM response not found in middleware, cannot update request completed status")
 		return httpResp, nil

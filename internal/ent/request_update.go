@@ -679,6 +679,9 @@ func (_u *RequestUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.BillingGroupRefCleared() {
 		_spec.ClearField(request.FieldBillingGroupRef, field.TypeInt)
 	}
+	if _u.mutation.RoutingThreadIDCleared() {
+		_spec.ClearField(request.FieldRoutingThreadID, field.TypeInt)
+	}
 	if value, ok := _u.mutation.ClientSessionID(); ok {
 		_spec.SetField(request.FieldClientSessionID, field.TypeString, value)
 	}
@@ -1649,6 +1652,9 @@ func (_u *RequestUpdateOne) sqlSave(ctx context.Context) (_node *Request, err er
 	}
 	if _u.mutation.BillingGroupRefCleared() {
 		_spec.ClearField(request.FieldBillingGroupRef, field.TypeInt)
+	}
+	if _u.mutation.RoutingThreadIDCleared() {
+		_spec.ClearField(request.FieldRoutingThreadID, field.TypeInt)
 	}
 	if value, ok := _u.mutation.ClientSessionID(); ok {
 		_spec.SetField(request.FieldClientSessionID, field.TypeString, value)

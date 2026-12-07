@@ -5,9 +5,11 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/looplj/axonhub/internal/contexts"
+	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/lifecycle"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
@@ -40,13 +42,16 @@ func streamLifecycleFromContext(ctx context.Context) *streamLifecycle {
 type streamLifecycle struct {
 	mu sync.Mutex
 
-	downstream     context.Context
-	shutdown       context.Context
-	execution      context.Context
-	cancel         context.CancelCauseFunc
-	deadlineCancel context.CancelFunc
-	stopDownstream func() bool
-	stopShutdown   func() bool
+	downstream      context.Context
+	shutdown        context.Context
+	execution       context.Context
+	cancel          context.CancelCauseFunc
+	deadlineCancel  context.CancelFunc
+	stopDownstream  func() bool
+	stopShutdown    func() bool
+	unregister      func()
+	controlFinished atomic.Bool
+	controlWinner   atomic.Pointer[streamLifecycle]
 
 	acknowledged bool
 	deliveryErr  error
@@ -92,12 +97,64 @@ func newStreamLifecycle(ctx context.Context) (*streamLifecycle, context.Context)
 		deadlineCancel: deadlineCancel,
 		finalized:      make(chan struct{}),
 	}
-	owner.stopDownstream = context.AfterFunc(ctx, func() { owner.downstreamEnded(ctx.Err()) })
+	owner.stopDownstream = context.AfterFunc(ctx, func() { owner.downstreamEnded(context.Cause(ctx)) })
 	if shutdown != nil {
 		owner.stopShutdown = context.AfterFunc(shutdown, func() { owner.downstreamEnded(context.Cause(shutdown)) })
 	}
 
 	return owner, withStreamLifecycle(execution, owner)
+}
+
+func (s *streamLifecycle) CanInterrupt() bool {
+	if winner := s.controlWinner.Load(); winner != nil {
+		return winner.CanInterrupt()
+	}
+	return !s.controlFinished.Load() && s.execution.Err() == nil
+}
+
+// A hedged title has one request ID. After selection only the winning
+// stream knows whether its terminal event has already reached the client.
+func (s *streamLifecycle) controlWinningStream(winner *streamLifecycle) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := context.Cause(s.execution); err != nil {
+		return err
+	}
+	s.controlWinner.Store(winner)
+	return nil
+}
+
+// Once the gateway has the final non-stream response, only accounting and
+// delivery remain. Serialize that boundary with a concurrent admin action.
+func (s *streamLifecycle) finishRequestControl() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.controlFinished.Store(true)
+	if errors.Is(context.Cause(s.execution), biz.ErrRequestInterrupted) {
+		return biz.ErrRequestInterrupted
+	}
+	return nil
+}
+
+func (s *streamLifecycle) Interrupt() bool {
+	s.mu.Lock()
+	if winner := s.controlWinner.Load(); winner != nil {
+		s.mu.Unlock()
+		return winner.Interrupt()
+	}
+	if !s.CanInterrupt() || s.canceled {
+		s.mu.Unlock()
+		return false
+	}
+	s.canceled = true
+	s.deliveryErr = biz.ErrRequestInterrupted
+	s.cancel(biz.ErrRequestInterrupted)
+	attempt := s.attempt
+	s.mu.Unlock()
+	if attempt != nil {
+		attempt.abortSource()
+	}
+	return true
 }
 
 func (s *streamLifecycle) downstreamEnded(cause error) {
@@ -185,6 +242,7 @@ func (s *streamLifecycle) AcknowledgeDelivery() {
 	// delivery before releasing it. A direct acknowledgement is valid only
 	// while the downstream is still active.
 	s.acknowledged = true
+	s.controlFinished.Store(true)
 }
 
 func (s *streamLifecycle) Deliver(ctx context.Context, write func() (bool, error)) (deliveryErr error) {
@@ -218,6 +276,7 @@ func (s *streamLifecycle) Deliver(ctx context.Context, write func() (bool, error
 	}
 	if err == nil && terminal {
 		s.acknowledged = true
+		s.controlFinished.Store(true)
 	}
 	return err
 }
@@ -243,6 +302,10 @@ func (s *streamLifecycle) Close() {
 		return
 	}
 	s.closed = true
+	s.controlFinished.Store(true)
+	if s.unregister != nil {
+		s.unregister()
+	}
 	attempt := s.attempt
 	if !s.canceled && (!s.acknowledged || attempt == nil) {
 		s.canceled = true

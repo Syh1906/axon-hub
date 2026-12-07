@@ -11,6 +11,7 @@ import { extractNumberID, cn } from '@/lib/utils';
 import { usePaginationSearch } from '@/hooks/use-pagination-search';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { RequestControlButtons } from './request-control-buttons';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -289,7 +290,7 @@ export function RequestBodyDrawer({
       >
         {/* Header */}
         <SheetHeader className='flex-shrink-0 border-b px-6 py-4'>
-          <div className='flex items-center justify-between pr-6'>
+          <div className='flex flex-wrap items-center justify-between gap-2 pr-6'>
             <SheetTitle className='flex items-center gap-2 text-base'>
               <FileText className='h-4 w-4' />
               {listRequest ? (
@@ -304,7 +305,7 @@ export function RequestBodyDrawer({
               ) : null}
             </SheetTitle>
 
-            <div className='flex items-center gap-1.5'>
+            <div className='flex flex-wrap items-center gap-1.5'>
               <Button
                 variant='outline'
                 size='icon'
@@ -329,6 +330,7 @@ export function RequestBodyDrawer({
                 <ExternalLink className='mr-1 h-3.5 w-3.5' />
                 {t('requests.drawer.viewDetail')}
               </Button>
+              <RequestControlButtons key={currentRequestId} request={request?.id === currentRequestId ? request : listRequest} />
             </div>
           </div>
         </SheetHeader>

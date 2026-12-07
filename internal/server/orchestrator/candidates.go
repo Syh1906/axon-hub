@@ -902,10 +902,11 @@ func (s *LoadBalancedSelector) selectTraceStickyCandidate(ctx context.Context, c
 		return nil, candidates, "unrecorded"
 	}
 	state := "new"
-	if trace, ok := contexts.GetTrace(ctx); ok && trace != nil {
-		id, err := s.previousChannelProvider.GetPreviousChannelID(ctx, trace.ID)
+	threadID, traceID := contexts.RoutingSessionIDs(ctx)
+	if traceID != 0 {
+		id, err := s.previousChannelProvider.GetPreviousChannelID(ctx, traceID)
 		if err != nil {
-			log.Warn(ctx, "failed to get previous trace channel", log.Int("trace_id", trace.ID), log.Cause(err))
+			log.Warn(ctx, "failed to get previous trace channel", log.Int("trace_id", traceID), log.Cause(err))
 			state = "unrecorded"
 		} else if id != 0 {
 			state = "switched"
@@ -913,12 +914,6 @@ func (s *LoadBalancedSelector) selectTraceStickyCandidate(ctx context.Context, c
 				return selected, remaining, "reused"
 			}
 		}
-	}
-	threadID := 0
-	if thread, ok := contexts.GetThread(ctx); ok && thread != nil {
-		threadID = thread.ID
-	} else if trace, ok := contexts.GetTrace(ctx); ok && trace != nil {
-		threadID = trace.ThreadID
 	}
 	if threadID == 0 {
 		return nil, candidates, state

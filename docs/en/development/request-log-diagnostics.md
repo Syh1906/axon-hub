@@ -1,10 +1,23 @@
 # Request log and execution diagnostics maintenance record
 
+## Interrupting a request and terminating a session
+
+Users with project request management permission can act from the right edge of the request list, the detail header, or the detail drawer. The confirmation identifies the request number for an interruption and the session ID for termination.
+
+- **Interrupt request** closes the upstream connection and stops gateway retries for that request. Other requests in the session continue. Confirmed usage follows the usual accounting rules, and diagnostics record the administrator interruption. In a multi-instance deployment, the action must reach the instance handling the request. Completed requests and independently running upstream video jobs have no interrupt action.
+- **Terminate session** clears its channel binding. In-flight requests continue on their existing channel. Later requests run channel selection again and may select the same channel. A Responses continuation that supplies only an upstream response ID still needs the original channel to retrieve its history.
+
+New requests record the effective routing thread. If a client reuses a trace ID in another thread, the confirmation identifies the session used by that request. Multiple traces in one thread share the reset. For sessions that span an upgrade, use a new request because older rows do not identify the effective routing thread. A client session ID used for log filtering does not create a routing binding on its own.
+
+The page follows its existing refresh settings. The gateway checks permissions and current state again on submission. Confirmation identifies the session. If automatic routing has changed its channel while the dialog was open, termination clears its current binding. Each manual reset changes the binding version, so a repeated confirmation or a late write from an older request cannot restore the former binding.
+
 ## Browser refresh changes (rc1-fork.31)
 
 The request list keeps measured heights for the rows in its loaded window. Rows that remain in the list reuse their measurements across page changes. Heights for evicted requests are discarded. Sequential insertion runs only while new rows are queued. Hiding the tab drains the queue to the latest list.
 
 Request details check pending and processing requests every two seconds. The routing and error panels read the parent request status with each execution page and refresh every three seconds until that read returns a terminal status. Both timers pause while the tab is hidden.
+
+The fork.31 release also preserved final Sub2API usage after disconnects and prevented redispatch during settlement. The release record includes the deployed build and observations from both sites. [Deployment and settlement record in Chinese](../../zh/development/request-log-diagnostics.md#fork31-中断结算与上线记录)
 
 ## Loading and refreshing the request list (rc1-fork.29, 2026-11-28)
 

@@ -1,0 +1,14 @@
+type RequestControls {
+  canInterrupt: Boolean!
+  sessionID: String!
+  bindingVersion: String!
+}
+
+extend type Request {
+  controls: RequestControls @goField(forceResolver: true)
+}
+
+extend type Mutation {
+  interruptRequest(requestID: ID!): Boolean!
+  terminateRequestSession(requestID: ID!, bindingVersion: String!): Boolean!
+}
