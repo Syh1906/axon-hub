@@ -130,7 +130,9 @@ func TestAccountBalanceRefreshRechecksKeyConfig(t *testing.T) {
 	check := func(key string, assignedOnly bool, refreshed, skipped int) {
 		t.Helper()
 		before := calls.Load()
-		var response struct{ RefreshChannelUpstreams struct{ Refreshed, Skipped, Failed int } }
+		var response struct {
+			RefreshChannelUpstreams struct{ Refreshed, Skipped, Failed int }
+		}
 		require.NoError(t, gql.Post(query, &response, client.Var("id", id), client.Var("key", key), client.Var("assigned", assignedOnly)))
 		require.Equal(t, refreshed, response.RefreshChannelUpstreams.Refreshed)
 		require.Equal(t, skipped, response.RefreshChannelUpstreams.Skipped)
