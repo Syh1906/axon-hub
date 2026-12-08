@@ -1,5 +1,18 @@
 # Independent releases and upstream maintenance
 
+## fork.35 channel balance refresh (2026-12-08)
+
+The [fork.35 image release](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.35) was published at 11:09:41 Singapore time on December 8 from `f465459e2f3f3f840c578e5ac8b7fbd112a81584`. Branch tests, builds, lint and Go vulnerability checks passed. The release includes Linux amd64 and arm64 images and `release.json`. The image passed its PostgreSQL 17 startup check. [Branch tests](https://github.com/Syh1906/axon-hub/actions/runs/47974376734) · [Release workflow](https://github.com/Syh1906/axon-hub/actions/runs/47975407870)
+
+Yunyou and Quange upgraded in sequence from fork.34 to `sha256:832bf9404efd19d3dbe92ec8ae60d2230dff0fd85a55d48624c6533d7b993b36`. In-flight counts cover requests created in the 30 minutes before each switch. New requests were sampled between recovery and verification. Times are in Singapore time.
+
+| Site | Local health restored | Recreate to healthy | Sampled in flight | Sample outcomes | Verified at | New request outcomes |
+| --- | --- | ---: | ---: | --- | --- | --- |
+| Yunyou | 11:11:27 | 7.151 s | 0 | None | 11:12:12 | None |
+| Quange | 11:13:03 | 7.330 s | 6 | 5 canceled, 1 completed | 11:13:19 | 4 completed, 5 processing |
+
+Local and public health returned the release commit at both sites. All 34 homepage assets checked at Yunyou and 34 at Quange were accessible. Anonymous model and management requests returned 401 and CORS preflights passed. Both sites retained their configuration, PostgreSQL containers and fork.34 rollback images. Temporary configuration copies were removed. The release requires no database migration. No database backup was created. Balance refresh was tested locally through the management API against a simulated upstream. Production verification used health checks and ordinary traffic.
+
 ## fork.34 request interruption and session termination (2026-12-07)
 
 The [fork.34 image release](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.34) was published at 11:58 Singapore time on December 7 from `8cc0fe5422bf953fba30962d1c593dfd30399ce8`. Branch tests, builds, lint and Go vulnerability checks passed. The release workflow built Linux amd64 and arm64 images and verified startup with PostgreSQL 17. Both sites upgraded from fork.33 to `sha256:1c89fd3a0f7e5f2cc37d10bda267327f16662081d591d93d9cefc336c19cac6d`. [Branch tests](https://github.com/Syh1906/axon-hub/actions/runs/47744340621) · [Release workflow](https://github.com/Syh1906/axon-hub/actions/runs/47745217778)
