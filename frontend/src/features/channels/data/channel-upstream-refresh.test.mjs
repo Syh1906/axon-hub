@@ -35,6 +35,41 @@ const key = (id, extra = {}) => ({
 });
 const channel = (id, keys = [key('a'), key('b')]) => ({ channelId: id, settings: { enabled: true }, keys });
 
+test('渠道余额只刷新已启用且已关联账号的 Key', async () => {
+  const linked = key('active', { accountRef: 'wallet' });
+  const excluded = [
+    key('disabled-unassigned', { disabled: true }),
+    key('unassigned'),
+    key('disabled-linked', { disabled: true, accountRef: 'wallet' }),
+  ];
+  for (const keys of [[linked], [linked, ...excluded], excluded]) {
+    const state = { ...channel('c', keys), accounts: [{ ref: 'wallet' }] };
+    const calls = [];
+    const result = await refreshUpstreamChannels([state], { channelIds: ['c'], assignedOnly: true, includeDisabled: true, force: true }, async (_, ref) => {
+      calls.push(ref);
+      return { channels: [state], refreshed: 1, skipped: 0, failed: 0 };
+    });
+    assert.deepEqual(calls, keys.includes(linked) ? ['active'] : []);
+    assert.equal(result.skipped, keys.includes(linked) ? 0 : 1);
+  }
+});
+
+test('上一把 Key 的回读已显示下一把停用、解绑或移除时，不再提交这把 Key', async () => {
+  const first = key('first', { accountRef: 'wallet' });
+  const second = key('second', { accountRef: 'wallet' });
+  const initial = { ...channel('c', [first, second]), accounts: [{ ref: 'wallet' }] };
+  for (const keys of [[first, { ...second, disabled: true }], [first, { ...second, accountRef: '' }], [first]]) {
+    const calls = [];
+    const latest = { ...initial, keys };
+    const result = await refreshUpstreamChannels([initial], { channelIds: ['c'], assignedOnly: true, force: true }, async (_, ref) => {
+      calls.push(ref);
+      return { channels: [latest], refreshed: 1, skipped: 0, failed: 0 };
+    });
+    assert.deepEqual(calls, ['first']);
+    assert.deepEqual(result.channels, [latest]);
+  }
+});
+
 test('refresh is restricted to requested page/filter IDs, including an empty page', async () => {
   const states = [channel('page-a'), channel('page-b'), channel('filtered-out')];
   const calls = [];
@@ -218,11 +253,7 @@ test('a key edit invalidates every containing batch and preserves unrelated snap
   } finally { client.clear(); }
 });
 
-test('the actual refresh hook reads new keys for manual work and reuses snapshots only when explicitly requested', async () => {
-  const client = new QueryClient();
-  const old = channel('a', [key('removed')]);
-  const current = channel('a', [key('added')]);
-  const calls = [];
+function loadRefreshMutation(client, { graphqlRequest, refreshChannelTodayUsage, toast }) {
   const source = ts.transpileModule(readFileSync(new URL('./channel-upstream.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
   }).outputText;
@@ -231,40 +262,74 @@ test('the actual refresh hook reads new keys for manual work and reuses snapshot
     '@/lib/load-error': { loadErrorRequestId: () => undefined },
     '@tanstack/react-query': { useQueryClient: () => client, useMutation: options => options },
     'react-i18next': { useTranslation: () => ({ t: value => value }) },
-    sonner: { toast: { success() {}, warning() {} } },
+    sonner: { toast },
     '@/hooks/use-error-handler': { useErrorHandler: () => ({ handleError() {} }) },
     './schema': { channelUpstreamStateSchema: z.unknown() },
     './channel-upstream-refresh': upstreamRefresh,
-    './channel-usage': { refreshChannelTodayUsage: async () => { calls.push('usage'); } },
-    '@/gql/graphql': { graphqlRequest: async (query, variables) => {
-      if (query.includes('query ChannelUpstreamStates')) {
-        calls.push('read');
-        return { channelUpstreamStates: [current] };
-      }
-      calls.push(variables.keyRef);
-      return { refreshChannelUpstreams: { channels: [current], refreshed: 1, skipped: 0, failed: 0 } };
-    } },
+    './channel-usage': { refreshChannelTodayUsage },
+    '@/gql/graphql': { graphqlRequest },
   };
   const exports = {};
   new Function('require', 'exports', source)((name) => {
     assert.ok(name in dependencies, `unexpected dependency: ${name}`);
     return dependencies[name];
   }, exports);
+  return exports.useRefreshChannelUpstreams();
+}
+
+test('the actual refresh hook reads new keys for manual work and reuses snapshots only when explicitly requested', async () => {
+  const client = new QueryClient();
+  const old = channel('a', [key('removed')]);
+  const current = { ...channel('a', [key('added', { accountRef: 'wallet' })]), accounts: [{ ref: 'wallet' }] };
+  const calls = [];
+  const mutation = loadRefreshMutation(client, {
+    toast: {},
+    refreshChannelTodayUsage: async () => { calls.push('usage'); },
+    graphqlRequest: async (query, variables) => {
+      if (query.includes('query ChannelUpstreamStates')) {
+        calls.push('read');
+        return { channelUpstreamStates: [current] };
+      }
+      calls.push([variables.keyRef, variables.assignedOnly]);
+      return { refreshChannelUpstreams: { channels: [current], refreshed: 1, skipped: 0, failed: 0 } };
+    },
+  });
   try {
     client.setQueryData(['channel-upstream', ['a']], [old]);
-    const mutation = exports.useRefreshChannelUpstreams();
     await mutation.mutationFn({ channelIds: ['a'], keyRef: 'added', force: true, includeDisabled: true });
-    assert.deepEqual(calls, ['read', 'added']);
+    assert.deepEqual(calls, ['read', ['added', false]]);
     calls.length = 0;
     await mutation.mutationFn({ channelIds: ['a'], silent: true, reuseSnapshot: true });
-    assert.deepEqual(calls, ['added']);
+    assert.deepEqual(calls, [['added', false]]);
     calls.length = 0;
-    await mutation.mutationFn({ channelIds: ['a'], force: true, refreshUsage: true });
-    assert.deepEqual(calls, ['usage', 'read', 'added']);
+    await mutation.mutationFn({ channelIds: ['a'], force: true, refreshUsage: true, assignedOnly: true });
+    assert.deepEqual(calls, ['usage', 'read', ['added', true]]);
     // 手动读取发现新快照，即便不用访问供应商，也必须发布到原批次。
     client.setQueryData(['channel-upstream', ['a', 'b']], [old, channel('b')]);
     await mutation.onSuccess({ channels: [current], refreshed: 0, failed: 0 }, { channelIds: ['a'] });
     assert.deepEqual(client.getQueryData(['channel-upstream', ['a', 'b']])[0].keys.map(k => k.keyRef), ['added']);
+  } finally { client.clear(); }
+});
+
+test('手动整渠道刷新区分完整、保留旧金额和没有余额，自动刷新不弹提示', async () => {
+  const client = new QueryClient();
+  const messages = [];
+  const toast = Object.fromEntries(['success', 'warning', 'info'].map(level => [level, message => messages.push([level, message])]));
+  const mutation = loadRefreshMutation(client, { toast });
+  const balance = { amount: '12.50', currency: 'USD' };
+  const options = { channelIds: ['a'], force: true, assignedOnly: true };
+  try {
+    for (const [complete, balances, level, message] of [
+      [true, [balance], 'success', 'channels.upstream.balanceChecked'],
+      [false, [balance], 'warning', 'channels.upstream.partialAccountBalance'],
+      [false, [], 'info', 'channels.upstream.noAccountBalance'],
+    ]) {
+      const state = { ...channel('a'), balanceSummary: { complete, balances } };
+      const result = { channels: [state], refreshed: 1, skipped: 0, failed: 0, issues: [] };
+      await mutation.onSuccess(result, options);
+      await mutation.onSuccess(result, { ...options, silent: true });
+      assert.deepEqual(messages.splice(0), [[level, message]]);
+    }
   } finally { client.clear(); }
 });
 

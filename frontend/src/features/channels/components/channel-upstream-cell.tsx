@@ -95,7 +95,6 @@ export function ChannelUpstreamBalanceCell({ channel: source }: { channel: Chann
                 {t('channels.accounts.partialHint', {
                   known: summary.knownAccountCount,
                   total: summary.accountCount,
-                  unassigned: summary.unassignedKeyCount,
                 })}
               </TooltipContent>
             </Tooltip>
@@ -107,7 +106,7 @@ export function ChannelUpstreamBalanceCell({ channel: source }: { channel: Chann
               className='size-7 shrink-0'
               disabled={pending || channel.status === 'archived'}
               aria-label={t('channels.upstream.refresh')}
-              onClick={() => refresh.mutate({ channelIds: [channel.id], force: true, includeDisabled: true, refreshUsage: true })}
+              onClick={() => refresh.mutate({ channelIds: [channel.id], force: true, includeDisabled: true, assignedOnly: true, refreshUsage: true })}
             >
               <RefreshCw className={cn(pending && 'animate-spin')} />
             </Button>
@@ -218,7 +217,7 @@ export function RefreshPageUpstreamsButton({ channelIds }: { channelIds: string[
   const run = async () => {
     setRunning(true);
     try {
-      const { refreshed, skipped, failed, issues } = await refresh.mutateAsync({ channelIds, force: true, silent: true, refreshUsage: true });
+      const { refreshed, skipped, failed, issues } = await refresh.mutateAsync({ channelIds, force: true, silent: true, assignedOnly: true, refreshUsage: true });
       const summary = t('channels.upstream.refreshSummary', { refreshed, skipped, failed });
       if (failed) {
         toast.warning(summary, { description: t('channels.upstream.incomplete', {

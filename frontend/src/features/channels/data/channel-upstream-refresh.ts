@@ -48,6 +48,7 @@ export type UpstreamRefreshOptions = {
   silent?: boolean;
   reuseSnapshot?: boolean;
   refreshUsage?: boolean;
+  assignedOnly?: boolean;
 };
 
 export async function invalidateChannelUpstreamStates(client: QueryClient, ids: string[]) {
@@ -100,8 +101,11 @@ export async function refreshUpstreamChannels(
       const keys = state.keys.filter((key) => (options.keyRef ? key.keyRef === options.keyRef : !key.disabled));
       if (options.keyRef && !keys.length) throw new Error('Upstream key no longer exists');
       if (state.settings.enabled || options.includeDisabled) {
-        for (const key of keys) {
-          const account = state.accounts?.find((account) => account.ref === key.accountRef);
+        for (const target of keys) {
+          const key = options.assignedOnly && latest !== state ? latest.keys.find((item) => item.keyRef === target.keyRef) : target;
+          if (!key) continue;
+          const account = latest.accounts?.find((account) => account.ref === key.accountRef);
+          if (options.assignedOnly && (key.disabled || !account)) continue;
           const hasAccountBalance = account?.provider === 'NEW_API' && account.hasToken;
           if (
             !options.includeDisabled &&

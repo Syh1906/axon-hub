@@ -17,7 +17,15 @@ import (
 	"github.com/looplj/axonhub/internal/server/biz/upstream"
 )
 
-func (svc *ChannelService) refreshChannelUpstream(ctx context.Context, id int, force, includeDisabled, rateOnly bool, keyRef string) (*objects.ChannelUpstreamState, bool, error) {
+type upstreamRefreshMode uint8
+
+const (
+	refreshExplicitKey upstreamRefreshMode = iota
+	refreshAssignedKey
+	refreshRatesOnly
+)
+
+func (svc *ChannelService) refreshChannelUpstream(ctx context.Context, id int, force, includeDisabled bool, mode upstreamRefreshMode, keyRef string) (*objects.ChannelUpstreamState, bool, error) {
 	svc.upstreamRefreshOnce.Do(func() {
 		for i := range svc.upstreamRefreshLocks {
 			svc.upstreamRefreshLocks[i] = make(chan struct{}, 1)
@@ -38,8 +46,14 @@ func (svc *ChannelService) refreshChannelUpstream(ctx context.Context, id int, f
 	if err != nil {
 		return nil, false, err
 	}
-	if keyRef != "" && !lo.ContainsBy(state.Keys, func(key *objects.ChannelUpstreamKeyState) bool { return key.KeyRef == keyRef }) {
-		return nil, false, fmt.Errorf("upstream key no longer exists in channel")
+	if keyRef != "" {
+		key, exists := lo.Find(state.Keys, func(key *objects.ChannelUpstreamKeyState) bool { return key.KeyRef == keyRef })
+		if mode == refreshAssignedKey && (!exists || key.Disabled || ch.UpstreamCredentials.Account(key.AccountRef) == nil) {
+			return state, false, nil
+		}
+		if !exists {
+			return nil, false, fmt.Errorf("upstream key no longer exists in channel")
+		}
 	}
 	if (!state.Settings.Enabled && !includeDisabled) || ch.Status == channel.StatusArchived {
 		return state, false, nil
@@ -68,12 +82,12 @@ func (svc *ChannelService) refreshChannelUpstream(ctx context.Context, id int, f
 		if item.Snapshot.AccountCheckedAt != nil {
 			nextAccountCheck = lo.ToPtr(item.Snapshot.AccountCheckedAt.Add(time.Duration(state.Settings.RefreshIntervalMinutes) * time.Minute))
 		}
-		accountDue := !rateOnly && account != nil && account.Provider == objects.UpstreamProviderNewAPI && account.AccountToken != "" &&
+		accountDue := mode != refreshRatesOnly && account != nil && account.Provider == objects.UpstreamProviderNewAPI && account.AccountToken != "" &&
 			upstream.Due(accountState, nextAccountCheck, force, now)
 		if !includeDisabled && !accountDue && item.Snapshot.BalanceState == objects.UpstreamQueryUnsupported && item.Snapshot.RateState == objects.UpstreamQueryUnsupported {
 			continue
 		}
-		balanceDue := !rateOnly && upstream.Due(item.Snapshot.BalanceState, item.Snapshot.NextBalanceCheckAt, force, now)
+		balanceDue := mode != refreshRatesOnly && upstream.Due(item.Snapshot.BalanceState, item.Snapshot.NextBalanceCheckAt, force, now)
 		rateDue := upstream.Due(item.Snapshot.RateState, item.Snapshot.NextRateCheckAt, force, now)
 		if !balanceDue && !rateDue && !accountDue {
 			continue
@@ -121,7 +135,7 @@ func (svc *ChannelService) refreshChannelUpstream(ctx context.Context, id int, f
 	return state, refreshed, err
 }
 
-func (svc *ChannelService) RefreshChannelUpstreams(ctx context.Context, ids []int, force, includeDisabled bool, keyRef *string) (*objects.RefreshChannelUpstreamsResult, error) {
+func (svc *ChannelService) RefreshChannelUpstreams(ctx context.Context, ids []int, force, includeDisabled bool, keyRef *string, assignedOnly bool) (*objects.RefreshChannelUpstreamsResult, error) {
 	if err := authz.RequireScope(ctx, scopes.ScopeWriteChannels); err != nil {
 		return nil, err
 	}
@@ -129,12 +143,13 @@ func (svc *ChannelService) RefreshChannelUpstreams(ctx context.Context, ids []in
 		return nil, fmt.Errorf("refresh requires exactly one channel and one key reference")
 	}
 	result := &objects.RefreshChannelUpstreamsResult{Channels: []*objects.ChannelUpstreamState{}}
-	ref := ""
-	if keyRef != nil {
-		ref = *keyRef
+	ref := *keyRef
+	mode := refreshExplicitKey
+	if assignedOnly {
+		mode = refreshAssignedKey
 	}
 	for _, id := range lo.Uniq(ids) {
-		state, refreshed, err := svc.refreshChannelUpstream(ctx, id, force, includeDisabled, false, ref)
+		state, refreshed, err := svc.refreshChannelUpstream(ctx, id, force, includeDisabled, mode, ref)
 		if err != nil {
 			return nil, err
 		}
@@ -180,7 +195,7 @@ func (svc *ChannelService) syncUpstreamRates(ctx context.Context) {
 		if !settings.Enabled || settings.CostMode != objects.ChannelCostModeUpstream {
 			continue
 		}
-		if _, _, err := svc.refreshChannelUpstream(ctx, ch.ID, false, false, true, ""); err != nil {
+		if _, _, err := svc.refreshChannelUpstream(ctx, ch.ID, false, false, refreshRatesOnly, ""); err != nil {
 			log.Warn(ctx, "sync channel upstream rate", log.Int("channel_id", ch.ID), log.Cause(err))
 		}
 		if ctx.Err() != nil {

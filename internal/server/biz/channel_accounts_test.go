@@ -66,7 +66,7 @@ func TestNewAPISelectedAccountBalanceDoesNotDependOnKeyGroup(t *testing.T) {
 	require.NoError(t, err)
 	accountRef := saved.Accounts[0].Ref
 	keyRef := upstream.KeyRef("sk-fixture-full")
-	state, refreshed, err := svc.refreshChannelUpstream(ctx, ch.ID, true, true, false, keyRef)
+	state, refreshed, err := svc.refreshChannelUpstream(ctx, ch.ID, true, true, refreshExplicitKey, keyRef)
 	require.NoError(t, err)
 	require.True(t, refreshed)
 	require.Equal(t, accountRef, state.Keys[0].AccountRef, "Key 查询失败不能否定手动关联")
@@ -81,10 +81,10 @@ func TestNewAPISelectedAccountBalanceDoesNotDependOnKeyGroup(t *testing.T) {
 	require.Equal(t, "10", readback[0].BalanceSummary.Balances[0].Amount.String())
 
 	keyUnsupported = true
-	_, _, err = svc.refreshChannelUpstream(ctx, ch.ID, true, true, false, keyRef)
+	_, _, err = svc.refreshChannelUpstream(ctx, ch.ID, true, true, refreshExplicitKey, keyRef)
 	require.NoError(t, err)
 	before := accountQueries
-	_, refreshed, err = svc.refreshChannelUpstream(ctx, ch.ID, false, false, false, keyRef)
+	_, refreshed, err = svc.refreshChannelUpstream(ctx, ch.ID, false, false, refreshExplicitKey, keyRef)
 	require.NoError(t, err)
 	require.False(t, refreshed, "未到期时复用快照")
 	require.Equal(t, before, accountQueries)
@@ -92,7 +92,7 @@ func TestNewAPISelectedAccountBalanceDoesNotDependOnKeyGroup(t *testing.T) {
 	snapshot := *row.Snapshot
 	snapshot.AccountCheckedAt = lo.ToPtr(time.Now().Add(-11 * time.Minute))
 	row.Update().SetSnapshot(&snapshot).SaveX(ctx)
-	state, refreshed, err = svc.refreshChannelUpstream(ctx, ch.ID, false, false, false, keyRef)
+	state, refreshed, err = svc.refreshChannelUpstream(ctx, ch.ID, false, false, refreshExplicitKey, keyRef)
 	require.NoError(t, err)
 	require.True(t, refreshed, "Key 接口均不支持时，仍须刷新到期的账号余额")
 	require.Equal(t, before+1, accountQueries)
@@ -100,7 +100,7 @@ func TestNewAPISelectedAccountBalanceDoesNotDependOnKeyGroup(t *testing.T) {
 	updatedAt := state.Accounts[0].UpdatedAt
 
 	accountFails = true
-	state, _, err = svc.refreshChannelUpstream(ctx, ch.ID, true, true, false, keyRef)
+	state, _, err = svc.refreshChannelUpstream(ctx, ch.ID, true, true, refreshExplicitKey, keyRef)
 	require.NoError(t, err)
 	require.Equal(t, "10", state.Accounts[0].Balance.Amount.String(), "认证失败保留上次余额，但不能假装刷新成功")
 	require.Equal(t, updatedAt, state.Accounts[0].UpdatedAt)
@@ -112,13 +112,13 @@ func TestNewAPISelectedAccountBalanceDoesNotDependOnKeyGroup(t *testing.T) {
 	snapshot.AccountCheckedAt = lo.ToPtr(time.Now().Add(-11 * time.Minute))
 	row.Update().SetSnapshot(&snapshot).SaveX(ctx)
 	before = accountQueries
-	_, refreshed, err = svc.refreshChannelUpstream(ctx, ch.ID, false, false, false, keyRef)
+	_, refreshed, err = svc.refreshChannelUpstream(ctx, ch.ID, false, false, refreshExplicitKey, keyRef)
 	require.NoError(t, err)
 	require.False(t, refreshed, "已确认账号认证失败时停止自动请求，等待修改认证或手动重试")
 	require.Equal(t, before, accountQueries)
 
 	keyUnsupported, keyBalanceWorks = false, true
-	_, _, err = svc.refreshChannelUpstream(ctx, ch.ID, true, true, false, keyRef)
+	_, _, err = svc.refreshChannelUpstream(ctx, ch.ID, true, true, refreshExplicitKey, keyRef)
 	require.NoError(t, err)
 	row = db.ChannelUpstreamStatus.Query().Where(channelupstreamstatus.ChannelID(ch.ID)).OnlyX(ctx)
 	snapshot = *row.Snapshot
@@ -126,7 +126,7 @@ func TestNewAPISelectedAccountBalanceDoesNotDependOnKeyGroup(t *testing.T) {
 	snapshot.NextBalanceCheckAt = lo.ToPtr(time.Now().Add(-time.Minute))
 	row.Update().SetSnapshot(&snapshot).SaveX(ctx)
 	before = accountQueries
-	state, refreshed, err = svc.refreshChannelUpstream(ctx, ch.ID, false, false, false, keyRef)
+	state, refreshed, err = svc.refreshChannelUpstream(ctx, ch.ID, false, false, refreshExplicitKey, keyRef)
 	require.NoError(t, err)
 	require.True(t, refreshed, "账号401不能阻止正常Key额度到期刷新")
 	require.Equal(t, before, accountQueries, "Key额度刷新不能顺带重试已经401的账号认证")
@@ -251,7 +251,7 @@ func TestManualAccountBalanceUnitsAndDisabledKeys(t *testing.T) {
 	populateUpstreamAccounts(ch, state, now)
 	require.Equal(t, 3, state.BalanceSummary.AccountCount)
 	require.Equal(t, 1, state.BalanceSummary.UnassignedKeyCount)
-	require.False(t, state.BalanceSummary.Complete)
+	require.True(t, state.BalanceSummary.Complete)
 	require.Len(t, state.BalanceSummary.Balances, 2)
 	require.Equal(t, "40", state.BalanceSummary.Balances[0].Amount.String(), "同金额的独立账号不能合并，账号A不能重复")
 	require.Equal(t, "20", state.BalanceSummary.Balances[1].Amount.String(), "停用 Key 不抹掉账户余额，币种保持独立")
@@ -455,7 +455,7 @@ func TestWalletDefaultAccountsAndCurrencySummary(t *testing.T) {
 	require.Equal(t, "100", state.BalanceSummary.Balances[0].Amount.String())
 	require.Equal(t, "8", state.BalanceSummary.Balances[1].Amount.String())
 	require.Equal(t, 1, state.BalanceSummary.UnassignedKeyCount)
-	require.False(t, state.BalanceSummary.Complete)
+	require.True(t, state.BalanceSummary.Complete)
 }
 
 func TestWalletUpgradeRedetectsOnlyOldUnknownResults(t *testing.T) {

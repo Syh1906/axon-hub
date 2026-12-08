@@ -90,12 +90,12 @@ export function useRefreshChannelUpstreams() {
         const data = await graphqlRequest<{
           refreshChannelUpstreams: { channels: unknown; refreshed: number; skipped: number; failed: number };
         }>(
-          `mutation RefreshChannelUpstreams($channelIds: [ID!]!, $force: Boolean!, $includeDisabled: Boolean!, $keyRef: String!) {
-            refreshChannelUpstreams(channelIds: $channelIds, force: $force, includeDisabled: $includeDisabled, keyRef: $keyRef) {
+          `mutation RefreshChannelUpstreams($channelIds: [ID!]!, $force: Boolean!, $includeDisabled: Boolean!, $keyRef: String!, $assignedOnly: Boolean!) {
+            refreshChannelUpstreams(channelIds: $channelIds, force: $force, includeDisabled: $includeDisabled, keyRef: $keyRef, assignedOnly: $assignedOnly) {
               channels { ${upstreamStateFields} } refreshed skipped failed
             }
           }`,
-          { channelIds: [channelId], keyRef, force: variables.force ?? false, includeDisabled: variables.includeDisabled ?? false }
+          { channelIds: [channelId], keyRef, force: variables.force ?? false, includeDisabled: variables.includeDisabled ?? false, assignedOnly: variables.assignedOnly ?? false }
         );
         return {
           ...data.refreshChannelUpstreams,
@@ -110,6 +110,17 @@ export function useRefreshChannelUpstreams() {
         toast.warning(t('channels.upstream.incomplete', {
           items: issues.map((issue) => t(`channels.upstream.issue.${issue}`)).join(t('channels.upstream.issueSeparator')),
         }));
+      } else if (variables.assignedOnly && !variables.silent) {
+        const state = channels[0];
+        if (refreshed) {
+          if (state.balanceSummary.complete) toast.success(t('channels.upstream.balanceChecked'));
+          else if (state.balanceSummary.balances.length) toast.warning(t('channels.upstream.partialAccountBalance'));
+          else toast.info(t('channels.upstream.noAccountBalance'));
+        } else if (state && !state.keys.some((key) => !key.disabled && state.accounts.some((account) => account.ref === key.accountRef))) {
+          toast.info(t('channels.upstream.noAssignedKey'));
+        } else {
+          toast.info(t('channels.upstream.refreshSkipped'));
+        }
       }
     },
     onError: (error, variables) => {
@@ -136,7 +147,7 @@ export function useRefreshUpstreamOnPage(channelIds: string[], readyIds: Readonl
     if (!ready.length) return;
     for (const id of ready) waiting.current.delete(id);
     const ids = channelsWithoutPendingRefresh(queryClient, ready);
-    if (ids.length) mutate({ channelIds: ids, silent: true, reuseSnapshot: true });
+    if (ids.length) mutate({ channelIds: ids, silent: true, reuseSnapshot: true, assignedOnly: true });
   }, [channelIds, readyIds, canWrite, isPending, mutate, queryClient]);
 }
 

@@ -47,7 +47,7 @@ func TestUpstreamRefreshManualPriorityAndInvalidation(t *testing.T) {
 	ctx := channelAutoPriceTestContext(db)
 	ch := createAutoPriceTestChannel(t, ctx, db, "upstream", []string{"priced"})
 	ch = ch.Update().SetBaseURL(server.URL).SetCredentials(objects.ChannelCredentials{APIKeys: []string{"fixture-a", "fixture-b"}}).SaveX(ctx)
-	_, err := svc.RefreshChannelUpstreams(context.Background(), []int{ch.ID}, true, true, nil)
+	_, err := svc.RefreshChannelUpstreams(context.Background(), []int{ch.ID}, true, true, nil, false)
 	require.Error(t, err, "authorization is checked before contacting upstream")
 	result, err := refreshTestUpstreamChannel(svc, ctx, ch.ID, false, false)
 	require.NoError(t, err)
@@ -126,7 +126,7 @@ func TestUpstreamQueryBudgetAndCanceledLock(t *testing.T) {
 	defer func() { <-lock }()
 	waitCtx, waitCancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer waitCancel()
-	_, _, err := svc.refreshChannelUpstream(waitCtx, 1, true, true, false, "key")
+	_, _, err := svc.refreshChannelUpstream(waitCtx, 1, true, true, refreshExplicitKey, "key")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
@@ -197,7 +197,7 @@ func refreshTestUpstreamChannel(svc *ChannelService, ctx context.Context, id int
 	}
 	var result *objects.RefreshChannelUpstreamsResult
 	for _, key := range states[0].Keys {
-		result, err = svc.RefreshChannelUpstreams(ctx, []int{id}, force, includeDisabled, &key.KeyRef)
+		result, err = svc.RefreshChannelUpstreams(ctx, []int{id}, force, includeDisabled, &key.KeyRef, false)
 		if err != nil {
 			return nil, err
 		}

@@ -117,7 +117,7 @@ function UpstreamKeyDetails({ state }: { state: ChannelUpstreamState }) {
             variant='outline'
             size='sm'
             disabled={pending}
-            onClick={() => refresh.mutate({ channelIds: [state.channelId], force: true, includeDisabled: true })}
+            onClick={() => refresh.mutate({ channelIds: [state.channelId], force: true, includeDisabled: true, assignedOnly: true })}
           >
             <RefreshCw className={cn(pending && 'animate-spin')} />
             {t('channels.upstream.queryOnce')}

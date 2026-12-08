@@ -56,8 +56,8 @@ func (r *mutationResolver) ProbeChannelAddress(ctx context.Context, url string, 
 }
 
 // RefreshChannelUpstreams is the resolver for the refreshChannelUpstreams field.
-func (r *mutationResolver) RefreshChannelUpstreams(ctx context.Context, channelIds []*objects.GUID, force bool, includeDisabled bool, keyRef string) (*objects.RefreshChannelUpstreamsResult, error) {
-	return r.channelService.RefreshChannelUpstreams(ctx, objects.IntGuids(channelIds), force, includeDisabled, &keyRef)
+func (r *mutationResolver) RefreshChannelUpstreams(ctx context.Context, channelIds []*objects.GUID, force bool, includeDisabled bool, keyRef string, assignedOnly bool) (*objects.RefreshChannelUpstreamsResult, error) {
+	return r.channelService.RefreshChannelUpstreams(ctx, objects.IntGuids(channelIds), force, includeDisabled, &keyRef, assignedOnly)
 }
 
 // ChannelUpstreamStates is the resolver for the channelUpstreamStates field.

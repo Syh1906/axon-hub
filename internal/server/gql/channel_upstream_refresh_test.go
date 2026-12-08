@@ -92,3 +92,62 @@ func TestUpstreamRefreshGraphQLCommitsEachKeyOutsideRequestTransaction(t *testin
 	require.Error(t, gql.Post(query, &response, client.Var("ids", []string{id, id}), client.Var("key", upstream.KeyRef(keys[0]))))
 	require.Error(t, gql.Post(query, &response, client.Var("ids", []string{id}), client.Var("key", "removed-key")))
 }
+
+func TestAccountBalanceRefreshRechecksKeyConfig(t *testing.T) {
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/usage" {
+			_, _ = w.Write([]byte(`{"isValid":true,"balance":12}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer provider.Close()
+	db := enttest.NewEntClient(t, "sqlite3", "file:balance-refresh-config?mode=memory&cache=shared&_fk=0")
+	defer db.Close()
+	ctx := authz.WithTestBypass(context.Background())
+	keys := []string{"fixture-one", "fixture-two"}
+	first, second := upstream.KeyRef(keys[0]), upstream.KeyRef(keys[1])
+	settings := &objects.ChannelSettings{KeySettings: []objects.ChannelKeySettings{
+		{KeyRef: first, AccountRef: "wallet"}, {KeyRef: second, AccountRef: "wallet"},
+	}}
+	account := objects.UpstreamAccountCredentials{Ref: "wallet", Provider: objects.UpstreamProviderSub2API}
+	ch := db.Channel.Create().SetName("balance-refresh-config").SetType("openai").SetBaseURL(provider.URL).
+		SetCredentials(objects.ChannelCredentials{APIKeys: keys}).SetSupportedModels([]string{"model"}).SetDefaultTestModel("model").
+		SetSettings(settings).SetUpstreamCredentials(&objects.ChannelUpstreamCredentials{Accounts: []objects.UpstreamAccountCredentials{account}}).SaveX(ctx)
+	svc := biz.NewChannelServiceForTest(db)
+	defer svc.Stop()
+	h := NewGraphqlHandlers(Dependencies{Ent: db, ChannelService: svc})
+	gql := client.New(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.Graphql.ServeHTTP(w, r.WithContext(authz.WithTestBypass(r.Context())))
+	}))
+	id := fmt.Sprintf("gid://axonhub/Channel/%d", ch.ID)
+	const query = `mutation Refresh($id: ID!, $key: String!, $assigned: Boolean!) {
+		refreshChannelUpstreams(channelIds: [$id], keyRef: $key, force: true, includeDisabled: true, assignedOnly: $assigned) { refreshed skipped failed }
+	}`
+	check := func(key string, assignedOnly bool, refreshed, skipped int) {
+		t.Helper()
+		before := calls.Load()
+		var response struct{ RefreshChannelUpstreams struct{ Refreshed, Skipped, Failed int } }
+		require.NoError(t, gql.Post(query, &response, client.Var("id", id), client.Var("key", key), client.Var("assigned", assignedOnly)))
+		require.Equal(t, refreshed, response.RefreshChannelUpstreams.Refreshed)
+		require.Equal(t, skipped, response.RefreshChannelUpstreams.Skipped)
+		require.Zero(t, response.RefreshChannelUpstreams.Failed)
+		if skipped > 0 {
+			require.Equal(t, before, calls.Load(), "跳过的 Key 不能向上游发出请求")
+		} else {
+			require.Greater(t, calls.Load(), before)
+		}
+	}
+	check(first, true, 1, 0)
+	ch.Update().SetDisabledAPIKeys([]objects.DisabledAPIKey{{Key: keys[1], DisabledAt: time.Now()}}).ExecX(ctx)
+	check(second, true, 0, 1)
+	check(second, false, 1, 0)
+	settings.KeySettings = settings.KeySettings[:1]
+	ch.Update().ClearDisabledAPIKeys().SetSettings(settings).ExecX(ctx)
+	check(second, true, 0, 1)
+	ch.Update().SetCredentials(objects.ChannelCredentials{APIKeys: keys[:1]}).ExecX(ctx)
+	check(second, true, 0, 1)
+}

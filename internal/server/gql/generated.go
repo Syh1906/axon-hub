@@ -1821,7 +1821,7 @@ type ComplexityRoot struct {
 		PreviewKeyManagement                  func(childComplexity int, rows []*biz.KeyManagementRow) int
 		PreviewPromptProtectionRule           func(childComplexity int, input PromptProtectionRulePreviewInput) int
 		ProbeChannelAddress                   func(childComplexity int, url string, channelID *objects.GUID) int
-		RefreshChannelUpstreams               func(childComplexity int, channelIds []*objects.GUID, force bool, includeDisabled bool, keyRef string) int
+		RefreshChannelUpstreams               func(childComplexity int, channelIds []*objects.GUID, force bool, includeDisabled bool, keyRef string, assignedOnly bool) int
 		RefreshProvidersCatalog               func(childComplexity int) int
 		RemoveUserFromProject                 func(childComplexity int, input RemoveUserFromProjectInput) int
 		ResetAPIKeyBudget                     func(childComplexity int, kind string, ownerID int, input biz.BudgetResetInput) int
@@ -3935,7 +3935,7 @@ type MutationResolver interface {
 	SetChannelKeySessionReuse(ctx context.Context, channelID objects.GUID, enabled bool) (*objects.ChannelUpstreamState, error)
 	RevealChannelCredential(ctx context.Context, channelID objects.GUID, keyRef *string, accountRef *string) (string, error)
 	ProbeChannelAddress(ctx context.Context, url string, channelID *objects.GUID) (*objects.ChannelAddressProbe, error)
-	RefreshChannelUpstreams(ctx context.Context, channelIds []*objects.GUID, force bool, includeDisabled bool, keyRef string) (*objects.RefreshChannelUpstreamsResult, error)
+	RefreshChannelUpstreams(ctx context.Context, channelIds []*objects.GUID, force bool, includeDisabled bool, keyRef string, assignedOnly bool) (*objects.RefreshChannelUpstreamsResult, error)
 	InterruptRequest(ctx context.Context, requestID objects.GUID) (bool, error)
 	TerminateRequestSession(ctx context.Context, requestID objects.GUID, bindingVersion string) (bool, error)
 	CreatePrompt(ctx context.Context, input ent.CreatePromptInput) (*ent.Prompt, error)
@@ -11684,7 +11684,7 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			return 0, false
 		}
 
-		return e.complexity.Mutation.RefreshChannelUpstreams(childComplexity, args["channelIds"].([]*objects.GUID), args["force"].(bool), args["includeDisabled"].(bool), args["keyRef"].(string)), true
+		return e.complexity.Mutation.RefreshChannelUpstreams(childComplexity, args["channelIds"].([]*objects.GUID), args["force"].(bool), args["includeDisabled"].(bool), args["keyRef"].(string), args["assignedOnly"].(bool)), true
 	case "Mutation.refreshProvidersCatalog":
 		if e.complexity.Mutation.RefreshProvidersCatalog == nil {
 			break
@@ -22333,6 +22333,11 @@ func (ec *executionContext) field_Mutation_refreshChannelUpstreams_args(ctx cont
 		return nil, err
 	}
 	args["keyRef"] = arg3
+	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "assignedOnly", ec.unmarshalNBoolean2bool)
+	if err != nil {
+		return nil, err
+	}
+	args["assignedOnly"] = arg4
 	return args, nil
 }
 
@@ -67213,7 +67218,7 @@ func (ec *executionContext) _Mutation_refreshChannelUpstreams(ctx context.Contex
 		ec.fieldContext_Mutation_refreshChannelUpstreams,
 		func(ctx context.Context) (any, error) {
 			fc := graphql.GetFieldContext(ctx)
-			return ec.resolvers.Mutation().RefreshChannelUpstreams(ctx, fc.Args["channelIds"].([]*objects.GUID), fc.Args["force"].(bool), fc.Args["includeDisabled"].(bool), fc.Args["keyRef"].(string))
+			return ec.resolvers.Mutation().RefreshChannelUpstreams(ctx, fc.Args["channelIds"].([]*objects.GUID), fc.Args["force"].(bool), fc.Args["includeDisabled"].(bool), fc.Args["keyRef"].(string), fc.Args["assignedOnly"].(bool))
 		},
 		nil,
 		ec.marshalNRefreshChannelUpstreamsResult2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐRefreshChannelUpstreamsResult,

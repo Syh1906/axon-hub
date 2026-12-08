@@ -112,7 +112,7 @@ func populateUpstreamAccounts(ch *ent.Channel, state *objects.ChannelUpstreamSta
 			state.BalanceSummary.UnassignedKeyCount++
 		}
 	}
-	state.BalanceSummary.Complete = allComplete && state.BalanceSummary.AccountCount > 0 && state.BalanceSummary.UnassignedKeyCount == 0 && state.BalanceSummary.KnownAccountCount == state.BalanceSummary.AccountCount
+	state.BalanceSummary.Complete = allComplete && state.BalanceSummary.AccountCount > 0 && state.BalanceSummary.KnownAccountCount == state.BalanceSummary.AccountCount
 }
 
 func (svc *ChannelService) SaveChannelUpstreamAccount(ctx context.Context, id int, input objects.SaveChannelUpstreamAccountInput) (*objects.ChannelUpstreamState, error) {

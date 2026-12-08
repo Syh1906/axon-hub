@@ -165,5 +165,5 @@ extend type Mutation {
   setChannelKeySessionReuse(channelId: ID!, enabled: Boolean!): ChannelUpstreamState!
   revealChannelCredential(channelId: ID!, keyRef: String, accountRef: String): String!
   probeChannelAddress(url: String!, channelId: ID): ChannelAddressProbe!
-  refreshChannelUpstreams(channelIds: [ID!]!, force: Boolean! = false, includeDisabled: Boolean! = false, keyRef: String!): RefreshChannelUpstreamsResult!
+  refreshChannelUpstreams(channelIds: [ID!]!, force: Boolean! = false, includeDisabled: Boolean! = false, keyRef: String!, assignedOnly: Boolean! = false): RefreshChannelUpstreamsResult!
 }
