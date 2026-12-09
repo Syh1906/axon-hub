@@ -463,6 +463,18 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 		}
 
 		// Determine retry strategy
+		if IsUpstreamError(lastErr) {
+			if observer, ok := p.Outbound.(interface {
+				BeforeUpstreamRetry(context.Context, error) error
+			}); ok {
+				lastErr = WrapUpstreamError(observer.BeforeUpstreamRetry(ctx, lastErr))
+			}
+		}
+		var stop interface{ StopRetry() bool }
+		if errors.As(lastErr, &stop) && stop.StopRetry() {
+			p.notifyRetryStopped(ctx, "reply_rule")
+			return nil, lastErr
+		}
 		canRetry := false
 		timeoutRetry := isResponseTimeoutError(lastErr)
 

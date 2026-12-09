@@ -2,6 +2,32 @@
 
 This guide explains how to configure AI provider channels (like OpenAI, Anthropic, DeepSeek) in AxonHub.
 
+## Intercept provider notices delivered as successful replies
+
+Open **System settings → Request processing → Reply rules** and select the global scope or a channel. The channel actions menu also opens its rules. The default configuration has no active rules.
+
+1. Add the Gemini suspension notice example. Under the sample test tab, paste assistant text, a client record containing `message.content`, or a Gemini response containing `candidates`. Run the test to see the matching rule and client message.
+2. The example checks the notice’s opening sentence and appeal URL before the first visible output. It handles split text, nonbreaking spaces, newlines and an optional leading `image`. An ordinary answer containing the appeal link alone passes.
+3. Save the rule to activate it. A match returns HTTP 502 and the configured message, and stops gateway retries by default. The execution in request details shows the matching rule names.
+
+Channels inherit global rules by default. Custom mode merges both scopes. Smaller priority numbers run first within each stage, with channel rules first in a tie. Off disables all reply rules for the channel. Saving a channel rule in inherited mode selects custom mode. Rules saved while the scope is off take effect when you select custom mode.
+
+| Stage | Available operation |
+| --- | --- |
+| Upstream response received | Inspect status, headers, a non-streaming response body or an upstream error body. Successful streams expose response metadata at this stage. |
+| Before first output | Buffer and join visible text before the stream starts. Configured prefixes release ordinary replies as soon as their start differs. |
+| Stream event | Replace or remove visible text in the current event, or end the stream with an error. Previous events have already reached the client. |
+| Before retry | Match earlier rule names in this attempt, the upstream status or the attempt number. Each new attempt starts with an empty match history. |
+| Before final error | Set the HTTP status, message and optional JSON error body. After streaming starts, the gateway keeps the committed HTTP status and sends the configured content in the final error event. |
+
+First-output inspection defaults to 4096 buffered bytes and 1500 milliseconds after the first event, with a maximum of 256 events. The Gemini example returns its configured error if a possible notice prefix remains unresolved at the limit. A slow ordinary reply sharing that prefix can also trigger the fallback. Increase the limit or turn off the rule’s incomplete-prefix option to change this behavior. If only metadata has arrived at the limit, pass mode releases it and still checks the first visible text when it arrives. A match then ends the stream with a protocol error because the HTTP status has already been sent.
+
+Advanced JSON edits the same rule as the form. A header condition takes the header name in `path`. A JSON condition takes a GJSON path such as `error.message`. Regular expressions use Go’s RE2 syntax. A rule can record a match before running its terminal action. Set `body` to a JSON object on a pre-stream error action to supply a complete client error body. The sample tester evaluates supplied content. Live streaming also depends on chunk boundaries and timing.
+
+The Gemini example still inspects the first visible text after leading newlines or nonbreaking spaces, even when the inspection timeout releases that whitespace. For a rejected reply, execution details can show up to 1024 bytes of redacted text. Disabling response-body storage also disables excerpt storage.
+
+To test a previously matched rule, enter a sample such as `{"stage":"retry","status":403,"attempt":1,"matchedRules":["Suspension notice"]}`. The **Test sample** button in the footer runs the current form or JSON draft.
+
 ## Duplicate channel names and tags
 
 Channel names may repeat. The existing channel ID remains the stable identity; names, providers and tags are display and classification fields. Creation, duplication and bulk import preserve the requested name. Creating separate channels for multiple API keys also keeps that name without automatically numbering it. Renaming or retagging a channel does not merge its requests, costs or bindings. Tag-based routing still responds to tag changes.

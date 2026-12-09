@@ -618,6 +618,9 @@ func writeSSEErrorEvent(ctx context.Context, writer http.ResponseWriter, encodeE
 	if encodeError != nil {
 		return encodeError
 	}
+	if custom := customReplyError(err); custom != nil {
+		event.Data = custom.Body
+	}
 	return writeSSEEvent(ctx, writer, event.Type, event.Data)
 }
 

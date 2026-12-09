@@ -7,6 +7,21 @@ import (
 	"unicode/utf8"
 )
 
+// A rule match needs only a short excerpt in the execution diagnostics.
+func replyRuleExcerpt(text, secret string) (string, bool) {
+	const limit = 1024
+	value, truncated := sanitizedDiagnosticBody([]byte(text), secret)
+	value = emailRegex.ReplaceAllString(value, "[EMAIL REDACTED]")
+	if len(value) <= limit {
+		return value, truncated
+	}
+	end := limit
+	for end > 0 && !utf8.RuneStart(value[end]) {
+		end--
+	}
+	return value[:end], true
+}
+
 const maxDiagnosticBodyBytes = 64 * 1024
 
 var diagnosticSecretPattern = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|authorization|cookie|secret)["']?\s*[:=]\s*["']?)[^\s"',}&]+`)

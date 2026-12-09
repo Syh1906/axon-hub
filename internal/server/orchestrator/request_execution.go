@@ -436,6 +436,18 @@ func extractExecutionErrorInfo(err error, secret string) *biz.ExecutionErrorInfo
 	}
 	failure := &objects.RequestExecutionFailure{Source: "gateway"}
 	info := &biz.ExecutionErrorInfo{Failure: failure}
+	if ruled, ok := errors.AsType[*ReplyRuleFailure](err); ok {
+		if ruled.Original != nil {
+			return extractExecutionErrorInfo(ruled.Original, secret)
+		}
+		info.StatusCode = &ruled.UpstreamStatus
+		failure.Source = "upstream_http"
+		failure.Code, failure.Type = ruled.Action.Code, "reply_rule"
+		if ruled.evidence != "" {
+			failure.Body, failure.BodyTruncated = replyRuleExcerpt(ruled.evidence, secret)
+		}
+		return info
+	}
 	if errors.Is(err, biz.ErrRequestInterrupted) {
 		failure.Code, failure.Type = "admin_interrupted", "canceled"
 		return info

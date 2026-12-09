@@ -49,6 +49,7 @@ func (processor *ChatCompletionOrchestrator) requestPipeline(state *PersistenceS
 	middlewares = append(middlewares, state.PluginHooks.requestStage()...)
 
 	inbound, outbound := NewPersistentTransformers(state, processor.Inbound, middlewares...)
+	outbound.replyRules = &replyRuleMiddleware{outbound: outbound, service: processor.SystemService}
 	healthGateTracker := withHealthGate(outbound, processor.ChannelService.HealthGate(), retryPolicy.HealthGateOrDefault())
 
 	// Add inbound middlewares (executed after inbound.TransformRequest)
@@ -138,6 +139,7 @@ func (processor *ChatCompletionOrchestrator) requestPipeline(state *PersistenceS
 		// Run first on raw responses (reverse order), before capture fan-out.
 		closeCompletedAnthropicStream(outbound),
 		validateAudioStreamTerminals(outbound),
+		outbound.replyRules,
 	)
 
 	pipelineOpts = append(pipelineOpts, pipeline.WithMiddlewares(middlewares...))

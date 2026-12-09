@@ -40,7 +40,7 @@
   "system.title": "System Settings",
   "system.description": "Configure global system behavior, security rules, retry policies, and storage.",
   "system.pages.requests.title": "Request Handling",
-  "system.pages.requests.description": "Retry policy, pass-through and usage cost forwarding, proxy presets and provider quota collection.",
+  "system.pages.requests.description": "Reply rules, retry policy, pass-through and usage cost forwarding, proxy presets and provider quota collection.",
   "system.pages.integrations.title": "Integrations",
   "system.pages.integrations.description": "Webhooks and client compatibility for Claude Code and Codex.",
   "system.pages.operations.title": "Storage & Operations",

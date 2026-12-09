@@ -1,0 +1,8 @@
+extend type Query {
+  replyRules(channelID: ID): JSONRawMessage!
+  testReplyRules(config: JSONRawMessageInput!, sample: JSONRawMessageInput!): JSONRawMessage!
+}
+
+extend type Mutation {
+  saveReplyRules(channelID: ID, config: JSONRawMessageInput!): Boolean!
+}

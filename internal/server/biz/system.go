@@ -688,7 +688,8 @@ type SystemService struct {
 	mu           sync.RWMutex
 	timeLocation *time.Location
 
-	missing missingSystemValues
+	missing    missingSystemValues
+	replyRules sync.Map
 }
 
 func (s *SystemService) IsInitialized(ctx context.Context) (bool, error) {

@@ -16,6 +16,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/requestexecution"
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/objects"
+	"github.com/looplj/axonhub/internal/pkg/replyrule"
 	"github.com/looplj/axonhub/internal/pkg/xcontext"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm"
@@ -642,6 +643,7 @@ var errSkipCandidateByCircuitBreaker = errors.New("skip candidate by circuit bre
 
 // PersistentOutboundTransformer wraps an outbound transformer with shared persistence state.
 type PersistentOutboundTransformer struct {
+	replyRules                    *replyRuleMiddleware
 	backupSourceExecutionID       int
 	preparedPassThrough           bool
 	wrapped                       transformer.Outbound
@@ -735,6 +737,14 @@ func (p *PersistentOutboundTransformer) SupportsCodexResponseHeaders() bool {
 
 func (p *PersistentOutboundTransformer) TransformError(ctx context.Context, rawErr *httpclient.Error) *llm.ResponseError {
 	respErr := p.wrapped.TransformError(ctx, rawErr)
+	if p.replyRules != nil && respErr != nil {
+		if p.replyRules.config.Has(replyrule.Retry) || p.replyRules.config.Has(replyrule.Final) {
+			p.replyRules.rawError = rawErr
+		}
+		if ruled := p.replyRules.applyError(ctx, replyrule.Received, respErr, rawErr); ruled != respErr {
+			return ruled.(*llm.ResponseError)
+		}
+	}
 	if respErr != nil && rawErr != nil && respErr.StatusCode == http.StatusTooManyRequests &&
 		respErr.Cause == nil && httpclient.HasRetryAfterHeader(rawErr) {
 		respErr.Cause = rawErr

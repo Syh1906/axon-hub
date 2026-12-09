@@ -29,6 +29,7 @@ export const executionSelectionSchema = z.object({
   clientTransport: z.string().optional(),
   upstreamTransport: z.string().optional(),
   transportFallbackReason: z.string().optional(),
+  replyRules: z.array(z.string()).nullish(),
   strategy: z.string(),
   priority: z.number(),
   candidates: z

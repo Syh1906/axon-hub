@@ -298,6 +298,11 @@ const ActionCell = memo(({ row }: { row: Row<Channel> }) => {
               {t('channels.dialogs.availability.action')}
             </DropdownMenuItem>
           )}
+          {channelPermissions.canWrite && (
+            <DropdownMenuItem onClick={()=>{setCurrentRow(channel);setOpen('replyRules')}}>
+              <IconClockPlay size={16} className='mr-2' />{t('replyRules.title')}
+            </DropdownMenuItem>
+          )}
           {hasDisabledAPIKeys && (
             <DropdownMenuItem
               onClick={() => {

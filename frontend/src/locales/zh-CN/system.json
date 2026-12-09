@@ -40,7 +40,7 @@
   "system.title": "系统设置",
   "system.description": "配置全局系统行为、安全规则、重试策略和存储。",
   "system.pages.requests.title": "请求处理",
-  "system.pages.requests.description": "重试策略、透传与用量费用、代理预设与提供商配额采集。",
+  "system.pages.requests.description": "回复规则、重试策略、透传与用量费用、代理预设与提供商配额采集。",
   "system.pages.integrations.title": "集成与兼容",
   "system.pages.integrations.description": "Webhook，以及 Claude Code、Codex 客户端兼容配置。",
   "system.pages.operations.title": "存储与运维",

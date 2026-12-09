@@ -11,6 +11,7 @@ const GeneralSettings = lazy(() => import('./components/general-settings').then(
 const ProxyPresetsSettings = lazy(() => import('./components/proxy-presets-settings').then((module) => ({ default: module.ProxyPresetsSettings })));
 const QuotaSettings = lazy(() => import('./components/quota-settings').then((module) => ({ default: module.QuotaSettings })));
 const RetrySettings = lazy(() => import('./components/retry-settings').then((module) => ({ default: module.RetrySettings })));
+const ReplyRulesSettings = lazy(() => import('./components/reply-rules').then((module) => ({ default: module.ReplyRulesSettings })));
 const SecuritySettings = lazy(() => import('./components/security-settings').then((module) => ({ default: module.SecuritySettings })));
 const StorageSettings = lazy(() => import('./components/storage-settings').then((module) => ({ default: module.StorageSettings })));
 const WebhookSettings = lazy(() => import('./components/webhook-settings').then((module) => ({ default: module.WebhookSettings })));
@@ -26,6 +27,7 @@ export type SystemTabKey =
   | 'brand'
   | 'about'
   | 'retry'
+  | 'reply-rules'
   | 'forwarding'
   | 'proxy'
   | 'quota'
@@ -65,6 +67,7 @@ export const SYSTEM_PAGES: Record<SystemPageKey, SystemPageDef> = {
     descriptionKey: 'system.pages.requests.description',
     tabs: [
       { key: 'retry', labelKey: 'system.tabs.retry', component: RetrySettings },
+      { key: 'reply-rules', labelKey: 'replyRules.title', component: ReplyRulesSettings },
       { key: 'forwarding', labelKey: 'system.tabs.forwarding', component: ForwardingSettings },
       { key: 'proxy', labelKey: 'system.tabs.proxy', component: ProxyPresetsSettings },
       { key: 'quota', labelKey: 'system.tabs.quota', component: QuotaSettings },

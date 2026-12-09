@@ -1840,6 +1840,7 @@ type ComplexityRoot struct {
 		SaveChannelUpstreamAccount            func(childComplexity int, channelID objects.GUID, input objects.SaveChannelUpstreamAccountInput) int
 		SaveKeyChannelRates                   func(childComplexity int, keyID *int, groupID *int, revision string, rules []*objects.KeyChannelRate, globalRate *objects.KeyGlobalRateInput) int
 		SaveProxyPreset                       func(childComplexity int, input biz.ProxyPreset) int
+		SaveReplyRules                        func(childComplexity int, channelID *objects.GUID, config objects.JSONRawMessage) int
 		SetChannelKeySessionReuse             func(childComplexity int, channelID objects.GUID, enabled bool) int
 		SetCleanupTaskPaused                  func(childComplexity int, id string, paused bool) int
 		SetPluginKv                           func(childComplexity int, namespace *string, key string, value string, ttlSeconds *int) int
@@ -2492,6 +2493,7 @@ type ComplexityRoot struct {
 		QueryModels                     func(childComplexity int, input QueryModelsInput) int
 		QueryUnassociatedChannels       func(childComplexity int) int
 		QuotaRoutingSettings            func(childComplexity int) int
+		ReplyRules                      func(childComplexity int, channelID *objects.GUID) int
 		RequestContinuations            func(childComplexity int, requestID objects.GUID, first *int, after *entgql.Cursor[int]) int
 		RequestLogStatusCounts          func(childComplexity int, where *ent.RequestWhereInput, filter *RequestLogFilterInput) int
 		RequestLogTimezone              func(childComplexity int) int
@@ -2515,6 +2517,7 @@ type ComplexityRoot struct {
 		SystemVersion                   func(childComplexity int) int
 		Systems                         func(childComplexity int, after *entgql.Cursor[int], first *int, before *entgql.Cursor[int], last *int, orderBy *ent.SystemOrder, where *ent.SystemWhereInput) int
 		TestModelMatch                  func(childComplexity int, matchType objects.ModelMatchType, pattern string, modelID string) int
+		TestReplyRules                  func(childComplexity int, config objects.JSONRawMessage, sample objects.JSONRawMessage) int
 		Threads                         func(childComplexity int, after *entgql.Cursor[int], first *int, before *entgql.Cursor[int], last *int, orderBy *ent.ThreadOrder, where *ent.ThreadWhereInput) int
 		TokenStats                      func(childComplexity int) int
 		TokenStatsByAPIKey              func(childComplexity int, timeWindow *string) int
@@ -2702,6 +2705,7 @@ type ComplexityRoot struct {
 		KeyRemark               func(childComplexity int) int
 		Priority                func(childComplexity int) int
 		Provider                func(childComplexity int) int
+		ReplyRules              func(childComplexity int) int
 		SessionState            func(childComplexity int) int
 		Strategy                func(childComplexity int) int
 		TransportFallbackReason func(childComplexity int) int
@@ -3872,6 +3876,7 @@ type MutationResolver interface {
 	UnarchiveThread(ctx context.Context, id objects.GUID) (bool, error)
 	RetainThread(ctx context.Context, id objects.GUID) (bool, error)
 	UnretainThread(ctx context.Context, id objects.GUID) (bool, error)
+	SaveReplyRules(ctx context.Context, channelID *objects.GUID, config objects.JSONRawMessage) (bool, error)
 	StartCleanupTask(ctx context.Context, input gc.TriggerGcCleanupInput) (*gc.CleanupTask, error)
 	SetCleanupTaskPaused(ctx context.Context, id string, paused bool) (*gc.CleanupTask, error)
 	UpdateMe(ctx context.Context, input UpdateMeInput) (*ent.User, error)
@@ -4018,6 +4023,8 @@ type QueryResolver interface {
 	Traces(ctx context.Context, after *entgql.Cursor[int], first *int, before *entgql.Cursor[int], last *int, orderBy *ent.TraceOrder, where *ent.TraceWhereInput) (*ent.TraceConnection, error)
 	UsageLogs(ctx context.Context, after *entgql.Cursor[int], first *int, before *entgql.Cursor[int], last *int, orderBy *ent.UsageLogOrder, where *ent.UsageLogWhereInput) (*ent.UsageLogConnection, error)
 	Users(ctx context.Context, after *entgql.Cursor[int], first *int, before *entgql.Cursor[int], last *int, orderBy *ent.UserOrder, where *ent.UserWhereInput) (*ent.UserConnection, error)
+	ReplyRules(ctx context.Context, channelID *objects.GUID) (objects.JSONRawMessage, error)
+	TestReplyRules(ctx context.Context, config objects.JSONRawMessage, sample objects.JSONRawMessage) (objects.JSONRawMessage, error)
 	ProtocolRoutes(ctx context.Context, protocol string, search string, offset int, limit int) (*ProtocolRoutePage, error)
 	ProtocolRouteDetail(ctx context.Context, protocol string, modelID string) (*ProtocolRouteDetail, error)
 	CleanupTask(ctx context.Context) (*gc.CleanupTask, error)
@@ -11873,6 +11880,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Mutation.SaveProxyPreset(childComplexity, args["input"].(biz.ProxyPreset)), true
+	case "Mutation.saveReplyRules":
+		if e.complexity.Mutation.SaveReplyRules == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_saveReplyRules_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.complexity.Mutation.SaveReplyRules(childComplexity, args["channelID"].(*objects.GUID), args["config"].(objects.JSONRawMessage)), true
 	case "Mutation.setChannelKeySessionReuse":
 		if e.complexity.Mutation.SetChannelKeySessionReuse == nil {
 			break
@@ -15395,6 +15413,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Query.QuotaRoutingSettings(childComplexity), true
+	case "Query.replyRules":
+		if e.complexity.Query.ReplyRules == nil {
+			break
+		}
+
+		args, err := ec.field_Query_replyRules_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.complexity.Query.ReplyRules(childComplexity, args["channelID"].(*objects.GUID)), true
 	case "Query.requestContinuations":
 		if e.complexity.Query.RequestContinuations == nil {
 			break
@@ -15583,6 +15612,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Query.TestModelMatch(childComplexity, args["matchType"].(objects.ModelMatchType), args["pattern"].(string), args["modelID"].(string)), true
+	case "Query.testReplyRules":
+		if e.complexity.Query.TestReplyRules == nil {
+			break
+		}
+
+		args, err := ec.field_Query_testReplyRules_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.complexity.Query.TestReplyRules(childComplexity, args["config"].(objects.JSONRawMessage), args["sample"].(objects.JSONRawMessage)), true
 	case "Query.threads":
 		if e.complexity.Query.Threads == nil {
 			break
@@ -16532,6 +16572,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.RequestExecutionSelection.Provider(childComplexity), true
+	case "RequestExecutionSelection.replyRules":
+		if e.complexity.RequestExecutionSelection.ReplyRules == nil {
+			break
+		}
+
+		return e.complexity.RequestExecutionSelection.ReplyRules(childComplexity), true
 	case "RequestExecutionSelection.sessionState":
 		if e.complexity.RequestExecutionSelection.SessionState == nil {
 			break
@@ -21021,7 +21067,7 @@ func (ec *executionContext) introspectType(name string) (*introspection.Type, er
 	return introspection.WrapTypeFromDef(ec.Schema(), ec.Schema().Types[name]), nil
 }
 
-//go:embed "request_reasoning_evidence.graphql" "request_stream_timing.graphql" "protocol_routes.graphql" "maintenance.graphql" "axonhub.graphql" "ent.graphql" "dashboard.graphql" "dashboard_cost.graphql" "scopes.graphql" "me.graphql" "system.graphql" "filter.graphql" "model.graphql" "backup.graphql" "channel_probe.graphql" "channel_health_gate.graphql" "channel_websocket.graphql" "channel_routing.graphql" "channel_upstream.graphql" "channel_usage.graphql" "channel_accounts.graphql" "request_routing.graphql" "request_diagnostics.graphql" "request_control.graphql" "request_speed.graphql" "request_usage.graphql" "managed_group_usage.graphql" "prompt.graphql" "prompt_protection_rule.graphql" "service_tier.graphql" "cost_pricing_evidence.graphql" "price.graphql" "cost.graphql" "usage_cost.graphql" "analytics.graphql" "consumption.graphql" "key_channel_rate.graphql" "api_key_group.graphql" "key_management.graphql" "budget_types.graphql" "budget.graphql" "plugin.graphql"
+//go:embed "reply_rules.graphql" "request_reasoning_evidence.graphql" "request_stream_timing.graphql" "protocol_routes.graphql" "maintenance.graphql" "axonhub.graphql" "ent.graphql" "dashboard.graphql" "dashboard_cost.graphql" "scopes.graphql" "me.graphql" "system.graphql" "filter.graphql" "model.graphql" "backup.graphql" "channel_probe.graphql" "channel_health_gate.graphql" "channel_websocket.graphql" "channel_routing.graphql" "channel_upstream.graphql" "channel_usage.graphql" "channel_accounts.graphql" "request_routing.graphql" "request_diagnostics.graphql" "request_control.graphql" "request_speed.graphql" "request_usage.graphql" "managed_group_usage.graphql" "prompt.graphql" "prompt_protection_rule.graphql" "service_tier.graphql" "cost_pricing_evidence.graphql" "price.graphql" "cost.graphql" "usage_cost.graphql" "analytics.graphql" "consumption.graphql" "key_channel_rate.graphql" "api_key_group.graphql" "key_management.graphql" "budget_types.graphql" "budget.graphql" "plugin.graphql"
 var sourcesFS embed.FS
 
 func sourceData(filename string) string {
@@ -21033,6 +21079,7 @@ func sourceData(filename string) string {
 }
 
 var sources = []*ast.Source{
+	{Name: "reply_rules.graphql", Input: sourceData("reply_rules.graphql"), BuiltIn: false},
 	{Name: "request_reasoning_evidence.graphql", Input: sourceData("request_reasoning_evidence.graphql"), BuiltIn: false},
 	{Name: "request_stream_timing.graphql", Input: sourceData("request_stream_timing.graphql"), BuiltIn: false},
 	{Name: "protocol_routes.graphql", Input: sourceData("protocol_routes.graphql"), BuiltIn: false},
@@ -22604,6 +22651,22 @@ func (ec *executionContext) field_Mutation_saveProxyPreset_args(ctx context.Cont
 		return nil, err
 	}
 	args["input"] = arg0
+	return args, nil
+}
+
+func (ec *executionContext) field_Mutation_saveReplyRules_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "channelID", ec.unmarshalOID2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐGUID)
+	if err != nil {
+		return nil, err
+	}
+	args["channelID"] = arg0
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "config", ec.unmarshalNJSONRawMessageInput2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐJSONRawMessage)
+	if err != nil {
+		return nil, err
+	}
+	args["config"] = arg1
 	return args, nil
 }
 
@@ -25161,6 +25224,17 @@ func (ec *executionContext) field_Query_queryModels_args(ctx context.Context, ra
 	return args, nil
 }
 
+func (ec *executionContext) field_Query_replyRules_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "channelID", ec.unmarshalOID2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐGUID)
+	if err != nil {
+		return nil, err
+	}
+	args["channelID"] = arg0
+	return args, nil
+}
+
 func (ec *executionContext) field_Query_requestContinuations_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
@@ -25398,6 +25472,22 @@ func (ec *executionContext) field_Query_testModelMatch_args(ctx context.Context,
 		return nil, err
 	}
 	args["modelID"] = arg2
+	return args, nil
+}
+
+func (ec *executionContext) field_Query_testReplyRules_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "config", ec.unmarshalNJSONRawMessageInput2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐJSONRawMessage)
+	if err != nil {
+		return nil, err
+	}
+	args["config"] = arg0
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "sample", ec.unmarshalNJSONRawMessageInput2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐJSONRawMessage)
+	if err != nil {
+		return nil, err
+	}
+	args["sample"] = arg1
 	return args, nil
 }
 
@@ -64127,6 +64217,47 @@ func (ec *executionContext) fieldContext_Mutation_unretainThread(ctx context.Con
 	return fc, nil
 }
 
+func (ec *executionContext) _Mutation_saveReplyRules(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Mutation_saveReplyRules,
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.resolvers.Mutation().SaveReplyRules(ctx, fc.Args["channelID"].(*objects.GUID), fc.Args["config"].(objects.JSONRawMessage))
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Mutation_saveReplyRules(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Mutation",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_saveReplyRules_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Mutation_startCleanupTask(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -79146,6 +79277,88 @@ func (ec *executionContext) fieldContext_Query_users(ctx context.Context, field 
 	return fc, nil
 }
 
+func (ec *executionContext) _Query_replyRules(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Query_replyRules,
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.resolvers.Query().ReplyRules(ctx, fc.Args["channelID"].(*objects.GUID))
+		},
+		nil,
+		ec.marshalNJSONRawMessage2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐJSONRawMessage,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Query_replyRules(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Query",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type JSONRawMessage does not have child fields")
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Query_replyRules_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Query_testReplyRules(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Query_testReplyRules,
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.resolvers.Query().TestReplyRules(ctx, fc.Args["config"].(objects.JSONRawMessage), fc.Args["sample"].(objects.JSONRawMessage))
+		},
+		nil,
+		ec.marshalNJSONRawMessage2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐJSONRawMessage,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Query_testReplyRules(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Query",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type JSONRawMessage does not have child fields")
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Query_testReplyRules_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Query_protocolRoutes(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -88417,6 +88630,8 @@ func (ec *executionContext) fieldContext_RequestExecution_selection(_ context.Co
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "replyRules":
+				return ec.fieldContext_RequestExecutionSelection_replyRules(ctx, field)
 			case "clientTransport":
 				return ec.fieldContext_RequestExecutionSelection_clientTransport(ctx, field)
 			case "upstreamTransport":
@@ -89437,6 +89652,35 @@ func (ec *executionContext) fieldContext_RequestExecutionFailure_bodyTruncated(_
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _RequestExecutionSelection_replyRules(ctx context.Context, field graphql.CollectedField, obj *objects.RequestExecutionSelection) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_RequestExecutionSelection_replyRules,
+		func(ctx context.Context) (any, error) {
+			return obj.ReplyRules, nil
+		},
+		nil,
+		ec.marshalOString2ᚕstringᚄ,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_RequestExecutionSelection_replyRules(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "RequestExecutionSelection",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
 		},
 	}
 	return fc, nil
@@ -90982,6 +91226,8 @@ func (ec *executionContext) fieldContext_RequestSessionExecution_selection(_ con
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "replyRules":
+				return ec.fieldContext_RequestExecutionSelection_replyRules(ctx, field)
 			case "clientTransport":
 				return ec.fieldContext_RequestExecutionSelection_clientTransport(ctx, field)
 			case "upstreamTransport":
@@ -156797,6 +157043,13 @@ func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "saveReplyRules":
+			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
+				return ec._Mutation_saveReplyRules(ctx, field)
+			})
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "startCleanupTask":
 			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
 				return ec._Mutation_startCleanupTask(ctx, field)
@@ -162009,6 +162262,50 @@ func (ec *executionContext) _Query(ctx context.Context, sel ast.SelectionSet) gr
 			}
 
 			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return rrm(innerCtx) })
+		case "replyRules":
+			field := field
+
+			innerFunc := func(ctx context.Context, fs *graphql.FieldSet) (res graphql.Marshaler) {
+				defer func() {
+					if r := recover(); r != nil {
+						ec.Error(ctx, ec.Recover(ctx, r))
+					}
+				}()
+				res = ec._Query_replyRules(ctx, field)
+				if res == graphql.Null {
+					atomic.AddUint32(&fs.Invalids, 1)
+				}
+				return res
+			}
+
+			rrm := func(ctx context.Context) graphql.Marshaler {
+				return ec.OperationContext.RootResolverMiddleware(ctx,
+					func(ctx context.Context) graphql.Marshaler { return innerFunc(ctx, out) })
+			}
+
+			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return rrm(innerCtx) })
+		case "testReplyRules":
+			field := field
+
+			innerFunc := func(ctx context.Context, fs *graphql.FieldSet) (res graphql.Marshaler) {
+				defer func() {
+					if r := recover(); r != nil {
+						ec.Error(ctx, ec.Recover(ctx, r))
+					}
+				}()
+				res = ec._Query_testReplyRules(ctx, field)
+				if res == graphql.Null {
+					atomic.AddUint32(&fs.Invalids, 1)
+				}
+				return res
+			}
+
+			rrm := func(ctx context.Context) graphql.Marshaler {
+				return ec.OperationContext.RootResolverMiddleware(ctx,
+					func(ctx context.Context) graphql.Marshaler { return innerFunc(ctx, out) })
+			}
+
+			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return rrm(innerCtx) })
 		case "protocolRoutes":
 			field := field
 
@@ -166757,6 +167054,8 @@ func (ec *executionContext) _RequestExecutionSelection(ctx context.Context, sel 
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("RequestExecutionSelection")
+		case "replyRules":
+			out.Values[i] = ec._RequestExecutionSelection_replyRules(ctx, field, obj)
 		case "clientTransport":
 			out.Values[i] = ec._RequestExecutionSelection_clientTransport(ctx, field, obj)
 			if out.Values[i] == graphql.Null {

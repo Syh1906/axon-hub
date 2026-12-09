@@ -6,6 +6,7 @@ import { ChannelEditorSession } from './channel-editor-session';
 import { ChannelsAPIKeyManagementDialog } from './channels-api-key-management-dialog';
 import { ChannelsArchiveDialog } from './channels-archive-dialog';
 import { ChannelsAvailabilityDialog } from './channels-availability-dialog';
+import { ChannelReplyRulesDialog } from '@/features/system/components/reply-rules';
 import { ChannelsBulkApplyTemplateDialog } from './channels-bulk-apply-template-dialog';
 import { ChannelsBulkArchiveDialog } from './channels-bulk-archive-dialog';
 import { ChannelsBulkAutoDisableDialog } from './channels-bulk-auto-disable-dialog';
@@ -111,6 +112,7 @@ export function ChannelsDialogs() {
       {currentRow && !editorMode && (
         <>
           {open === 'upstream' && <ChannelsUpstreamDialog channel={currentRow} onClose={() => setOpen(null)} />}
+          {open === 'replyRules' && <ChannelReplyRulesDialog channelID={currentRow.id} channelName={currentRow.name} onClose={()=>setOpen(null)}/>}
           <ChannelsDeleteDialog
             key={`channel-delete-${currentRow.id}`}
             open={open === 'delete'}

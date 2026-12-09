@@ -353,7 +353,7 @@ function buildRequestExecutionsQuery(permissions: { canViewChannels: boolean }, 
                 responseStatusCode
                 failure { source code type body bodyTruncated }
                 retryDecision
-                ${permissions.canViewChannels ? 'selection { channelName provider keyHint keyRemark sessionState clientTransport upstreamTransport transportFallbackReason strategy priority candidates { channelID channelName provider priority models sessionReuse } }' : ''}
+                ${permissions.canViewChannels ? 'selection { channelName provider keyHint keyRemark sessionState clientTransport upstreamTransport transportFallbackReason replyRules strategy priority candidates { channelID channelName provider priority models sessionReuse } }' : ''}
                 status
                 format
                 reasoningEffort

@@ -219,6 +219,7 @@ export function RequestDiagnostics({
                   )}
                 </p>
               )}
+              {!!selection.replyRules?.length && <p className='text-sm'>{t('replyRules.matched')} · {selection.replyRules.join(', ')}</p>}
               <h3 className='text-sm font-semibold'>{t('requests.diagnostics.selectionTitle')}</h3>
               <p className='text-muted-foreground text-sm'>
                 {t('requests.diagnostics.selectionReason', {

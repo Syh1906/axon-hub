@@ -45,6 +45,9 @@ func transformOrchestratorError(ctx context.Context, err error, orch *orchestrat
 	if errors.Is(err, httpclient.ErrContinuationUnavailable) {
 		return &httpclient.Error{StatusCode: http.StatusBadRequest, Status: http.StatusText(http.StatusBadRequest), Body: []byte(`{"error":{"code":"previous_response_not_found","type":"invalid_request_error","param":"previous_response_id","message":"Previous response context is unavailable. Send complete input to resume."}}`)}
 	}
+	if ruled := customReplyError(err); ruled != nil {
+		return ruled
+	}
 	err = wrapQuotaExhaustedAsResponseError(err)
 	err = orchestrator.ClassifyUpstreamTransportError(err)
 
@@ -60,11 +63,23 @@ func transformOrchestratorError(ctx context.Context, err error, orch *orchestrat
 	}
 }
 
+func customReplyError(err error) *httpclient.Error {
+	if ruled, ok := errors.AsType[*orchestrator.ReplyRuleFailure](err); ok && len(ruled.Action.Body) > 0 {
+		return &httpclient.Error{StatusCode: ruled.Action.Status, Status: http.StatusText(ruled.Action.Status), Body: ruled.Action.Body}
+	}
+	return nil
+}
+
 func isCanceledRequest(ctx context.Context, err error) bool {
 	return errors.Is(ctx.Err(), context.Canceled) && errors.Is(err, context.Canceled)
 }
 
 func applyUpstreamErrorPolicy(ctx context.Context, err error, systemService *biz.SystemService) error {
+	if _, ok := errors.AsType[*orchestrator.ReplyRuleFailure](err); ok {
+		if response, ok := errors.AsType[*llm.ResponseError](err); ok {
+			return response
+		}
+	}
 	if err == nil || systemService == nil {
 		return err
 	}

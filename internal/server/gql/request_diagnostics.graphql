@@ -1,4 +1,5 @@
 type RequestExecutionSelection {
+  replyRules: [String!]
   clientTransport: String!
   upstreamTransport: String!
   transportFallbackReason: String!

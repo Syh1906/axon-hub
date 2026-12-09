@@ -12,6 +12,7 @@ import (
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/metrics"
+	"github.com/looplj/axonhub/internal/pkg/replyrule"
 	"github.com/looplj/axonhub/internal/pkg/xcontext"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/events"
@@ -455,7 +456,15 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 		if state.Request != nil {
 			requestID = state.Request.ID
 		}
-		return ChatCompletionResult{RequestID: requestID}, healthGateTracker.finalize(ctx, err, false)
+		upstreamFailure := pipeline.IsUpstreamError(err)
+		finalErr := healthGateTracker.finalize(ctx, err, false)
+		if _, matched := errors.AsType[*ReplyRuleFailure](err); !matched {
+			err = finalErr
+		}
+		if outbound.replyRules != nil && ctx.Err() == nil && upstreamFailure {
+			err = outbound.replyRules.applyError(ctx, replyrule.Final, err, nil)
+		}
+		return ChatCompletionResult{RequestID: requestID}, err
 	}
 	// Record the provider outcome without replacing the already received response.
 	_ = healthGateTracker.finalize(ctx, state.ResponseTerminalError, result.Stream)
@@ -490,6 +499,10 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 		continuation.accept(ctx)
 	}
 	source := result.EventStream
+	if result.Stream && source != nil && outbound.replyRules != nil && outbound.replyRules.config.Has(replyrule.Final) {
+		result.EventStream = httpclient.WithResponseHeaders(preserveDeliveryCapabilities(source,
+			&finalReplyStream{Stream: source, ctx: ctx, rules: outbound.replyRules}), httpclient.GetResponseHeaders(source))
+	}
 	completion, processErr = processor.prepareResponseDelivery(ctx, state, request, preparedResponsesBody, result, retainedContinuation)
 	if result.Stream && completion.ChatCompletionStream != nil {
 		state.rememberAcceptedAddress(ctx)

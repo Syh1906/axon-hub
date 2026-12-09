@@ -41,6 +41,7 @@ type ChannelsDialogType =
   | 'rateLimit'
   | 'requestSettings'
   | 'availability'
+  | 'replyRules'
   | 'keyManagement'
   | 'disabledAPIKeys'
   | 'healthGate'

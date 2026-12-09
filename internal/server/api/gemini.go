@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -94,10 +96,19 @@ func (handlers *GeminiHandlers) GenerateContent(c *gin.Context) {
 	alt := c.Query("alt")
 	switch alt {
 	case "sse":
-		handlers.ChatCompletionHandlers.WithStreamWriter(WriteSSEStream).ChatCompletionWithRequest(c, raw)
+		handlers.ChatCompletionHandlers.WithStreamWriter(writeGeminiSSEStream).ChatCompletionWithRequest(c, raw)
 	default:
 		handlers.ChatCompletionHandlers.WithStreamWriter(WriteGeminiStream).ChatCompletionWithRequest(c, raw)
 	}
+}
+
+func writeGeminiSSEStream(c *gin.Context, stream streams.Stream[*httpclient.StreamEvent]) {
+	WriteSSEStreamWithErrorFormatter(c, stream, func(ctx context.Context, err error) any {
+		if _, matched := errors.AsType[*orchestrator.ReplyRuleFailure](err); matched {
+			return json.RawMessage(gemini.NewInboundTransformer().TransformError(ctx, err).Body)
+		}
+		return FormatStreamError(ctx, err)
+	})
 }
 
 func WriteGeminiStream(c *gin.Context, stream streams.Stream[*httpclient.StreamEvent]) {
@@ -161,11 +172,28 @@ func WriteGeminiStream(c *gin.Context, stream streams.Stream[*httpclient.StreamE
 
 				log.Debug(ctx, "write stream event", log.Any("event", cur))
 			} else {
-				if err := stream.Err(); err != nil {
-					log.Error(ctx, "Error in stream", log.Cause(err))
+				streamErr := stream.Err()
+				if streamErr != nil {
+					log.Error(ctx, "Error in stream", log.Cause(streamErr))
 				}
 
 				if err := writeStreamDelivery(ctx, stream, func() (bool, error) {
+					if _, matched := errors.AsType[*orchestrator.ReplyRuleFailure](streamErr); matched && !terminalSeen {
+						body := gemini.NewInboundTransformer().TransformError(ctx, streamErr).Body
+						if custom := customReplyError(streamErr); custom != nil {
+							body = custom.Body
+						}
+						if !first {
+							if _, err := io.WriteString(c.Writer, ","); err != nil {
+								return false, err
+							}
+						}
+						if n, err := c.Writer.Write(body); err != nil {
+							return false, err
+						} else if n != len(body) {
+							return false, io.ErrShortWrite
+						}
+					}
 					if n, err := io.WriteString(c.Writer, "]"); err != nil {
 						return false, err
 					} else if n != 1 {
