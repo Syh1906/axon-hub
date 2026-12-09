@@ -1,5 +1,20 @@
 # Independent releases and upstream maintenance
 
+## fork.36 configurable upstream reply rules (2026-12-09)
+
+The [fork.36 image release](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.36) was published at 14:54:18 Singapore time on December 9 from `9376544f29871d27d13072e3626a9f0ca4113b3a`. Branch tests, builds, lint and Go vulnerability checks passed. The release workflow verified startup with PostgreSQL 17. The manifest `release.json` identifies the Linux amd64 and arm64 images by the index digest `sha256:21b0b7e99c5334a6d4536eaaee1d2d6e0c72a964e283feb593b7017576a49282`. [Branch tests](https://github.com/Syh1906/axon-hub/actions/runs/48245219067) · [Release workflow](https://github.com/Syh1906/axon-hub/actions/runs/48246406773)
+
+Yunyou and Quange upgraded from fork.35 in sequence. Times are in Singapore time. The in-flight sample covers pending or processing requests created in the 30 minutes before each switch.
+
+| Site | Local health restored | Recreate to healthy | Sampled in flight | Outcomes at verification |
+| --- | --- | ---: | ---: | --- |
+| Yunyou | 14:55:41 | 7.804 s | 0 | None |
+| Quange | 14:56:29 | 8.043 s | 5 | 1 completed, 4 canceled |
+
+Both local and public health endpoints returned the release commit. Each site served 34 home page assets and the reply rule module. Anonymous model and admin requests returned 401, and CORS preflight passed. A follow-up check counted 14 completed requests at Yunyou and 15 at Quange among those received after recovery. Both PostgreSQL containers stayed up. Configuration checks passed, temporary configuration copies were removed, and each host retained the fork.35 image for rollback. This release required no database migration. The rollout did not create a database backup.
+
+The rollout preserved both sites’ business settings. An administrator can load the Gemini notice preset globally or for one channel, optionally test a sample, and save the rule to enable interception. Interception was verified locally with sample responses. [Reply rule setup](../guides/channel-management.md)
+
 ## fork.35 channel balance refresh (2026-12-08)
 
 The [fork.35 image release](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.35) was published at 11:09:41 Singapore time on December 8 from `f465459e2f3f3f840c578e5ac8b7fbd112a81584`. Branch tests, builds, lint and Go vulnerability checks passed. The release includes Linux amd64 and arm64 images and `release.json`. The image passed its PostgreSQL 17 startup check. [Branch tests](https://github.com/Syh1906/axon-hub/actions/runs/47974376734) · [Release workflow](https://github.com/Syh1906/axon-hub/actions/runs/47975407870)
