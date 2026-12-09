@@ -1,5 +1,9 @@
 # Fork 维护台账
 
+## rc1-fork.37 后台字体本地加载（2026-12-09）
+
+Inter 和 JetBrains Mono 随前端静态资源分发。同步上游时，核对主题默认字体、字体菜单与样式表使用同一字体名称，并保留字体许可证。本地使用请求列表组件验收，在禁用外部字体服务的浅色 Claude 主题下，英文渠道名使用 Inter，模型名和价格使用 JetBrains Mono。手动切换系统字体和刷新后回读均已验证。
+
 ## rc1-fork.36 可配置的上游回复规则（2026-12-09）
 
 云悠和泉哥已从 fork.35 更新到 [fork.36 精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.36)，两站的本机及公网健康检查、前端模块和恢复后的请求均已核验。Gemini 示例按需启用。[双站部署记录](zh/development/release.md#fork36-可配置的上游回复规则2026-12-09)

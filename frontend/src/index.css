@@ -1,5 +1,8 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
+@import '@fontsource-variable/inter/standard.css';
+@import '@fontsource-variable/inter/standard-italic.css';
+@import '@fontsource-variable/jetbrains-mono';
 
 @custom-variant dark (&:is(.dark *));
 
@@ -147,9 +150,9 @@ tr:has(> td > [data-single-output-batch]) > td { padding-bottom: calc(0.75rem + 
   --sidebar-accent-foreground: #292524;
   --sidebar-border: #d8d4cf;
   --sidebar-ring: #b05d2e;
-  --font-sans: Inter, ui-sans-serif, system-ui, sans-serif;
+  --font-sans: 'Inter Variable', Inter, ui-sans-serif, system-ui, sans-serif;
   --font-serif: ui-serif, Georgia, Cambria, 'Times New Roman', Times, serif;
-  --font-mono: JetBrains Mono, ui-monospace, SFMono-Regular, monospace;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
   --radius: 0.75rem; /* 更大的圆角 */
   --shadow-2xs: 0 1px 3px 0px rgba(176, 93, 46, 0.04);
   --shadow-xs: 0 1px 3px 0px rgba(176, 93, 46, 0.04);
@@ -258,9 +261,9 @@ tr:has(> td > [data-single-output-batch]) > td { padding-bottom: calc(0.75rem + 
   --sidebar-accent-foreground: var(--foreground);
   --sidebar-border: oklch(0.85 0.01 260);
   --sidebar-ring: oklch(0.6231 0.188 259.8145);
-  --font-sans: Inter, sans-serif;
+  --font-sans: 'Inter Variable', Inter, sans-serif;
   --font-serif: Source Serif 4, serif;
-  --font-mono: JetBrains Mono, monospace;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', Consolas, 'Liberation Mono', monospace;
   --radius: 0.75rem;
   --shadow-2xs: 0 1px 3px 0px rgba(59, 130, 246, 0.04);
   --shadow-xs: 0 1px 3px 0px rgba(59, 130, 246, 0.04);
@@ -313,9 +316,9 @@ tr:has(> td > [data-single-output-batch]) > td { padding-bottom: calc(0.75rem + 
   --sidebar-accent-foreground: var(--foreground);
   --sidebar-border: oklch(0.34 0.02 260);
   --sidebar-ring: oklch(0.53 0.18 260);
-  --font-sans: Inter, sans-serif;
+  --font-sans: 'Inter Variable', Inter, sans-serif;
   --font-serif: Source Serif 4, serif;
-  --font-mono: JetBrains Mono, monospace;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', Consolas, 'Liberation Mono', monospace;
   --radius: 0.75rem;
   --shadow: 0 8px 24px 0px rgba(0, 0, 0, 0.5);
   --shadow-md: 0 8px 24px 0px rgba(0, 0, 0, 0.5);
@@ -611,9 +614,9 @@ tr:has(> td > [data-single-output-batch]) > td { padding-bottom: calc(0.75rem + 
   --sidebar-accent-foreground: var(--foreground);
   --sidebar-border: oklch(0.85 0.01 70);
   --sidebar-ring: oklch(0.7686 0.1647 70.0804);
-  --font-sans: Inter, sans-serif;
+  --font-sans: 'Inter Variable', Inter, sans-serif;
   --font-serif: Source Serif 4, serif;
-  --font-mono: JetBrains Mono, monospace;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', Consolas, 'Liberation Mono', monospace;
   --radius: 0.75rem;
   --shadow-2xs: 0 1px 3px 0px rgba(234, 88, 12, 0.04);
   --shadow-xs: 0 1px 3px 0px rgba(234, 88, 12, 0.04);
@@ -666,9 +669,9 @@ tr:has(> td > [data-single-output-batch]) > td { padding-bottom: calc(0.75rem + 
   --sidebar-accent-foreground: var(--foreground);
   --sidebar-border: oklch(0.34 0.02 70);
   --sidebar-ring: oklch(0.7686 0.1647 70.0804);
-  --font-sans: Inter, sans-serif;
+  --font-sans: 'Inter Variable', Inter, sans-serif;
   --font-serif: Source Serif 4, serif;
-  --font-mono: JetBrains Mono, monospace;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', Consolas, 'Liberation Mono', monospace;
   --radius: 0.75rem;
   --shadow-2xs: 0 1px 3px 0px rgba(0, 0, 0, 0.3);
   --shadow-xs: 0 1px 3px 0px rgba(0, 0, 0, 0.3);
@@ -1317,9 +1320,9 @@ tr:has(> td > [data-single-output-batch]) > td { padding-bottom: calc(0.75rem + 
   --sidebar-accent-foreground: var(--foreground);
   --sidebar-border: oklch(0.85 0.02 240);
   --sidebar-ring: var(--primary);
-  --font-sans: 'Inter', 'SF Pro Display', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: 'Inter Variable', Inter, 'SF Pro Display', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --font-serif: 'SF Pro Display', ui-serif, Georgia, Cambria, serif;
-  --font-mono: 'SF Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-mono: 'SF Mono', 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --radius: 0.75rem;
   --shadow-2xs: 0 1px 3px 0px rgba(0, 100, 255, 0.05);
   --shadow-xs: 0 1px 3px 0px rgba(0, 100, 255, 0.05);
@@ -1367,9 +1370,9 @@ tr:has(> td > [data-single-output-batch]) > td { padding-bottom: calc(0.75rem + 
   --sidebar-accent-foreground: var(--foreground);
   --sidebar-border: oklch(0.26 0.08 240);
   --sidebar-ring: oklch(0.7 0.25 205);
-  --font-sans: 'Inter', 'SF Pro Display', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: 'Inter Variable', Inter, 'SF Pro Display', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --font-serif: 'SF Pro Display', ui-serif, Georgia, Cambria, serif;
-  --font-mono: 'SF Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-mono: 'SF Mono', 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --radius: 0.75rem;
   --shadow-2xs: 0 1px 3px 0px rgba(0, 0, 0, 0.3);
   --shadow-xs: 0 1px 3px 0px rgba(0, 0, 0, 0.3);

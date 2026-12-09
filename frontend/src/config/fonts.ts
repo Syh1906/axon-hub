@@ -5,7 +5,7 @@
  *
  * 📝 How to Add a New Font (Tailwind v4+):
  * 1. Add the font name to the matching list below.
- * 2. Update the `<link>` tag in 'index.html' to include the new font from Google Fonts (or any other source).
+ * 2. Load its stylesheet in index.css (bundled fonts) or index.html (external fonts).
  * 3. Add the corresponding font-family stack to `fontStacks`.
  */
 
@@ -20,13 +20,13 @@ export const monoFonts = ['jetbrains-mono', 'fira-code', 'system', 'theme'] as c
 
 /** Font-family stack for each named font ('system' / 'theme' are handled separately). */
 export const fontStacks: Record<string, string> = {
-  inter: "'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Noto Sans', sans-serif",
+  inter: "'Inter Variable', 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Noto Sans', sans-serif",
   manrope: "'Manrope', ui-sans-serif, system-ui, sans-serif",
   montserrat: "'Montserrat', ui-sans-serif, system-ui, sans-serif",
   'open-sans': "'Open Sans', ui-sans-serif, system-ui, sans-serif",
   'source-serif-4': "'Source Serif 4', ui-serif, Georgia, Cambria, 'Times New Roman', Times, serif",
   georgia: "Georgia, Cambria, 'Times New Roman', Times, serif",
-  'jetbrains-mono': "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
+  'jetbrains-mono': "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
   'fira-code': "'Fira Code', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
 };
 
