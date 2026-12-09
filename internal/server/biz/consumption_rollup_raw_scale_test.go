@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -18,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
 
-	stdsql "database/sql"
 	entsql "entgo.io/ent/dialect/sql"
 
 	"github.com/looplj/axonhub/internal/ent"
@@ -214,7 +214,7 @@ type consumptionRawColdRead struct {
 	SQLWrites         int     `json:"sql_writes"`
 }
 
-func newConsumptionRawLedgerFixture(t *testing.T, report *consumptionRawEvidence) (*consumptionFixture, *stdsql.DB) {
+func newConsumptionRawLedgerFixture(t *testing.T, report *consumptionRawEvidence) (*consumptionFixture, *sql.DB) {
 	t.Helper()
 	dsn := os.Getenv("AXONHUB_TEST_PG_DSN")
 	require.NotEmpty(t, dsn)
@@ -277,7 +277,7 @@ func seedConsumptionRawIdentities(t *testing.T, f *consumptionFixture) ([]int, [
 	return channels, groups, keys
 }
 
-func seedConsumptionRawLedger(t *testing.T, ctx context.Context, pool *stdsql.DB, project int, channels, keys []int, first time.Time, currentSeconds int, counts consumptionRawCounts) {
+func seedConsumptionRawLedger(t *testing.T, ctx context.Context, pool *sql.DB, project int, channels, keys []int, first time.Time, currentSeconds int, counts consumptionRawCounts) {
 	t.Helper()
 	array := func(ids []int) string {
 		values := make([]string, len(ids))
@@ -437,7 +437,7 @@ func checkConsumptionRawTotals(t *testing.T, result *ConsumptionResult, expected
 	require.Equal(t, counts.Requests, requests)
 }
 
-func collectConsumptionRawStorage(t *testing.T, ctx context.Context, pool *stdsql.DB) []consumptionRawStorage {
+func collectConsumptionRawStorage(t *testing.T, ctx context.Context, pool *sql.DB) []consumptionRawStorage {
 	t.Helper()
 	var result []consumptionRawStorage
 	for _, table := range []string{"requests", "request_executions", "usage_logs", "statistics_revisions", "consumption_snapshots", "consumption_rollups", "consumption_rollup_days", "consumption_rollup_rows"} {

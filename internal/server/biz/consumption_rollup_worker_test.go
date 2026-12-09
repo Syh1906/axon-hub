@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 
-	stdsql "database/sql"
 	entsql "entgo.io/ent/dialect/sql"
 
 	"github.com/looplj/axonhub/internal/authz"
@@ -425,7 +425,7 @@ func workerTestReplica(t *testing.T, f *consumptionFixture) *ConsumptionService 
 	t.Helper()
 	db := f.client.Driver().(*entsql.Driver).DB()
 	var namespace string
-	var pool *stdsql.DB
+	var pool *sql.DB
 	switch f.client.Driver().Dialect() {
 	case dialect.Postgres:
 		require.NoError(t, db.QueryRowContext(t.Context(), "SELECT current_schema()").Scan(&namespace))
@@ -438,7 +438,7 @@ func workerTestReplica(t *testing.T, f *consumptionFixture) *ConsumptionService 
 		config, err := mysql.ParseDSN(os.Getenv("AXONHUB_TEST_MYSQL_DSN"))
 		require.NoError(t, err)
 		config.DBName = namespace
-		pool, err = stdsql.Open("mysql", config.FormatDSN())
+		pool, err = sql.Open("mysql", config.FormatDSN())
 		require.NoError(t, err)
 	default:
 		t.Fatal("replica acceptance requires PostgreSQL or MySQL")

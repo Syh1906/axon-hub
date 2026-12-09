@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"slices"
@@ -18,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
 
-	stdsql "database/sql"
 	entsql "entgo.io/ent/dialect/sql"
 
 	"github.com/looplj/axonhub/internal/authz"
@@ -202,7 +202,7 @@ func TestConsumptionRollupUpgrade(t *testing.T) {
 	}
 }
 
-func newConsumptionRollupUpgradeDatabase(t *testing.T, dbDialect string) *stdsql.DB {
+func newConsumptionRollupUpgradeDatabase(t *testing.T, dbDialect string) *sql.DB {
 	t.Helper()
 	if dbDialect == dialect.SQLite {
 		_, raw, err := openDB("sqlite3", "file:rollup_upgrade_"+uuid.NewString()+"?mode=memory&cache=shared", 1, 1, 0, 0)
@@ -219,7 +219,7 @@ func newConsumptionRollupUpgradeDatabase(t *testing.T, dbDialect string) *stdsql
 		t.Skip(envVar + " not set")
 	}
 	name := "rollup_upgrade_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	var admin, raw *stdsql.DB
+	var admin, raw *sql.DB
 	var drop string
 	if dbDialect == dialect.Postgres {
 		config, err := pgx.ParseConfig(dsn)
@@ -234,14 +234,14 @@ func newConsumptionRollupUpgradeDatabase(t *testing.T, dbDialect string) *stdsql
 	} else {
 		config, err := mysql.ParseDSN(dsn)
 		require.NoError(t, err)
-		admin, err = stdsql.Open("mysql", config.FormatDSN())
+		admin, err = sql.Open("mysql", config.FormatDSN())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, admin.Close()) })
 		_, err = admin.ExecContext(t.Context(), "CREATE DATABASE `"+name+"` CHARACTER SET utf8mb4")
 		require.NoError(t, err)
 		drop = "DROP DATABASE `" + name + "`"
 		config.DBName, config.ParseTime = name, true
-		raw, err = stdsql.Open("mysql", config.FormatDSN())
+		raw, err = sql.Open("mysql", config.FormatDSN())
 		require.NoError(t, err)
 	}
 	t.Cleanup(func() {
