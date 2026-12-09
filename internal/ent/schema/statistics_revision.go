@@ -3,6 +3,7 @@ package schema
 import (
 	"entgo.io/contrib/entgql"
 	"entgo.io/ent"
+	"entgo.io/ent/dialect"
 	"entgo.io/ent/schema"
 	"entgo.io/ent/schema/field"
 	"entgo.io/ent/schema/index"
@@ -17,8 +18,10 @@ type StatisticsRevision struct{ ent.Schema }
 func (StatisticsRevision) Fields() []ent.Field {
 	return []ent.Field{
 		field.Int("project_id").Immutable(),
-		field.Time("occurred_at").Immutable(),
+		field.Time("occurred_at").SchemaType(map[string]string{dialect.MySQL: "datetime(6)"}).Immutable(),
 		field.String("version").MaxLen(36),
+		// Only project metadata rows carry the per-dimension versions. Older writers update version alone.
+		field.JSON("metadata_versions", map[string]string{}).Optional(),
 	}
 }
 

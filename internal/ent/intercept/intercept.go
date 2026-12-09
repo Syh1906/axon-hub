@@ -25,6 +25,9 @@ import (
 	"github.com/looplj/axonhub/internal/ent/channeloverridetemplate"
 	"github.com/looplj/axonhub/internal/ent/channelprobe"
 	"github.com/looplj/axonhub/internal/ent/channelupstreamstatus"
+	"github.com/looplj/axonhub/internal/ent/consumptionrollup"
+	"github.com/looplj/axonhub/internal/ent/consumptionrollupday"
+	"github.com/looplj/axonhub/internal/ent/consumptionrolluprow"
 	"github.com/looplj/axonhub/internal/ent/consumptionsnapshot"
 	"github.com/looplj/axonhub/internal/ent/datastorage"
 	"github.com/looplj/axonhub/internal/ent/geminicache"
@@ -566,6 +569,87 @@ func (f TraverseChannelUpstreamStatus) Traverse(ctx context.Context, q ent.Query
 		return f(ctx, q)
 	}
 	return fmt.Errorf("unexpected query type %T. expect *ent.ChannelUpstreamStatusQuery", q)
+}
+
+// The ConsumptionRollupFunc type is an adapter to allow the use of ordinary function as a Querier.
+type ConsumptionRollupFunc func(context.Context, *ent.ConsumptionRollupQuery) (ent.Value, error)
+
+// Query calls f(ctx, q).
+func (f ConsumptionRollupFunc) Query(ctx context.Context, q ent.Query) (ent.Value, error) {
+	if q, ok := q.(*ent.ConsumptionRollupQuery); ok {
+		return f(ctx, q)
+	}
+	return nil, fmt.Errorf("unexpected query type %T. expect *ent.ConsumptionRollupQuery", q)
+}
+
+// The TraverseConsumptionRollup type is an adapter to allow the use of ordinary function as Traverser.
+type TraverseConsumptionRollup func(context.Context, *ent.ConsumptionRollupQuery) error
+
+// Intercept is a dummy implementation of Intercept that returns the next Querier in the pipeline.
+func (f TraverseConsumptionRollup) Intercept(next ent.Querier) ent.Querier {
+	return next
+}
+
+// Traverse calls f(ctx, q).
+func (f TraverseConsumptionRollup) Traverse(ctx context.Context, q ent.Query) error {
+	if q, ok := q.(*ent.ConsumptionRollupQuery); ok {
+		return f(ctx, q)
+	}
+	return fmt.Errorf("unexpected query type %T. expect *ent.ConsumptionRollupQuery", q)
+}
+
+// The ConsumptionRollupDayFunc type is an adapter to allow the use of ordinary function as a Querier.
+type ConsumptionRollupDayFunc func(context.Context, *ent.ConsumptionRollupDayQuery) (ent.Value, error)
+
+// Query calls f(ctx, q).
+func (f ConsumptionRollupDayFunc) Query(ctx context.Context, q ent.Query) (ent.Value, error) {
+	if q, ok := q.(*ent.ConsumptionRollupDayQuery); ok {
+		return f(ctx, q)
+	}
+	return nil, fmt.Errorf("unexpected query type %T. expect *ent.ConsumptionRollupDayQuery", q)
+}
+
+// The TraverseConsumptionRollupDay type is an adapter to allow the use of ordinary function as Traverser.
+type TraverseConsumptionRollupDay func(context.Context, *ent.ConsumptionRollupDayQuery) error
+
+// Intercept is a dummy implementation of Intercept that returns the next Querier in the pipeline.
+func (f TraverseConsumptionRollupDay) Intercept(next ent.Querier) ent.Querier {
+	return next
+}
+
+// Traverse calls f(ctx, q).
+func (f TraverseConsumptionRollupDay) Traverse(ctx context.Context, q ent.Query) error {
+	if q, ok := q.(*ent.ConsumptionRollupDayQuery); ok {
+		return f(ctx, q)
+	}
+	return fmt.Errorf("unexpected query type %T. expect *ent.ConsumptionRollupDayQuery", q)
+}
+
+// The ConsumptionRollupRowFunc type is an adapter to allow the use of ordinary function as a Querier.
+type ConsumptionRollupRowFunc func(context.Context, *ent.ConsumptionRollupRowQuery) (ent.Value, error)
+
+// Query calls f(ctx, q).
+func (f ConsumptionRollupRowFunc) Query(ctx context.Context, q ent.Query) (ent.Value, error) {
+	if q, ok := q.(*ent.ConsumptionRollupRowQuery); ok {
+		return f(ctx, q)
+	}
+	return nil, fmt.Errorf("unexpected query type %T. expect *ent.ConsumptionRollupRowQuery", q)
+}
+
+// The TraverseConsumptionRollupRow type is an adapter to allow the use of ordinary function as Traverser.
+type TraverseConsumptionRollupRow func(context.Context, *ent.ConsumptionRollupRowQuery) error
+
+// Intercept is a dummy implementation of Intercept that returns the next Querier in the pipeline.
+func (f TraverseConsumptionRollupRow) Intercept(next ent.Querier) ent.Querier {
+	return next
+}
+
+// Traverse calls f(ctx, q).
+func (f TraverseConsumptionRollupRow) Traverse(ctx context.Context, q ent.Query) error {
+	if q, ok := q.(*ent.ConsumptionRollupRowQuery); ok {
+		return f(ctx, q)
+	}
+	return fmt.Errorf("unexpected query type %T. expect *ent.ConsumptionRollupRowQuery", q)
 }
 
 // The ConsumptionSnapshotFunc type is an adapter to allow the use of ordinary function as a Querier.
@@ -1280,6 +1364,12 @@ func NewQuery(q ent.Query) (Query, error) {
 		return &query[*ent.ChannelProbeQuery, predicate.ChannelProbe, channelprobe.OrderOption]{typ: ent.TypeChannelProbe, tq: q}, nil
 	case *ent.ChannelUpstreamStatusQuery:
 		return &query[*ent.ChannelUpstreamStatusQuery, predicate.ChannelUpstreamStatus, channelupstreamstatus.OrderOption]{typ: ent.TypeChannelUpstreamStatus, tq: q}, nil
+	case *ent.ConsumptionRollupQuery:
+		return &query[*ent.ConsumptionRollupQuery, predicate.ConsumptionRollup, consumptionrollup.OrderOption]{typ: ent.TypeConsumptionRollup, tq: q}, nil
+	case *ent.ConsumptionRollupDayQuery:
+		return &query[*ent.ConsumptionRollupDayQuery, predicate.ConsumptionRollupDay, consumptionrollupday.OrderOption]{typ: ent.TypeConsumptionRollupDay, tq: q}, nil
+	case *ent.ConsumptionRollupRowQuery:
+		return &query[*ent.ConsumptionRollupRowQuery, predicate.ConsumptionRollupRow, consumptionrolluprow.OrderOption]{typ: ent.TypeConsumptionRollupRow, tq: q}, nil
 	case *ent.ConsumptionSnapshotQuery:
 		return &query[*ent.ConsumptionSnapshotQuery, predicate.ConsumptionSnapshot, consumptionsnapshot.OrderOption]{typ: ent.TypeConsumptionSnapshot, tq: q}, nil
 	case *ent.DataStorageQuery:

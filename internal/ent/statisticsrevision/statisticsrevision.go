@@ -18,6 +18,8 @@ const (
 	FieldOccurredAt = "occurred_at"
 	// FieldVersion holds the string denoting the version field in the database.
 	FieldVersion = "version"
+	// FieldMetadataVersions holds the string denoting the metadata_versions field in the database.
+	FieldMetadataVersions = "metadata_versions"
 	// Table holds the table name of the statisticsrevision in the database.
 	Table = "statistics_revisions"
 )
@@ -28,6 +30,7 @@ var Columns = []string{
 	FieldProjectID,
 	FieldOccurredAt,
 	FieldVersion,
+	FieldMetadataVersions,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).

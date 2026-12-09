@@ -23,6 +23,9 @@ import (
 	"github.com/looplj/axonhub/internal/ent/channeloverridetemplate"
 	"github.com/looplj/axonhub/internal/ent/channelprobe"
 	"github.com/looplj/axonhub/internal/ent/channelupstreamstatus"
+	"github.com/looplj/axonhub/internal/ent/consumptionrollup"
+	"github.com/looplj/axonhub/internal/ent/consumptionrollupday"
+	"github.com/looplj/axonhub/internal/ent/consumptionrolluprow"
 	"github.com/looplj/axonhub/internal/ent/consumptionsnapshot"
 	"github.com/looplj/axonhub/internal/ent/datastorage"
 	"github.com/looplj/axonhub/internal/ent/geminicache"
@@ -634,6 +637,111 @@ func init() {
 	channelupstreamstatusDescConfigFingerprint := channelupstreamstatusFields[2].Descriptor()
 	// channelupstreamstatus.ConfigFingerprintValidator is a validator for the "config_fingerprint" field. It is called by the builders before save.
 	channelupstreamstatus.ConfigFingerprintValidator = channelupstreamstatusDescConfigFingerprint.Validators[0].(func(string) error)
+	consumptionrollup.Policy = privacy.NewPolicies(schema.ConsumptionRollup{})
+	consumptionrollup.Hooks[0] = func(next ent.Mutator) ent.Mutator {
+		return ent.MutateFunc(func(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+			if err := consumptionrollup.Policy.EvalMutation(ctx, m); err != nil {
+				return nil, err
+			}
+			return next.Mutate(ctx, m)
+		})
+	}
+	consumptionrollupFields := schema.ConsumptionRollup{}.Fields()
+	_ = consumptionrollupFields
+	// consumptionrollupDescKey is the schema descriptor for key field.
+	consumptionrollupDescKey := consumptionrollupFields[0].Descriptor()
+	// consumptionrollup.KeyValidator is a validator for the "key" field. It is called by the builders before save.
+	consumptionrollup.KeyValidator = consumptionrollupDescKey.Validators[0].(func(string) error)
+	// consumptionrollupDescDimension is the schema descriptor for dimension field.
+	consumptionrollupDescDimension := consumptionrollupFields[3].Descriptor()
+	// consumptionrollup.DimensionValidator is a validator for the "dimension" field. It is called by the builders before save.
+	consumptionrollup.DimensionValidator = consumptionrollupDescDimension.Validators[0].(func(string) error)
+	// consumptionrollupDescMetric is the schema descriptor for metric field.
+	consumptionrollupDescMetric := consumptionrollupFields[4].Descriptor()
+	// consumptionrollup.MetricValidator is a validator for the "metric" field. It is called by the builders before save.
+	consumptionrollup.MetricValidator = consumptionrollupDescMetric.Validators[0].(func(string) error)
+	// consumptionrollupDescTimezone is the schema descriptor for timezone field.
+	consumptionrollupDescTimezone := consumptionrollupFields[6].Descriptor()
+	// consumptionrollup.TimezoneValidator is a validator for the "timezone" field. It is called by the builders before save.
+	consumptionrollup.TimezoneValidator = consumptionrollupDescTimezone.Validators[0].(func(string) error)
+	// consumptionrollupDescCurrency is the schema descriptor for currency field.
+	consumptionrollupDescCurrency := consumptionrollupFields[7].Descriptor()
+	// consumptionrollup.CurrencyValidator is a validator for the "currency" field. It is called by the builders before save.
+	consumptionrollup.CurrencyValidator = consumptionrollupDescCurrency.Validators[0].(func(string) error)
+	// consumptionrollupDescRevision is the schema descriptor for revision field.
+	consumptionrollupDescRevision := consumptionrollupFields[8].Descriptor()
+	// consumptionrollup.DefaultRevision holds the default value on creation for the revision field.
+	consumptionrollup.DefaultRevision = consumptionrollupDescRevision.Default.(string)
+	// consumptionrollup.RevisionValidator is a validator for the "revision" field. It is called by the builders before save.
+	consumptionrollup.RevisionValidator = consumptionrollupDescRevision.Validators[0].(func(string) error)
+	// consumptionrollupDescResolvedAt is the schema descriptor for resolved_at field.
+	consumptionrollupDescResolvedAt := consumptionrollupFields[9].Descriptor()
+	// consumptionrollup.DefaultResolvedAt holds the default value on creation for the resolved_at field.
+	consumptionrollup.DefaultResolvedAt = consumptionrollupDescResolvedAt.Default.(func() time.Time)
+	// consumptionrollupDescReadyDays is the schema descriptor for ready_days field.
+	consumptionrollupDescReadyDays := consumptionrollupFields[10].Descriptor()
+	// consumptionrollup.DefaultReadyDays holds the default value on creation for the ready_days field.
+	consumptionrollup.DefaultReadyDays = consumptionrollupDescReadyDays.Default.(int)
+	// consumptionrollupDescTotalDays is the schema descriptor for total_days field.
+	consumptionrollupDescTotalDays := consumptionrollupFields[11].Descriptor()
+	// consumptionrollup.DefaultTotalDays holds the default value on creation for the total_days field.
+	consumptionrollup.DefaultTotalDays = consumptionrollupDescTotalDays.Default.(int)
+	// consumptionrollupDescNextCheck is the schema descriptor for next_check field.
+	consumptionrollupDescNextCheck := consumptionrollupFields[12].Descriptor()
+	// consumptionrollup.DefaultNextCheck holds the default value on creation for the next_check field.
+	consumptionrollup.DefaultNextCheck = consumptionrollupDescNextCheck.Default.(func() time.Time)
+	// consumptionrollupDescLastRequestedAt is the schema descriptor for last_requested_at field.
+	consumptionrollupDescLastRequestedAt := consumptionrollupFields[13].Descriptor()
+	// consumptionrollup.DefaultLastRequestedAt holds the default value on creation for the last_requested_at field.
+	consumptionrollup.DefaultLastRequestedAt = consumptionrollupDescLastRequestedAt.Default.(func() time.Time)
+	// consumptionrollupDescLeaseUntil is the schema descriptor for lease_until field.
+	consumptionrollupDescLeaseUntil := consumptionrollupFields[14].Descriptor()
+	// consumptionrollup.DefaultLeaseUntil holds the default value on creation for the lease_until field.
+	consumptionrollup.DefaultLeaseUntil = consumptionrollupDescLeaseUntil.Default.(func() time.Time)
+	// consumptionrollupDescLeaseToken is the schema descriptor for lease_token field.
+	consumptionrollupDescLeaseToken := consumptionrollupFields[15].Descriptor()
+	// consumptionrollup.DefaultLeaseToken holds the default value on creation for the lease_token field.
+	consumptionrollup.DefaultLeaseToken = consumptionrollupDescLeaseToken.Default.(string)
+	// consumptionrollup.LeaseTokenValidator is a validator for the "lease_token" field. It is called by the builders before save.
+	consumptionrollup.LeaseTokenValidator = consumptionrollupDescLeaseToken.Validators[0].(func(string) error)
+	consumptionrollupday.Policy = privacy.NewPolicies(schema.ConsumptionRollupDay{})
+	consumptionrollupday.Hooks[0] = func(next ent.Mutator) ent.Mutator {
+		return ent.MutateFunc(func(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+			if err := consumptionrollupday.Policy.EvalMutation(ctx, m); err != nil {
+				return nil, err
+			}
+			return next.Mutate(ctx, m)
+		})
+	}
+	consumptionrollupdayFields := schema.ConsumptionRollupDay{}.Fields()
+	_ = consumptionrollupdayFields
+	// consumptionrollupdayDescRevision is the schema descriptor for revision field.
+	consumptionrollupdayDescRevision := consumptionrollupdayFields[2].Descriptor()
+	// consumptionrollupday.RevisionValidator is a validator for the "revision" field. It is called by the builders before save.
+	consumptionrollupday.RevisionValidator = consumptionrollupdayDescRevision.Validators[0].(func(string) error)
+	consumptionrolluprow.Policy = privacy.NewPolicies(schema.ConsumptionRollupRow{})
+	consumptionrolluprow.Hooks[0] = func(next ent.Mutator) ent.Mutator {
+		return ent.MutateFunc(func(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+			if err := consumptionrolluprow.Policy.EvalMutation(ctx, m); err != nil {
+				return nil, err
+			}
+			return next.Mutate(ctx, m)
+		})
+	}
+	consumptionrolluprowFields := schema.ConsumptionRollupRow{}.Fields()
+	_ = consumptionrolluprowFields
+	// consumptionrolluprowDescEntityKey is the schema descriptor for entity_key field.
+	consumptionrolluprowDescEntityKey := consumptionrolluprowFields[1].Descriptor()
+	// consumptionrolluprow.EntityKeyValidator is a validator for the "entity_key" field. It is called by the builders before save.
+	consumptionrolluprow.EntityKeyValidator = consumptionrolluprowDescEntityKey.Validators[0].(func(string) error)
+	// consumptionrolluprowDescEntityID is the schema descriptor for entity_id field.
+	consumptionrolluprowDescEntityID := consumptionrolluprowFields[2].Descriptor()
+	// consumptionrolluprow.DefaultEntityID holds the default value on creation for the entity_id field.
+	consumptionrolluprow.DefaultEntityID = consumptionrolluprowDescEntityID.Default.(int)
+	// consumptionrolluprowDescName is the schema descriptor for name field.
+	consumptionrolluprowDescName := consumptionrolluprowFields[6].Descriptor()
+	// consumptionrolluprow.DefaultName holds the default value on creation for the name field.
+	consumptionrolluprow.DefaultName = consumptionrolluprowDescName.Default.(string)
 	consumptionsnapshot.Policy = privacy.NewPolicies(schema.ConsumptionSnapshot{})
 	consumptionsnapshot.Hooks[0] = func(next ent.Mutator) ent.Mutator {
 		return ent.MutateFunc(func(ctx context.Context, m ent.Mutation) (ent.Value, error) {

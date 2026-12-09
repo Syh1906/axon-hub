@@ -605,25 +605,117 @@ var (
 			},
 		},
 	}
+	// ConsumptionRollupsColumns holds the columns for the "consumption_rollups" table.
+	ConsumptionRollupsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "key", Type: field.TypeString, Size: 64},
+		{Name: "project_id", Type: field.TypeInt},
+		{Name: "group_ref", Type: field.TypeInt, Nullable: true},
+		{Name: "dimension", Type: field.TypeString, Size: 24},
+		{Name: "metric", Type: field.TypeString, Size: 12},
+		{Name: "omit_performance", Type: field.TypeBool},
+		{Name: "timezone", Type: field.TypeString, Size: 128},
+		{Name: "currency", Type: field.TypeString, Size: 16},
+		{Name: "revision", Type: field.TypeString, Size: 64, Default: ""},
+		{Name: "resolved_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(6)"}},
+		{Name: "ready_days", Type: field.TypeInt, Default: 0},
+		{Name: "total_days", Type: field.TypeInt, Default: 0},
+		{Name: "next_check", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(6)"}},
+		{Name: "last_requested_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(6)"}},
+		{Name: "lease_until", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(6)"}},
+		{Name: "lease_token", Type: field.TypeString, Size: 36, Default: ""},
+	}
+	// ConsumptionRollupsTable holds the schema information for the "consumption_rollups" table.
+	ConsumptionRollupsTable = &schema.Table{
+		Name:       "consumption_rollups",
+		Columns:    ConsumptionRollupsColumns,
+		PrimaryKey: []*schema.Column{ConsumptionRollupsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "consumption_rollups_by_key",
+				Unique:  true,
+				Columns: []*schema.Column{ConsumptionRollupsColumns[1]},
+			},
+			{
+				Name:    "consumption_rollups_by_due",
+				Unique:  false,
+				Columns: []*schema.Column{ConsumptionRollupsColumns[13], ConsumptionRollupsColumns[15]},
+			},
+		},
+	}
+	// ConsumptionRollupDaysColumns holds the columns for the "consumption_rollup_days" table.
+	ConsumptionRollupDaysColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "rollup_id", Type: field.TypeInt},
+		{Name: "start", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(6)"}},
+		{Name: "revision", Type: field.TypeString, Size: 192},
+		{Name: "payload", Type: field.TypeBytes, SchemaType: map[string]string{"mysql": "longblob"}},
+	}
+	// ConsumptionRollupDaysTable holds the schema information for the "consumption_rollup_days" table.
+	ConsumptionRollupDaysTable = &schema.Table{
+		Name:       "consumption_rollup_days",
+		Columns:    ConsumptionRollupDaysColumns,
+		PrimaryKey: []*schema.Column{ConsumptionRollupDaysColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "consumption_rollup_days_by_start",
+				Unique:  true,
+				Columns: []*schema.Column{ConsumptionRollupDaysColumns[1], ConsumptionRollupDaysColumns[2]},
+			},
+		},
+	}
+	// ConsumptionRollupRowsColumns holds the columns for the "consumption_rollup_rows" table.
+	ConsumptionRollupRowsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "rollup_id", Type: field.TypeInt},
+		{Name: "entity_key", Type: field.TypeString, Size: 64},
+		{Name: "entity_id", Type: field.TypeInt, Default: 0},
+		{Name: "search_terms", Type: field.TypeJSON, Nullable: true},
+		{Name: "group_ref", Type: field.TypeInt, Nullable: true},
+		{Name: "summary", Type: field.TypeBytes, Nullable: true, SchemaType: map[string]string{"mysql": "longblob"}},
+		{Name: "name", Type: field.TypeString, Size: 2147483647, Default: ""},
+		{Name: "sort_cost", Type: field.TypeFloat64, Nullable: true},
+		{Name: "rank_position", Type: field.TypeInt},
+		{Name: "payload", Type: field.TypeBytes, SchemaType: map[string]string{"mysql": "longblob"}},
+		{Name: "accumulator", Type: field.TypeBytes, SchemaType: map[string]string{"mysql": "longblob"}},
+	}
+	// ConsumptionRollupRowsTable holds the schema information for the "consumption_rollup_rows" table.
+	ConsumptionRollupRowsTable = &schema.Table{
+		Name:       "consumption_rollup_rows",
+		Columns:    ConsumptionRollupRowsColumns,
+		PrimaryKey: []*schema.Column{ConsumptionRollupRowsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "consumption_rollup_rows_by_entity",
+				Unique:  true,
+				Columns: []*schema.Column{ConsumptionRollupRowsColumns[1], ConsumptionRollupRowsColumns[2]},
+			},
+			{
+				Name:    "consumption_rollup_rows_by_rank",
+				Unique:  false,
+				Columns: []*schema.Column{ConsumptionRollupRowsColumns[1], ConsumptionRollupRowsColumns[9]},
+			},
+		},
+	}
 	// ConsumptionSnapshotsColumns holds the columns for the "consumption_snapshots" table.
 	ConsumptionSnapshotsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
 		{Name: "cache_key", Type: field.TypeString, Size: 64},
 		{Name: "project_id", Type: field.TypeInt},
-		{Name: "range_start", Type: field.TypeTime},
-		{Name: "range_end", Type: field.TypeTime},
-		{Name: "generated_at", Type: field.TypeTime},
+		{Name: "range_start", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(6)"}},
+		{Name: "range_end", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(6)"}},
+		{Name: "generated_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(6)"}},
 		{Name: "source_version", Type: field.TypeString, Size: 64, Default: ""},
 		{Name: "snapshot_version", Type: field.TypeString, Size: 64, Default: ""},
 		{Name: "payload", Type: field.TypeBytes, Nullable: true, SchemaType: map[string]string{"mysql": "longblob"}},
 		{Name: "query", Type: field.TypeBytes, Nullable: true},
-		{Name: "requested_at", Type: field.TypeTime},
-		{Name: "lease_until", Type: field.TypeTime},
+		{Name: "requested_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(6)"}},
+		{Name: "lease_until", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(6)"}},
 		{Name: "lease_token", Type: field.TypeString, Size: 36, Default: ""},
 		{Name: "pending", Type: field.TypeBool, Default: true},
 		{Name: "failed", Type: field.TypeBool, Default: false},
 		{Name: "fingerprint", Type: field.TypeString, Size: 64, Default: ""},
-		{Name: "checked_at", Type: field.TypeTime},
+		{Name: "checked_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(6)"}},
 	}
 	// ConsumptionSnapshotsTable holds the schema information for the "consumption_snapshots" table.
 	ConsumptionSnapshotsTable = &schema.Table{
@@ -1328,8 +1420,9 @@ var (
 	StatisticsRevisionsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
 		{Name: "project_id", Type: field.TypeInt},
-		{Name: "occurred_at", Type: field.TypeTime},
+		{Name: "occurred_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(6)"}},
 		{Name: "version", Type: field.TypeString, Size: 36},
+		{Name: "metadata_versions", Type: field.TypeJSON, Nullable: true},
 	}
 	// StatisticsRevisionsTable holds the schema information for the "statistics_revisions" table.
 	StatisticsRevisionsTable = &schema.Table{
@@ -1789,6 +1882,9 @@ var (
 		ChannelOverrideTemplatesTable,
 		ChannelProbesTable,
 		ChannelUpstreamStatusTable,
+		ConsumptionRollupsTable,
+		ConsumptionRollupDaysTable,
+		ConsumptionRollupRowsTable,
 		ConsumptionSnapshotsTable,
 		DataStoragesTable,
 		GeminiCachesTable,

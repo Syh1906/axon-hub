@@ -383,3 +383,31 @@ func TestGatewayMemoryConfiguration(t *testing.T) {
 		t.Fatal("negative capacity accepted")
 	}
 }
+
+func TestConsumptionReadRolloutConfiguration(t *testing.T) {
+	cfg, _, err := loadConfig(writeTestConfig(t, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Consumption.AllTimeReads.SiteChannels || cfg.Consumption.AllTimeReads.ProjectUsage || cfg.Consumption.AllTimeReads.OtherLeaderboards || cfg.Consumption.PauseRollupMaintenance {
+		t.Fatal("consumption must default to daily reads while background preparation remains enabled")
+	}
+	file := writeTestConfig(t, `
+consumption:
+  all_time_reads:
+    site_channels: true
+    project_usage: false
+    other_leaderboards: true
+  pause_rollup_maintenance: false
+`)
+	t.Setenv("AXONHUB_CONSUMPTION_ALL_TIME_READS_PROJECT_USAGE", "true")
+	t.Setenv("AXONHUB_CONSUMPTION_ALL_TIME_READS_OTHER_LEADERBOARDS", "false")
+	t.Setenv("AXONHUB_CONSUMPTION_PAUSE_ROLLUP_MAINTENANCE", "true")
+	cfg, _, err = loadConfig(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Consumption.AllTimeReads.SiteChannels || !cfg.Consumption.AllTimeReads.ProjectUsage || cfg.Consumption.AllTimeReads.OtherLeaderboards || !cfg.Consumption.PauseRollupMaintenance {
+		t.Fatalf("consumption read overrides not loaded independently: %+v", cfg.Consumption)
+	}
+}

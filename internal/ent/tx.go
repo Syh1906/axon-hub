@@ -46,6 +46,12 @@ type Tx struct {
 	ChannelProbe *ChannelProbeClient
 	// ChannelUpstreamStatus is the client for interacting with the ChannelUpstreamStatus builders.
 	ChannelUpstreamStatus *ChannelUpstreamStatusClient
+	// ConsumptionRollup is the client for interacting with the ConsumptionRollup builders.
+	ConsumptionRollup *ConsumptionRollupClient
+	// ConsumptionRollupDay is the client for interacting with the ConsumptionRollupDay builders.
+	ConsumptionRollupDay *ConsumptionRollupDayClient
+	// ConsumptionRollupRow is the client for interacting with the ConsumptionRollupRow builders.
+	ConsumptionRollupRow *ConsumptionRollupRowClient
 	// ConsumptionSnapshot is the client for interacting with the ConsumptionSnapshot builders.
 	ConsumptionSnapshot *ConsumptionSnapshotClient
 	// DataStorage is the client for interacting with the DataStorage builders.
@@ -244,6 +250,9 @@ func (tx *Tx) init() {
 	tx.ChannelOverrideTemplate = NewChannelOverrideTemplateClient(tx.config)
 	tx.ChannelProbe = NewChannelProbeClient(tx.config)
 	tx.ChannelUpstreamStatus = NewChannelUpstreamStatusClient(tx.config)
+	tx.ConsumptionRollup = NewConsumptionRollupClient(tx.config)
+	tx.ConsumptionRollupDay = NewConsumptionRollupDayClient(tx.config)
+	tx.ConsumptionRollupRow = NewConsumptionRollupRowClient(tx.config)
 	tx.ConsumptionSnapshot = NewConsumptionSnapshotClient(tx.config)
 	tx.DataStorage = NewDataStorageClient(tx.config)
 	tx.GeminiCache = NewGeminiCacheClient(tx.config)

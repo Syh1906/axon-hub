@@ -57,6 +57,15 @@ type ChannelProbe func(*sql.Selector)
 // ChannelUpstreamStatus is the predicate function for channelupstreamstatus builders.
 type ChannelUpstreamStatus func(*sql.Selector)
 
+// ConsumptionRollup is the predicate function for consumptionrollup builders.
+type ConsumptionRollup func(*sql.Selector)
+
+// ConsumptionRollupDay is the predicate function for consumptionrollupday builders.
+type ConsumptionRollupDay func(*sql.Selector)
+
+// ConsumptionRollupRow is the predicate function for consumptionrolluprow builders.
+type ConsumptionRollupRow func(*sql.Selector)
+
 // ConsumptionSnapshot is the predicate function for consumptionsnapshot builders.
 type ConsumptionSnapshot func(*sql.Selector)
 

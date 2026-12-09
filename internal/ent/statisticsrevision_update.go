@@ -42,6 +42,18 @@ func (_u *StatisticsRevisionUpdate) SetNillableVersion(v *string) *StatisticsRev
 	return _u
 }
 
+// SetMetadataVersions sets the "metadata_versions" field.
+func (_u *StatisticsRevisionUpdate) SetMetadataVersions(v map[string]string) *StatisticsRevisionUpdate {
+	_u.mutation.SetMetadataVersions(v)
+	return _u
+}
+
+// ClearMetadataVersions clears the value of the "metadata_versions" field.
+func (_u *StatisticsRevisionUpdate) ClearMetadataVersions() *StatisticsRevisionUpdate {
+	_u.mutation.ClearMetadataVersions()
+	return _u
+}
+
 // Mutation returns the StatisticsRevisionMutation object of the builder.
 func (_u *StatisticsRevisionUpdate) Mutation() *StatisticsRevisionMutation {
 	return _u.mutation
@@ -105,6 +117,12 @@ func (_u *StatisticsRevisionUpdate) sqlSave(ctx context.Context) (_node int, err
 	if value, ok := _u.mutation.Version(); ok {
 		_spec.SetField(statisticsrevision.FieldVersion, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.MetadataVersions(); ok {
+		_spec.SetField(statisticsrevision.FieldMetadataVersions, field.TypeJSON, value)
+	}
+	if _u.mutation.MetadataVersionsCleared() {
+		_spec.ClearField(statisticsrevision.FieldMetadataVersions, field.TypeJSON)
+	}
 	_spec.AddModifiers(_u.modifiers...)
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -138,6 +156,18 @@ func (_u *StatisticsRevisionUpdateOne) SetNillableVersion(v *string) *Statistics
 	if v != nil {
 		_u.SetVersion(*v)
 	}
+	return _u
+}
+
+// SetMetadataVersions sets the "metadata_versions" field.
+func (_u *StatisticsRevisionUpdateOne) SetMetadataVersions(v map[string]string) *StatisticsRevisionUpdateOne {
+	_u.mutation.SetMetadataVersions(v)
+	return _u
+}
+
+// ClearMetadataVersions clears the value of the "metadata_versions" field.
+func (_u *StatisticsRevisionUpdateOne) ClearMetadataVersions() *StatisticsRevisionUpdateOne {
+	_u.mutation.ClearMetadataVersions()
 	return _u
 }
 
@@ -233,6 +263,12 @@ func (_u *StatisticsRevisionUpdateOne) sqlSave(ctx context.Context) (_node *Stat
 	}
 	if value, ok := _u.mutation.Version(); ok {
 		_spec.SetField(statisticsrevision.FieldVersion, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.MetadataVersions(); ok {
+		_spec.SetField(statisticsrevision.FieldMetadataVersions, field.TypeJSON, value)
+	}
+	if _u.mutation.MetadataVersionsCleared() {
+		_spec.ClearField(statisticsrevision.FieldMetadataVersions, field.TypeJSON)
 	}
 	_spec.AddModifiers(_u.modifiers...)
 	_node = &StatisticsRevision{config: _u.config}

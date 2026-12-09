@@ -29,6 +29,7 @@ type ConsumptionService struct {
 	*AbstractService
 	client     *ent.Client
 	system     *SystemService
+	config     ConsumptionConfig
 	cache      xcache.Cache[*ConsumptionResult]
 	flight     *consumptionFlight
 	worker     *sync.Mutex
@@ -36,14 +37,16 @@ type ConsumptionService struct {
 	foreground *consumptionWritePressure
 	ready      *consumptionNotifications
 	rankings   *lru.Cache[string, consumptionRanking]
+	rollups    *consumptionRollupScheduler
 }
 
-func NewConsumptionService(client *ent.Client, system *SystemService, config xcache.Config) *ConsumptionService {
+func NewConsumptionService(client *ent.Client, system *SystemService, config xcache.Config, consumption ConsumptionConfig) *ConsumptionService {
 	client.EnableStatisticsTransactions()
-	s := &ConsumptionService{AbstractService: &AbstractService{db: client}, client: client, system: system, cache: xcache.NewFromConfig[*ConsumptionResult](config), flight: &consumptionFlight{}, worker: &sync.Mutex{}}
+	s := &ConsumptionService{AbstractService: &AbstractService{db: client}, client: client, system: system, config: consumption, cache: xcache.NewFromConfig[*ConsumptionResult](config), flight: &consumptionFlight{}, worker: &sync.Mutex{}}
 	s.rankings, _ = lru.New[string, consumptionRanking](8)
 	s.demand = &atomic.Int64{}
 	s.foreground = &consumptionWritePressure{}
+	s.rollups = newConsumptionRollupScheduler()
 	s.ready = &consumptionNotifications{waiting: map[string]*consumptionWait{}}
 	client.Use(s.snapshotInvalidation)
 	return s

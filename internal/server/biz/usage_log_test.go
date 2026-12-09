@@ -154,7 +154,7 @@ func TestUsageLogService_CreateUsageLog_WithPriceReferenceID(t *testing.T) {
 	require.NotNil(t, enabledCh.cachedModelPrices["gpt-4"])
 	require.Equal(t, "test-ref-123", enabledCh.cachedModelPrices["gpt-4"].ReferenceID)
 
-	NewConsumptionService(client, systemService, xcache.Config{})
+	NewConsumptionService(client, systemService, xcache.Config{}, ConsumptionConfig{})
 	svc := NewUsageLogService(client, systemService, channelService)
 
 	// Create usage log with price calculation

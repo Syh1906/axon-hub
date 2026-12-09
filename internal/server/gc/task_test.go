@@ -174,7 +174,7 @@ func TestCleanupTasksKeepExecutionStatisticsWhileRequestRetained(t *testing.T) {
 	client.UsageLog.Create().SetRequestID(req.ID).SetProjectID(proj.ID).SetChannelID(ch.ID).
 		SetModelID("gpt-4").SetCreatedAt(old).SetCompletionTokens(100).SetTotalTokens(100).SetTotalCost(2).SaveX(ctx)
 	statistics := func() biz.ConsumptionMetrics {
-		service := biz.NewConsumptionService(client, w.SystemService, xcache.Config{})
+		service := biz.NewConsumptionService(client, w.SystemService, xcache.Config{}, biz.ConsumptionConfig{})
 		result, err := service.Leaderboard(ctx, biz.ConsumptionFilter{
 			Dimension: biz.ConsumptionDimensionChannel, Metric: biz.ConsumptionMetricCost, Period: biz.ConsumptionPeriodAll,
 		})

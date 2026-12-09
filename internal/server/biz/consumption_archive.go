@@ -94,16 +94,17 @@ func (s *ConsumptionService) queryArchivedGroups(ctx context.Context, projectID 
 
 func mergeConsumptionGroups(live, archived []consumptionGroup) []consumptionGroup {
 	type key struct {
-		hour  int64
-		id    int
-		model string
+		hour    int64
+		id      int
+		project int
+		model   string
 	}
 	index := make(map[key]int, len(live))
 	for i, row := range live {
-		index[key{row.HourBucket, row.EntityID, row.Model}] = i
+		index[key{row.HourBucket, row.EntityID, row.SourceProjectID, row.Model}] = i
 	}
 	for _, row := range archived {
-		k := key{row.HourBucket, row.EntityID, row.Model}
+		k := key{row.HourBucket, row.EntityID, row.SourceProjectID, row.Model}
 		i, found := index[k]
 		if !found {
 			index[k] = len(live)

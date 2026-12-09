@@ -55,7 +55,7 @@ func TestConsumptionGraphQLScheduledRanges(t *testing.T) {
 		client.UsageLog.Create().SetProjectID(project.ID).SetRequestID(r.ID).SetAPIKeyID(key.ID).SetChannelID(channel.ID).SetModelID("model-a").
 			SetPromptTokens(100).SetCompletionTokens(100).SetTotalTokens(200).SetTotalCost(value.cost).SetCreatedAt(value.at.UTC()).SaveX(setup)
 	}
-	svc := biz.NewConsumptionService(client, system, xcache.Config{})
+	svc := biz.NewConsumptionService(client, system, xcache.Config{}, biz.ConsumptionConfig{})
 	executor := executors.NewPoolScheduleExecutor()
 	tasks := scheduler.New(executor)
 	require.NoError(t, svc.RegisterScheduledTasks(setup, tasks))

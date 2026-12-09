@@ -214,6 +214,16 @@ func VersionContainsFold(v string) predicate.StatisticsRevision {
 	return predicate.StatisticsRevision(sql.FieldContainsFold(FieldVersion, v))
 }
 
+// MetadataVersionsIsNil applies the IsNil predicate on the "metadata_versions" field.
+func MetadataVersionsIsNil() predicate.StatisticsRevision {
+	return predicate.StatisticsRevision(sql.FieldIsNull(FieldMetadataVersions))
+}
+
+// MetadataVersionsNotNil applies the NotNil predicate on the "metadata_versions" field.
+func MetadataVersionsNotNil() predicate.StatisticsRevision {
+	return predicate.StatisticsRevision(sql.FieldNotNull(FieldMetadataVersions))
+}
+
 // And groups predicates with the AND operator between them.
 func And(predicates ...predicate.StatisticsRevision) predicate.StatisticsRevision {
 	return predicate.StatisticsRevision(sql.AndPredicates(predicates...))

@@ -32,7 +32,7 @@ var consumptionStatisticFields = map[string][]string{
 	"Request":          {"status", "channel_id", "result_execution_id", "failure"},
 	"RequestExecution": {"status", "content_batches", "metrics_latency_ms", "metrics_first_token_latency_ms", "metrics_first_byte_latency_ms", "metrics_first_byte_recorded", "response_status_code", "error_message", "selection"},
 	"UsageLog":         nil, "UsageArchive": nil, "CacheEffectivenessWindow": nil,
-	"BudgetCharge": {"usage_log_id"}, "APIKey": {"name", "group_ref", "deleted_at"}, "APIKeyGroup": {"name"},
+	"BudgetCharge": {"usage_log_id"}, "APIKey": {"name", "group_ref", "user_id", "deleted_at"}, "APIKeyGroup": {"name"},
 	"User": {"first_name", "last_name", "email", "deleted_at"}, "Channel": {"deleted_at"}, "Project": {"name"},
 }
 var consumptionSourceTables = map[string]string{"Request": "requests", "RequestExecution": "request_executions", "UsageLog": "usage_logs", "UsageArchive": "usage_archives", "BudgetCharge": "budget_charges", "CacheEffectivenessWindow": "cache_effectiveness_windows"}
@@ -137,6 +137,9 @@ func (s *ConsumptionService) snapshotInvalidation(next ent.Mutator) ent.Mutator 
 					if err := invalidateExecutionStatistics(ctx, client, owners); err != nil {
 						return false, err
 					}
+				}
+				if metadata {
+					return true, writeConsumptionMetadata(ctx, client, dates, m)
 				}
 				return true, writeStatisticsRevisions(ctx, client, dates)
 			})

@@ -140,6 +140,9 @@ type ConsumptionResult {
 
 type ConsumptionRankedPage {
   totalCount: Int!
+  readyDays: Int!
+  totalDays: Int!
+  refreshing: Boolean!
   pending: Boolean!
   resolvedAt: Time!
   nextOffset: Int

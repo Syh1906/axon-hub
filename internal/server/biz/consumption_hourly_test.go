@@ -2,10 +2,12 @@ package biz
 
 import (
 	"context"
+	stdsql "database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"entgo.io/ent/dialect"
@@ -288,4 +290,167 @@ func TestConsumptionHourlyRechecksCorrectionPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, injected)
 	require.Equal(t, 10.0, result.Entries[0].Metrics.TotalCost, "最终复核必须替换准备后被修正的小时")
+}
+
+type consumptionActiveHourProbe struct {
+	dialect.Driver
+	key          string
+	aggregations int
+	commits      int
+	afterCommit  func()
+}
+
+func (d *consumptionActiveHourProbe) BeginTx(ctx context.Context, opts *stdsql.TxOptions) (dialect.Tx, error) {
+	tx, err := d.Driver.(interface {
+		BeginTx(context.Context, *stdsql.TxOptions) (dialect.Tx, error)
+	}).BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &consumptionActiveHourProbeTx{Tx: tx, probe: d}, nil
+}
+
+type consumptionActiveHourProbeTx struct {
+	dialect.Tx
+	probe       *consumptionActiveHourProbe
+	activeWrite bool
+}
+
+func (tx *consumptionActiveHourProbeTx) Query(ctx context.Context, query string, args, rows any) error {
+	if strings.HasPrefix(query, "INSERT INTO") && strings.Contains(query, "consumption_snapshots") {
+		for _, arg := range args.([]any) {
+			if key, ok := arg.(string); ok && key == tx.probe.key {
+				tx.activeWrite = true
+			}
+		}
+	}
+	unquoted := strings.NewReplacer("`", "", "\"", "").Replace(query)
+	keyFacts := strings.HasPrefix(unquoted, "SELECT COALESCE(requests.api_key_id")
+	channelFacts := strings.HasPrefix(unquoted, "SELECT channel.id AS entity_id") && strings.Contains(unquoted, "TRIM(execution.model_id)")
+	if (keyFacts || channelFacts) && strings.Contains(unquoted, "SUM(") {
+		tx.probe.aggregations++
+	}
+	return tx.Tx.Query(ctx, query, args, rows)
+}
+
+func (tx *consumptionActiveHourProbeTx) Exec(ctx context.Context, query string, args, result any) error {
+	if strings.HasPrefix(query, "INSERT INTO") && strings.Contains(query, "consumption_snapshots") {
+		for _, arg := range args.([]any) {
+			if key, ok := arg.(string); ok && key == tx.probe.key {
+				tx.activeWrite = true
+			}
+		}
+	}
+	return tx.Tx.Exec(ctx, query, args, result)
+}
+
+func (tx *consumptionActiveHourProbeTx) Commit() error {
+	if err := tx.Tx.Commit(); err != nil {
+		return err
+	}
+	tx.probe.commits++
+	if tx.activeWrite && tx.probe.afterCommit != nil {
+		after := tx.probe.afterCommit
+		tx.probe.afterCommit = nil
+		after()
+	}
+	return nil
+}
+
+func TestConsumptionActiveHourDoesNotRepeatAcrossSnapshotBoundary(t *testing.T) {
+	for _, dimension := range []ConsumptionDimension{ConsumptionDimensionAPIKeyGroup, ConsumptionDimensionChannel} {
+		t.Run(string(dimension), func(t *testing.T) { testConsumptionActiveHourDoesNotRepeatAcrossSnapshotBoundary(t, dimension) })
+	}
+}
+
+func testConsumptionActiveHourDoesNotRepeatAcrossSnapshotBoundary(t *testing.T, dimension ConsumptionDimension) {
+	f := newConsumptionFixture(t)
+	if dimension == ConsumptionDimensionAPIKeyGroup {
+		group := f.client.APIKeyGroup.Create().SetProjectID(f.project.ID).SetName("active-hour-group").SaveX(f.ctx)
+		f.key = f.client.APIKey.UpdateOne(f.key).SetGroupRef(group.ID).SaveX(f.ctx)
+	}
+	location := f.service.system.TimeLocation(f.ctx)
+	now := time.Now().UTC()
+	start := consumptionDateStart(now.In(location), location)
+	req, _ := f.addRequest(t, now, "model-a", request.StatusCompleted, 100, 20, 0, 0, 2, nil)
+	day := start.Format(time.DateOnly)
+	input := ConsumptionFilter{Dimension: dimension, Metric: ConsumptionMetricCost, Period: ConsumptionPeriodCustom, StartDate: &day, EndDate: &day, OmitPerformance: dimension != ConsumptionDimensionChannel}
+	query := consumptionDayQuery{Version: consumptionVersion(input), Project: f.project.ID, Start: start.UTC(), End: nextConsumptionDay(start).UTC(), Timezone: location.String(), Currency: "USD", Filter: input}
+	query.Filter.Uncached, query.Filter.DailySnapshot = true, true
+	initial, fingerprint, err := f.service.readConsumptionDay(f.ctx, query, &ent.ConsumptionSnapshot{})
+	require.NoError(t, err)
+	initialPayload, err := json.Marshal(initial)
+	require.NoError(t, err)
+	hours, err := f.service.consumptionHours(f.ctx, query, false)
+	require.NoError(t, err)
+	var activeKey string
+	for _, hour := range hours {
+		if !now.Before(hour.start) && now.Before(hour.end) {
+			activeKey = hour.key
+		}
+	}
+	require.NotEmpty(t, activeKey)
+	f.client.UsageLog.Update().Where(usagelog.RequestIDEQ(req.ID)).SetTotalCost(3).ExecX(f.ctx)
+	probe := &consumptionActiveHourProbe{Driver: f.client.Driver(), key: activeKey, afterCommit: func() {
+		// Simulate a bill committing between a preparatory hour transaction and
+		// the final daily snapshot, without adding query logging overhead.
+		f.client.UsageLog.Update().Where(usagelog.RequestIDEQ(req.ID)).SetTotalCost(9).ExecX(f.ctx)
+	}}
+	reader := *f.service
+	reader.client = ent.NewClient(ent.Driver(probe))
+	result, _, err := reader.readConsumptionDay(f.ctx, query, &ent.ConsumptionSnapshot{Payload: initialPayload, Fingerprint: fingerprint})
+	require.NoError(t, err)
+	require.Len(t, result.Entries, 1)
+	t.Logf("active_hour_aggregations=%d committed_snapshots=%d snapshot_cost=%g", probe.aggregations, probe.commits, result.Entries[0].Metrics.TotalCost)
+	require.Equal(t, 1, probe.aggregations, "an unfinished hour must be calculated only in the final consistent snapshot, not committed in preparation and calculated again after a bill")
+	require.Equal(t, 1, probe.commits, "the active hour must not need a separate preparatory commit before the final daily snapshot")
+	require.Equal(t, 3.0, result.Entries[0].Metrics.TotalCost, "a bill committed after the snapshot keeps the published snapshot's cutoff rather than relabeling newer values")
+	latest, _, err := f.service.readConsumptionDay(f.ctx, query, &ent.ConsumptionSnapshot{})
+	require.NoError(t, err)
+	require.Equal(t, 9.0, latest.Entries[0].Metrics.TotalCost)
+}
+
+func TestConsumptionActiveHourRetainsFutureBatchPreparation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newConsumptionFixture(t)
+		start := time.Now().UTC().Truncate(time.Hour)
+		f.addRequest(t, start.Add(time.Minute), "active", request.StatusCompleted, 100, 20, 0, 0, 2, nil)
+		f.addRequest(t, start.Add(2*time.Hour+time.Minute), "future", request.StatusCompleted, 100, 20, 0, 0, 5, nil)
+		input := ConsumptionFilter{Dimension: ConsumptionDimensionAPIKey, Metric: ConsumptionMetricCost, Period: ConsumptionPeriodCustom, OmitPerformance: true, DailySnapshot: true, Uncached: true}
+		query := consumptionDayQuery{Version: consumptionVersion(input), Project: f.project.ID, Start: start, End: start.Add(8 * time.Hour), Timezone: "UTC", Currency: "USD", Filter: input}
+		probe := &consumptionActiveHourProbe{Driver: f.client.Driver()}
+		reader := *f.service
+		reader.client = ent.NewClient(ent.Driver(probe))
+		require.NoError(t, reader.prepareConsumptionHours(f.ctx, query, &ent.ConsumptionSnapshot{}))
+		hours, err := reader.consumptionHours(f.ctx, query, true)
+		require.NoError(t, err)
+		require.Len(t, hours, 8)
+		require.Nil(t, hours[0].stored, "only the actual active hour is deferred to the final consistent snapshot")
+		futureCost := 0.0
+		for _, hour := range hours[1:] {
+			require.NotNil(t, hour.stored, "not-yet-started hours must retain durable batch checkpoints")
+			payload, err := reader.readConsumptionHour(f.ctx, query, hour)
+			require.NoError(t, err)
+			for _, row := range payload.Rows {
+				futureCost += row.Cost
+			}
+		}
+		require.Equal(t, 5.0, futureCost, "preexisting future facts must not disappear when deferring the active hour")
+		require.Greater(t, probe.aggregations, 0)
+		require.Less(t, probe.aggregations, len(hours)-1, "future hours must be aggregated in batches rather than one query per hour")
+		require.Less(t, probe.commits, len(hours)-1, "future preparation must retain its batch transaction semantics")
+		before := probe.aggregations
+		facts, err := readStatisticsSnapshot(f.ctx, reader.client, false, func(client *ent.Client) (*consumptionFacts, error) {
+			final := reader
+			final.client = client
+			return final.consumptionHourlyFacts(f.ctx, query)
+		})
+		require.NoError(t, err)
+		require.Equal(t, before+1, probe.aggregations, "the final read must reuse every prepared future hour and aggregate only the active hour")
+		cost := 0.0
+		for _, row := range facts.rows {
+			cost += row.Cost
+		}
+		require.Equal(t, 7.0, cost)
+	})
 }

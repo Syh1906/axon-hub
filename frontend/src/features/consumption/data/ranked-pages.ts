@@ -8,7 +8,16 @@ import { modelResultSchema, resultSchema, type ConsumptionFilter, type Consumpti
 import { consumptionFreshTime, waitForSummary } from './consumption-slices';
 
 export type RankSort = { key: keyof ConsumptionMetrics; direction: 'asc' | 'desc' } | null;
-type RankPage = { totalCount: number; result: ConsumptionResult; nextOffset: number | null; checkedAt: number };
+type RankPage = {
+  totalCount: number;
+  result: ConsumptionResult | null;
+  nextOffset: number | null;
+  checkedAt: number;
+  resolvedAt: string;
+  readyDays: number;
+  totalDays: number;
+  refreshing: boolean;
+};
 type Cursor = { offset: number; revision?: string; asOf?: string };
 
 export function useRankedPages(
@@ -49,7 +58,7 @@ export function useRankedPages(
         const loaded = client.getQueryData<InfiniteData<RankPage, Cursor>>(queryKey);
         const index = loaded?.pageParams.findIndex((cursor) => cursor.offset === pageParam.offset && cursor.revision === pageParam.revision);
         const cached = index !== undefined && index >= 0 ? loaded?.pages[index] : undefined;
-        if (cached) {
+        if (cached?.result) {
           return {
             ...cached,
             result: {
@@ -72,20 +81,31 @@ export function useRankedPages(
           : `entries { id name ${input.dimension === 'CHANNEL' ? 'channelRemark channelProvider channelTags duplicateName' : ''} metrics { ${metrics} } models { model metrics { ${metrics} } } }`;
       const document = `query RankedConsumption($input:ConsumptionFilter!, $usage:Boolean!, $offset:Int!, $revision:String, $sort:String, $desc:Boolean!, $providers:[String!], $asOf:Time) {
         consumptionRankedPage(input:$input,projectUsage:$usage,offset:$offset,revision:$revision,sort:$sort,descending:$desc,providerMatches:$providers,asOf:$asOf) {
-          pending resolvedAt nextOffset totalCount result { revision resolvedAt generatedAt rangeStart rangeEnd timezone currencyCode ${entries} }
+          pending readyDays totalDays refreshing resolvedAt nextOffset totalCount result { revision resolvedAt generatedAt rangeStart rangeEnd timezone currencyCode ${entries} }
         }
       }`;
       const schema = z.object({
         pending: z.boolean(),
+        readyDays: z.number().int().nonnegative(),
+        totalDays: z.number().int().nonnegative(),
+        refreshing: z.boolean(),
         totalCount: z.number().int().nonnegative(),
         resolvedAt: z.string(),
         nextOffset: z.number().nullable(),
         result: (input.dimension === 'MODEL' ? modelResultSchema : resultSchema).nullable(),
       });
       let asOf = pageParam.asOf;
+      // 兼容旧节点未发布 scope 的 Unix 0／1 秒标记；有修订的游标仍交服务端严格核验。
+      if (input.period === 'ALL' && !pageParam.revision && asOf && Date.parse(asOf) <= 1000) asOf = undefined;
+      if (!asOf && input.period === 'ALL' && pageParam.offset === 0 && !pageParam.revision) {
+        // 每次进度轮询都从首页游标开始；准备期间沿用首次有效边界，避免持续入账让旧读一直追赶。
+        const preparing = client.getQueryData<InfiniteData<RankPage, Cursor>>(queryKey)?.pages[0];
+        if (preparing && !preparing.result && Date.parse(preparing.resolvedAt) > 1000) asOf = preparing.resolvedAt;
+      }
       let delay = 300;
       const started = Date.now();
       for (;;) {
+        const sentAt = performance.now();
         const value = await graphqlRequest<{ consumptionRankedPage: unknown }>(
           document,
           {
@@ -102,7 +122,12 @@ export function useRankedPages(
           { signal }
         );
         const page = schema.parse(value.consumptionRankedPage);
-        if (!page.pending && page.result) return { totalCount: page.totalCount, result: page.result, nextOffset: page.nextOffset, checkedAt: Date.now() };
+        const measure = `axon.${view}.ranking-response`;
+        performance.clearMeasures(measure);
+        performance.measure(measure, { start: sentAt });
+        if (page.result || (page.pending && input.period === 'ALL')) {
+          return { ...page, checkedAt: Date.now() };
+        }
         if (!page.pending || Date.now() - started > 180000)
           throw Object.assign(new Error('统计汇总尚未完成，请重试'), { extensions: { code: 'STATISTICS_PENDING' } });
         asOf ??= page.resolvedAt;
@@ -111,7 +136,7 @@ export function useRankedPages(
       }
     },
     getNextPageParam: ({ result, nextOffset }): Cursor | undefined =>
-      nextOffset === null
+      !result || nextOffset === null
         ? undefined
         : {
             offset: nextOffset,
@@ -120,9 +145,15 @@ export function useRankedPages(
           },
     staleTime: ({ state }) => {
       const first = state.data?.pages[0];
-      if (!first) return 0;
+      if (!first?.result) return 0;
       const fresh = consumptionFreshTime(first.result.resolvedAt, first.result.timezone);
       return Math.max(0, first.checkedAt + fresh - state.dataUpdatedAt);
+    },
+    refetchInterval: ({ state }) => {
+      const first = state.data?.pages[0];
+      if (input.period !== 'ALL' || !first || state.error) return false;
+      // 首次准备和补账期间只在页面可见时核对进度。
+      return !first.result || first.refreshing ? 2000 : false;
     },
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -130,7 +161,15 @@ export function useRankedPages(
   });
   const data = useMemo(() => {
     const pages = query.data?.pages;
-    return pages?.length ? { ...pages[0].result, entries: pages.flatMap((page) => page.result.entries) } : undefined;
+    if (!pages?.[0]?.result) return undefined;
+    return { ...pages[0].result, resolvedAt: pages[0].resolvedAt, entries: pages.flatMap(page => page.result?.entries ?? []) };
   }, [query.data]);
-  return { ...query, data, totalCount: query.data?.pages[0]?.totalCount, providers };
+  const first = query.data?.pages[0];
+  const preparing = !!first && !first.result;
+  return {
+    ...query, data, totalCount: first?.totalCount, providers,
+    isLoading: query.isLoading || (preparing && !query.isError),
+    preparation: preparing ? first : undefined,
+    refreshing: first?.refreshing ?? false,
+  };
 }

@@ -29,6 +29,9 @@ import (
 	"github.com/looplj/axonhub/internal/ent/channeloverridetemplate"
 	"github.com/looplj/axonhub/internal/ent/channelprobe"
 	"github.com/looplj/axonhub/internal/ent/channelupstreamstatus"
+	"github.com/looplj/axonhub/internal/ent/consumptionrollup"
+	"github.com/looplj/axonhub/internal/ent/consumptionrollupday"
+	"github.com/looplj/axonhub/internal/ent/consumptionrolluprow"
 	"github.com/looplj/axonhub/internal/ent/consumptionsnapshot"
 	"github.com/looplj/axonhub/internal/ent/datastorage"
 	"github.com/looplj/axonhub/internal/ent/geminicache"
@@ -131,6 +134,9 @@ func checkColumn(t, c string) error {
 			channeloverridetemplate.Table:  channeloverridetemplate.ValidColumn,
 			channelprobe.Table:             channelprobe.ValidColumn,
 			channelupstreamstatus.Table:    channelupstreamstatus.ValidColumn,
+			consumptionrollup.Table:        consumptionrollup.ValidColumn,
+			consumptionrollupday.Table:     consumptionrollupday.ValidColumn,
+			consumptionrolluprow.Table:     consumptionrolluprow.ValidColumn,
 			consumptionsnapshot.Table:      consumptionsnapshot.ValidColumn,
 			datastorage.Table:              datastorage.ValidColumn,
 			geminicache.Table:              geminicache.ValidColumn,

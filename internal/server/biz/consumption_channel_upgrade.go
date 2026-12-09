@@ -34,7 +34,7 @@ func (s *ConsumptionService) upgradeChannelDay(ctx context.Context, query consum
 	}
 	var version string
 	result, err := readStatisticsSnapshot(ctx, s.client, true, func(client *ent.Client) (*ConsumptionResult, error) {
-		revisions, err := readStatisticsRevisions(ctx, client, query.Project, query.Start, query.End)
+		revisions, err := readStatisticsRevisions(ctx, client, query.Project, query.Start, query.End, query.Filter.Dimension)
 		if err != nil {
 			return nil, err
 		}

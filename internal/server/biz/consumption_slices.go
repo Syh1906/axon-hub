@@ -52,7 +52,7 @@ func (s *ConsumptionService) verifyConsumptionDays(ctx context.Context, projectI
 			until = next
 		}
 	}
-	source, err := readStatisticsRevisions(ctx, tx.Client(), projectID, from, until)
+	source, err := readStatisticsRevisions(ctx, tx.Client(), projectID, from, until, input.Dimension)
 	if err != nil {
 		return false, err
 	}
@@ -490,7 +490,7 @@ func requestConsumptionDays(ctx context.Context, client *ent.Client, projectID i
 
 	now := time.Now().UTC()
 
-	revisionsRows, err := readStatisticsRevisions(ctx, client, projectID, dates[0], nextConsumptionDay(dates[len(dates)-1]))
+	revisionsRows, err := readStatisticsRevisions(ctx, client, projectID, dates[0], nextConsumptionDay(dates[len(dates)-1]), input.Dimension)
 	if err != nil {
 		return nil, err
 	}

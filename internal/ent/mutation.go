@@ -28,6 +28,9 @@ import (
 	"github.com/looplj/axonhub/internal/ent/channeloverridetemplate"
 	"github.com/looplj/axonhub/internal/ent/channelprobe"
 	"github.com/looplj/axonhub/internal/ent/channelupstreamstatus"
+	"github.com/looplj/axonhub/internal/ent/consumptionrollup"
+	"github.com/looplj/axonhub/internal/ent/consumptionrollupday"
+	"github.com/looplj/axonhub/internal/ent/consumptionrolluprow"
 	"github.com/looplj/axonhub/internal/ent/consumptionsnapshot"
 	"github.com/looplj/axonhub/internal/ent/datastorage"
 	"github.com/looplj/axonhub/internal/ent/geminicache"
@@ -86,6 +89,9 @@ const (
 	TypeChannelOverrideTemplate  = "ChannelOverrideTemplate"
 	TypeChannelProbe             = "ChannelProbe"
 	TypeChannelUpstreamStatus    = "ChannelUpstreamStatus"
+	TypeConsumptionRollup        = "ConsumptionRollup"
+	TypeConsumptionRollupDay     = "ConsumptionRollupDay"
+	TypeConsumptionRollupRow     = "ConsumptionRollupRow"
 	TypeConsumptionSnapshot      = "ConsumptionSnapshot"
 	TypeDataStorage              = "DataStorage"
 	TypeGeminiCache              = "GeminiCache"
@@ -18514,6 +18520,2956 @@ func (m *ChannelUpstreamStatusMutation) ResetEdge(name string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown ChannelUpstreamStatus edge %s", name)
+}
+
+// ConsumptionRollupMutation represents an operation that mutates the ConsumptionRollup nodes in the graph.
+type ConsumptionRollupMutation struct {
+	config
+	op                Op
+	typ               string
+	id                *int
+	key               *string
+	project_id        *int
+	addproject_id     *int
+	group_ref         *int
+	addgroup_ref      *int
+	dimension         *string
+	metric            *string
+	omit_performance  *bool
+	timezone          *string
+	currency          *string
+	revision          *string
+	resolved_at       *time.Time
+	ready_days        *int
+	addready_days     *int
+	total_days        *int
+	addtotal_days     *int
+	next_check        *time.Time
+	last_requested_at *time.Time
+	lease_until       *time.Time
+	lease_token       *string
+	clearedFields     map[string]struct{}
+	done              bool
+	oldValue          func(context.Context) (*ConsumptionRollup, error)
+	predicates        []predicate.ConsumptionRollup
+}
+
+var _ ent.Mutation = (*ConsumptionRollupMutation)(nil)
+
+// consumptionrollupOption allows management of the mutation configuration using functional options.
+type consumptionrollupOption func(*ConsumptionRollupMutation)
+
+// newConsumptionRollupMutation creates new mutation for the ConsumptionRollup entity.
+func newConsumptionRollupMutation(c config, op Op, opts ...consumptionrollupOption) *ConsumptionRollupMutation {
+	m := &ConsumptionRollupMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeConsumptionRollup,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withConsumptionRollupID sets the ID field of the mutation.
+func withConsumptionRollupID(id int) consumptionrollupOption {
+	return func(m *ConsumptionRollupMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *ConsumptionRollup
+		)
+		m.oldValue = func(ctx context.Context) (*ConsumptionRollup, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().ConsumptionRollup.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withConsumptionRollup sets the old ConsumptionRollup of the mutation.
+func withConsumptionRollup(node *ConsumptionRollup) consumptionrollupOption {
+	return func(m *ConsumptionRollupMutation) {
+		m.oldValue = func(context.Context) (*ConsumptionRollup, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m ConsumptionRollupMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m ConsumptionRollupMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *ConsumptionRollupMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *ConsumptionRollupMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().ConsumptionRollup.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetKey sets the "key" field.
+func (m *ConsumptionRollupMutation) SetKey(s string) {
+	m.key = &s
+}
+
+// Key returns the value of the "key" field in the mutation.
+func (m *ConsumptionRollupMutation) Key() (r string, exists bool) {
+	v := m.key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldKey returns the old "key" field's value of the ConsumptionRollup entity.
+// If the ConsumptionRollup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupMutation) OldKey(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldKey: %w", err)
+	}
+	return oldValue.Key, nil
+}
+
+// ResetKey resets all changes to the "key" field.
+func (m *ConsumptionRollupMutation) ResetKey() {
+	m.key = nil
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *ConsumptionRollupMutation) SetProjectID(i int) {
+	m.project_id = &i
+	m.addproject_id = nil
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *ConsumptionRollupMutation) ProjectID() (r int, exists bool) {
+	v := m.project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the ConsumptionRollup entity.
+// If the ConsumptionRollup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupMutation) OldProjectID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// AddProjectID adds i to the "project_id" field.
+func (m *ConsumptionRollupMutation) AddProjectID(i int) {
+	if m.addproject_id != nil {
+		*m.addproject_id += i
+	} else {
+		m.addproject_id = &i
+	}
+}
+
+// AddedProjectID returns the value that was added to the "project_id" field in this mutation.
+func (m *ConsumptionRollupMutation) AddedProjectID() (r int, exists bool) {
+	v := m.addproject_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *ConsumptionRollupMutation) ResetProjectID() {
+	m.project_id = nil
+	m.addproject_id = nil
+}
+
+// SetGroupRef sets the "group_ref" field.
+func (m *ConsumptionRollupMutation) SetGroupRef(i int) {
+	m.group_ref = &i
+	m.addgroup_ref = nil
+}
+
+// GroupRef returns the value of the "group_ref" field in the mutation.
+func (m *ConsumptionRollupMutation) GroupRef() (r int, exists bool) {
+	v := m.group_ref
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGroupRef returns the old "group_ref" field's value of the ConsumptionRollup entity.
+// If the ConsumptionRollup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupMutation) OldGroupRef(ctx context.Context) (v *int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGroupRef is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGroupRef requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGroupRef: %w", err)
+	}
+	return oldValue.GroupRef, nil
+}
+
+// AddGroupRef adds i to the "group_ref" field.
+func (m *ConsumptionRollupMutation) AddGroupRef(i int) {
+	if m.addgroup_ref != nil {
+		*m.addgroup_ref += i
+	} else {
+		m.addgroup_ref = &i
+	}
+}
+
+// AddedGroupRef returns the value that was added to the "group_ref" field in this mutation.
+func (m *ConsumptionRollupMutation) AddedGroupRef() (r int, exists bool) {
+	v := m.addgroup_ref
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearGroupRef clears the value of the "group_ref" field.
+func (m *ConsumptionRollupMutation) ClearGroupRef() {
+	m.group_ref = nil
+	m.addgroup_ref = nil
+	m.clearedFields[consumptionrollup.FieldGroupRef] = struct{}{}
+}
+
+// GroupRefCleared returns if the "group_ref" field was cleared in this mutation.
+func (m *ConsumptionRollupMutation) GroupRefCleared() bool {
+	_, ok := m.clearedFields[consumptionrollup.FieldGroupRef]
+	return ok
+}
+
+// ResetGroupRef resets all changes to the "group_ref" field.
+func (m *ConsumptionRollupMutation) ResetGroupRef() {
+	m.group_ref = nil
+	m.addgroup_ref = nil
+	delete(m.clearedFields, consumptionrollup.FieldGroupRef)
+}
+
+// SetDimension sets the "dimension" field.
+func (m *ConsumptionRollupMutation) SetDimension(s string) {
+	m.dimension = &s
+}
+
+// Dimension returns the value of the "dimension" field in the mutation.
+func (m *ConsumptionRollupMutation) Dimension() (r string, exists bool) {
+	v := m.dimension
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDimension returns the old "dimension" field's value of the ConsumptionRollup entity.
+// If the ConsumptionRollup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupMutation) OldDimension(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDimension is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDimension requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDimension: %w", err)
+	}
+	return oldValue.Dimension, nil
+}
+
+// ResetDimension resets all changes to the "dimension" field.
+func (m *ConsumptionRollupMutation) ResetDimension() {
+	m.dimension = nil
+}
+
+// SetMetric sets the "metric" field.
+func (m *ConsumptionRollupMutation) SetMetric(s string) {
+	m.metric = &s
+}
+
+// Metric returns the value of the "metric" field in the mutation.
+func (m *ConsumptionRollupMutation) Metric() (r string, exists bool) {
+	v := m.metric
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMetric returns the old "metric" field's value of the ConsumptionRollup entity.
+// If the ConsumptionRollup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupMutation) OldMetric(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMetric is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMetric requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMetric: %w", err)
+	}
+	return oldValue.Metric, nil
+}
+
+// ResetMetric resets all changes to the "metric" field.
+func (m *ConsumptionRollupMutation) ResetMetric() {
+	m.metric = nil
+}
+
+// SetOmitPerformance sets the "omit_performance" field.
+func (m *ConsumptionRollupMutation) SetOmitPerformance(b bool) {
+	m.omit_performance = &b
+}
+
+// OmitPerformance returns the value of the "omit_performance" field in the mutation.
+func (m *ConsumptionRollupMutation) OmitPerformance() (r bool, exists bool) {
+	v := m.omit_performance
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOmitPerformance returns the old "omit_performance" field's value of the ConsumptionRollup entity.
+// If the ConsumptionRollup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupMutation) OldOmitPerformance(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOmitPerformance is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOmitPerformance requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOmitPerformance: %w", err)
+	}
+	return oldValue.OmitPerformance, nil
+}
+
+// ResetOmitPerformance resets all changes to the "omit_performance" field.
+func (m *ConsumptionRollupMutation) ResetOmitPerformance() {
+	m.omit_performance = nil
+}
+
+// SetTimezone sets the "timezone" field.
+func (m *ConsumptionRollupMutation) SetTimezone(s string) {
+	m.timezone = &s
+}
+
+// Timezone returns the value of the "timezone" field in the mutation.
+func (m *ConsumptionRollupMutation) Timezone() (r string, exists bool) {
+	v := m.timezone
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTimezone returns the old "timezone" field's value of the ConsumptionRollup entity.
+// If the ConsumptionRollup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupMutation) OldTimezone(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTimezone is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTimezone requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTimezone: %w", err)
+	}
+	return oldValue.Timezone, nil
+}
+
+// ResetTimezone resets all changes to the "timezone" field.
+func (m *ConsumptionRollupMutation) ResetTimezone() {
+	m.timezone = nil
+}
+
+// SetCurrency sets the "currency" field.
+func (m *ConsumptionRollupMutation) SetCurrency(s string) {
+	m.currency = &s
+}
+
+// Currency returns the value of the "currency" field in the mutation.
+func (m *ConsumptionRollupMutation) Currency() (r string, exists bool) {
+	v := m.currency
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCurrency returns the old "currency" field's value of the ConsumptionRollup entity.
+// If the ConsumptionRollup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupMutation) OldCurrency(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCurrency is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCurrency requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCurrency: %w", err)
+	}
+	return oldValue.Currency, nil
+}
+
+// ResetCurrency resets all changes to the "currency" field.
+func (m *ConsumptionRollupMutation) ResetCurrency() {
+	m.currency = nil
+}
+
+// SetRevision sets the "revision" field.
+func (m *ConsumptionRollupMutation) SetRevision(s string) {
+	m.revision = &s
+}
+
+// Revision returns the value of the "revision" field in the mutation.
+func (m *ConsumptionRollupMutation) Revision() (r string, exists bool) {
+	v := m.revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevision returns the old "revision" field's value of the ConsumptionRollup entity.
+// If the ConsumptionRollup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupMutation) OldRevision(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevision: %w", err)
+	}
+	return oldValue.Revision, nil
+}
+
+// ResetRevision resets all changes to the "revision" field.
+func (m *ConsumptionRollupMutation) ResetRevision() {
+	m.revision = nil
+}
+
+// SetResolvedAt sets the "resolved_at" field.
+func (m *ConsumptionRollupMutation) SetResolvedAt(t time.Time) {
+	m.resolved_at = &t
+}
+
+// ResolvedAt returns the value of the "resolved_at" field in the mutation.
+func (m *ConsumptionRollupMutation) ResolvedAt() (r time.Time, exists bool) {
+	v := m.resolved_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldResolvedAt returns the old "resolved_at" field's value of the ConsumptionRollup entity.
+// If the ConsumptionRollup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupMutation) OldResolvedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldResolvedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldResolvedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldResolvedAt: %w", err)
+	}
+	return oldValue.ResolvedAt, nil
+}
+
+// ResetResolvedAt resets all changes to the "resolved_at" field.
+func (m *ConsumptionRollupMutation) ResetResolvedAt() {
+	m.resolved_at = nil
+}
+
+// SetReadyDays sets the "ready_days" field.
+func (m *ConsumptionRollupMutation) SetReadyDays(i int) {
+	m.ready_days = &i
+	m.addready_days = nil
+}
+
+// ReadyDays returns the value of the "ready_days" field in the mutation.
+func (m *ConsumptionRollupMutation) ReadyDays() (r int, exists bool) {
+	v := m.ready_days
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldReadyDays returns the old "ready_days" field's value of the ConsumptionRollup entity.
+// If the ConsumptionRollup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupMutation) OldReadyDays(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldReadyDays is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldReadyDays requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReadyDays: %w", err)
+	}
+	return oldValue.ReadyDays, nil
+}
+
+// AddReadyDays adds i to the "ready_days" field.
+func (m *ConsumptionRollupMutation) AddReadyDays(i int) {
+	if m.addready_days != nil {
+		*m.addready_days += i
+	} else {
+		m.addready_days = &i
+	}
+}
+
+// AddedReadyDays returns the value that was added to the "ready_days" field in this mutation.
+func (m *ConsumptionRollupMutation) AddedReadyDays() (r int, exists bool) {
+	v := m.addready_days
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetReadyDays resets all changes to the "ready_days" field.
+func (m *ConsumptionRollupMutation) ResetReadyDays() {
+	m.ready_days = nil
+	m.addready_days = nil
+}
+
+// SetTotalDays sets the "total_days" field.
+func (m *ConsumptionRollupMutation) SetTotalDays(i int) {
+	m.total_days = &i
+	m.addtotal_days = nil
+}
+
+// TotalDays returns the value of the "total_days" field in the mutation.
+func (m *ConsumptionRollupMutation) TotalDays() (r int, exists bool) {
+	v := m.total_days
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTotalDays returns the old "total_days" field's value of the ConsumptionRollup entity.
+// If the ConsumptionRollup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupMutation) OldTotalDays(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTotalDays is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTotalDays requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTotalDays: %w", err)
+	}
+	return oldValue.TotalDays, nil
+}
+
+// AddTotalDays adds i to the "total_days" field.
+func (m *ConsumptionRollupMutation) AddTotalDays(i int) {
+	if m.addtotal_days != nil {
+		*m.addtotal_days += i
+	} else {
+		m.addtotal_days = &i
+	}
+}
+
+// AddedTotalDays returns the value that was added to the "total_days" field in this mutation.
+func (m *ConsumptionRollupMutation) AddedTotalDays() (r int, exists bool) {
+	v := m.addtotal_days
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetTotalDays resets all changes to the "total_days" field.
+func (m *ConsumptionRollupMutation) ResetTotalDays() {
+	m.total_days = nil
+	m.addtotal_days = nil
+}
+
+// SetNextCheck sets the "next_check" field.
+func (m *ConsumptionRollupMutation) SetNextCheck(t time.Time) {
+	m.next_check = &t
+}
+
+// NextCheck returns the value of the "next_check" field in the mutation.
+func (m *ConsumptionRollupMutation) NextCheck() (r time.Time, exists bool) {
+	v := m.next_check
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNextCheck returns the old "next_check" field's value of the ConsumptionRollup entity.
+// If the ConsumptionRollup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupMutation) OldNextCheck(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNextCheck is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNextCheck requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNextCheck: %w", err)
+	}
+	return oldValue.NextCheck, nil
+}
+
+// ResetNextCheck resets all changes to the "next_check" field.
+func (m *ConsumptionRollupMutation) ResetNextCheck() {
+	m.next_check = nil
+}
+
+// SetLastRequestedAt sets the "last_requested_at" field.
+func (m *ConsumptionRollupMutation) SetLastRequestedAt(t time.Time) {
+	m.last_requested_at = &t
+}
+
+// LastRequestedAt returns the value of the "last_requested_at" field in the mutation.
+func (m *ConsumptionRollupMutation) LastRequestedAt() (r time.Time, exists bool) {
+	v := m.last_requested_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastRequestedAt returns the old "last_requested_at" field's value of the ConsumptionRollup entity.
+// If the ConsumptionRollup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupMutation) OldLastRequestedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastRequestedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastRequestedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastRequestedAt: %w", err)
+	}
+	return oldValue.LastRequestedAt, nil
+}
+
+// ResetLastRequestedAt resets all changes to the "last_requested_at" field.
+func (m *ConsumptionRollupMutation) ResetLastRequestedAt() {
+	m.last_requested_at = nil
+}
+
+// SetLeaseUntil sets the "lease_until" field.
+func (m *ConsumptionRollupMutation) SetLeaseUntil(t time.Time) {
+	m.lease_until = &t
+}
+
+// LeaseUntil returns the value of the "lease_until" field in the mutation.
+func (m *ConsumptionRollupMutation) LeaseUntil() (r time.Time, exists bool) {
+	v := m.lease_until
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLeaseUntil returns the old "lease_until" field's value of the ConsumptionRollup entity.
+// If the ConsumptionRollup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupMutation) OldLeaseUntil(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLeaseUntil is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLeaseUntil requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLeaseUntil: %w", err)
+	}
+	return oldValue.LeaseUntil, nil
+}
+
+// ResetLeaseUntil resets all changes to the "lease_until" field.
+func (m *ConsumptionRollupMutation) ResetLeaseUntil() {
+	m.lease_until = nil
+}
+
+// SetLeaseToken sets the "lease_token" field.
+func (m *ConsumptionRollupMutation) SetLeaseToken(s string) {
+	m.lease_token = &s
+}
+
+// LeaseToken returns the value of the "lease_token" field in the mutation.
+func (m *ConsumptionRollupMutation) LeaseToken() (r string, exists bool) {
+	v := m.lease_token
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLeaseToken returns the old "lease_token" field's value of the ConsumptionRollup entity.
+// If the ConsumptionRollup object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupMutation) OldLeaseToken(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLeaseToken is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLeaseToken requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLeaseToken: %w", err)
+	}
+	return oldValue.LeaseToken, nil
+}
+
+// ResetLeaseToken resets all changes to the "lease_token" field.
+func (m *ConsumptionRollupMutation) ResetLeaseToken() {
+	m.lease_token = nil
+}
+
+// Where appends a list predicates to the ConsumptionRollupMutation builder.
+func (m *ConsumptionRollupMutation) Where(ps ...predicate.ConsumptionRollup) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the ConsumptionRollupMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *ConsumptionRollupMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.ConsumptionRollup, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *ConsumptionRollupMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *ConsumptionRollupMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (ConsumptionRollup).
+func (m *ConsumptionRollupMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *ConsumptionRollupMutation) Fields() []string {
+	fields := make([]string, 0, 16)
+	if m.key != nil {
+		fields = append(fields, consumptionrollup.FieldKey)
+	}
+	if m.project_id != nil {
+		fields = append(fields, consumptionrollup.FieldProjectID)
+	}
+	if m.group_ref != nil {
+		fields = append(fields, consumptionrollup.FieldGroupRef)
+	}
+	if m.dimension != nil {
+		fields = append(fields, consumptionrollup.FieldDimension)
+	}
+	if m.metric != nil {
+		fields = append(fields, consumptionrollup.FieldMetric)
+	}
+	if m.omit_performance != nil {
+		fields = append(fields, consumptionrollup.FieldOmitPerformance)
+	}
+	if m.timezone != nil {
+		fields = append(fields, consumptionrollup.FieldTimezone)
+	}
+	if m.currency != nil {
+		fields = append(fields, consumptionrollup.FieldCurrency)
+	}
+	if m.revision != nil {
+		fields = append(fields, consumptionrollup.FieldRevision)
+	}
+	if m.resolved_at != nil {
+		fields = append(fields, consumptionrollup.FieldResolvedAt)
+	}
+	if m.ready_days != nil {
+		fields = append(fields, consumptionrollup.FieldReadyDays)
+	}
+	if m.total_days != nil {
+		fields = append(fields, consumptionrollup.FieldTotalDays)
+	}
+	if m.next_check != nil {
+		fields = append(fields, consumptionrollup.FieldNextCheck)
+	}
+	if m.last_requested_at != nil {
+		fields = append(fields, consumptionrollup.FieldLastRequestedAt)
+	}
+	if m.lease_until != nil {
+		fields = append(fields, consumptionrollup.FieldLeaseUntil)
+	}
+	if m.lease_token != nil {
+		fields = append(fields, consumptionrollup.FieldLeaseToken)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *ConsumptionRollupMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case consumptionrollup.FieldKey:
+		return m.Key()
+	case consumptionrollup.FieldProjectID:
+		return m.ProjectID()
+	case consumptionrollup.FieldGroupRef:
+		return m.GroupRef()
+	case consumptionrollup.FieldDimension:
+		return m.Dimension()
+	case consumptionrollup.FieldMetric:
+		return m.Metric()
+	case consumptionrollup.FieldOmitPerformance:
+		return m.OmitPerformance()
+	case consumptionrollup.FieldTimezone:
+		return m.Timezone()
+	case consumptionrollup.FieldCurrency:
+		return m.Currency()
+	case consumptionrollup.FieldRevision:
+		return m.Revision()
+	case consumptionrollup.FieldResolvedAt:
+		return m.ResolvedAt()
+	case consumptionrollup.FieldReadyDays:
+		return m.ReadyDays()
+	case consumptionrollup.FieldTotalDays:
+		return m.TotalDays()
+	case consumptionrollup.FieldNextCheck:
+		return m.NextCheck()
+	case consumptionrollup.FieldLastRequestedAt:
+		return m.LastRequestedAt()
+	case consumptionrollup.FieldLeaseUntil:
+		return m.LeaseUntil()
+	case consumptionrollup.FieldLeaseToken:
+		return m.LeaseToken()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *ConsumptionRollupMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case consumptionrollup.FieldKey:
+		return m.OldKey(ctx)
+	case consumptionrollup.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case consumptionrollup.FieldGroupRef:
+		return m.OldGroupRef(ctx)
+	case consumptionrollup.FieldDimension:
+		return m.OldDimension(ctx)
+	case consumptionrollup.FieldMetric:
+		return m.OldMetric(ctx)
+	case consumptionrollup.FieldOmitPerformance:
+		return m.OldOmitPerformance(ctx)
+	case consumptionrollup.FieldTimezone:
+		return m.OldTimezone(ctx)
+	case consumptionrollup.FieldCurrency:
+		return m.OldCurrency(ctx)
+	case consumptionrollup.FieldRevision:
+		return m.OldRevision(ctx)
+	case consumptionrollup.FieldResolvedAt:
+		return m.OldResolvedAt(ctx)
+	case consumptionrollup.FieldReadyDays:
+		return m.OldReadyDays(ctx)
+	case consumptionrollup.FieldTotalDays:
+		return m.OldTotalDays(ctx)
+	case consumptionrollup.FieldNextCheck:
+		return m.OldNextCheck(ctx)
+	case consumptionrollup.FieldLastRequestedAt:
+		return m.OldLastRequestedAt(ctx)
+	case consumptionrollup.FieldLeaseUntil:
+		return m.OldLeaseUntil(ctx)
+	case consumptionrollup.FieldLeaseToken:
+		return m.OldLeaseToken(ctx)
+	}
+	return nil, fmt.Errorf("unknown ConsumptionRollup field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ConsumptionRollupMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case consumptionrollup.FieldKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetKey(v)
+		return nil
+	case consumptionrollup.FieldProjectID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case consumptionrollup.FieldGroupRef:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGroupRef(v)
+		return nil
+	case consumptionrollup.FieldDimension:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDimension(v)
+		return nil
+	case consumptionrollup.FieldMetric:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMetric(v)
+		return nil
+	case consumptionrollup.FieldOmitPerformance:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOmitPerformance(v)
+		return nil
+	case consumptionrollup.FieldTimezone:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTimezone(v)
+		return nil
+	case consumptionrollup.FieldCurrency:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCurrency(v)
+		return nil
+	case consumptionrollup.FieldRevision:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevision(v)
+		return nil
+	case consumptionrollup.FieldResolvedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetResolvedAt(v)
+		return nil
+	case consumptionrollup.FieldReadyDays:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetReadyDays(v)
+		return nil
+	case consumptionrollup.FieldTotalDays:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTotalDays(v)
+		return nil
+	case consumptionrollup.FieldNextCheck:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNextCheck(v)
+		return nil
+	case consumptionrollup.FieldLastRequestedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastRequestedAt(v)
+		return nil
+	case consumptionrollup.FieldLeaseUntil:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLeaseUntil(v)
+		return nil
+	case consumptionrollup.FieldLeaseToken:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLeaseToken(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ConsumptionRollup field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *ConsumptionRollupMutation) AddedFields() []string {
+	var fields []string
+	if m.addproject_id != nil {
+		fields = append(fields, consumptionrollup.FieldProjectID)
+	}
+	if m.addgroup_ref != nil {
+		fields = append(fields, consumptionrollup.FieldGroupRef)
+	}
+	if m.addready_days != nil {
+		fields = append(fields, consumptionrollup.FieldReadyDays)
+	}
+	if m.addtotal_days != nil {
+		fields = append(fields, consumptionrollup.FieldTotalDays)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *ConsumptionRollupMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case consumptionrollup.FieldProjectID:
+		return m.AddedProjectID()
+	case consumptionrollup.FieldGroupRef:
+		return m.AddedGroupRef()
+	case consumptionrollup.FieldReadyDays:
+		return m.AddedReadyDays()
+	case consumptionrollup.FieldTotalDays:
+		return m.AddedTotalDays()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ConsumptionRollupMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case consumptionrollup.FieldProjectID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddProjectID(v)
+		return nil
+	case consumptionrollup.FieldGroupRef:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddGroupRef(v)
+		return nil
+	case consumptionrollup.FieldReadyDays:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddReadyDays(v)
+		return nil
+	case consumptionrollup.FieldTotalDays:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTotalDays(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ConsumptionRollup numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *ConsumptionRollupMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(consumptionrollup.FieldGroupRef) {
+		fields = append(fields, consumptionrollup.FieldGroupRef)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *ConsumptionRollupMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *ConsumptionRollupMutation) ClearField(name string) error {
+	switch name {
+	case consumptionrollup.FieldGroupRef:
+		m.ClearGroupRef()
+		return nil
+	}
+	return fmt.Errorf("unknown ConsumptionRollup nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *ConsumptionRollupMutation) ResetField(name string) error {
+	switch name {
+	case consumptionrollup.FieldKey:
+		m.ResetKey()
+		return nil
+	case consumptionrollup.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case consumptionrollup.FieldGroupRef:
+		m.ResetGroupRef()
+		return nil
+	case consumptionrollup.FieldDimension:
+		m.ResetDimension()
+		return nil
+	case consumptionrollup.FieldMetric:
+		m.ResetMetric()
+		return nil
+	case consumptionrollup.FieldOmitPerformance:
+		m.ResetOmitPerformance()
+		return nil
+	case consumptionrollup.FieldTimezone:
+		m.ResetTimezone()
+		return nil
+	case consumptionrollup.FieldCurrency:
+		m.ResetCurrency()
+		return nil
+	case consumptionrollup.FieldRevision:
+		m.ResetRevision()
+		return nil
+	case consumptionrollup.FieldResolvedAt:
+		m.ResetResolvedAt()
+		return nil
+	case consumptionrollup.FieldReadyDays:
+		m.ResetReadyDays()
+		return nil
+	case consumptionrollup.FieldTotalDays:
+		m.ResetTotalDays()
+		return nil
+	case consumptionrollup.FieldNextCheck:
+		m.ResetNextCheck()
+		return nil
+	case consumptionrollup.FieldLastRequestedAt:
+		m.ResetLastRequestedAt()
+		return nil
+	case consumptionrollup.FieldLeaseUntil:
+		m.ResetLeaseUntil()
+		return nil
+	case consumptionrollup.FieldLeaseToken:
+		m.ResetLeaseToken()
+		return nil
+	}
+	return fmt.Errorf("unknown ConsumptionRollup field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *ConsumptionRollupMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *ConsumptionRollupMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *ConsumptionRollupMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *ConsumptionRollupMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *ConsumptionRollupMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *ConsumptionRollupMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *ConsumptionRollupMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown ConsumptionRollup unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *ConsumptionRollupMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown ConsumptionRollup edge %s", name)
+}
+
+// ConsumptionRollupDayMutation represents an operation that mutates the ConsumptionRollupDay nodes in the graph.
+type ConsumptionRollupDayMutation struct {
+	config
+	op            Op
+	typ           string
+	id            *int
+	rollup_id     *int
+	addrollup_id  *int
+	start         *time.Time
+	revision      *string
+	payload       *[]byte
+	clearedFields map[string]struct{}
+	done          bool
+	oldValue      func(context.Context) (*ConsumptionRollupDay, error)
+	predicates    []predicate.ConsumptionRollupDay
+}
+
+var _ ent.Mutation = (*ConsumptionRollupDayMutation)(nil)
+
+// consumptionrollupdayOption allows management of the mutation configuration using functional options.
+type consumptionrollupdayOption func(*ConsumptionRollupDayMutation)
+
+// newConsumptionRollupDayMutation creates new mutation for the ConsumptionRollupDay entity.
+func newConsumptionRollupDayMutation(c config, op Op, opts ...consumptionrollupdayOption) *ConsumptionRollupDayMutation {
+	m := &ConsumptionRollupDayMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeConsumptionRollupDay,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withConsumptionRollupDayID sets the ID field of the mutation.
+func withConsumptionRollupDayID(id int) consumptionrollupdayOption {
+	return func(m *ConsumptionRollupDayMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *ConsumptionRollupDay
+		)
+		m.oldValue = func(ctx context.Context) (*ConsumptionRollupDay, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().ConsumptionRollupDay.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withConsumptionRollupDay sets the old ConsumptionRollupDay of the mutation.
+func withConsumptionRollupDay(node *ConsumptionRollupDay) consumptionrollupdayOption {
+	return func(m *ConsumptionRollupDayMutation) {
+		m.oldValue = func(context.Context) (*ConsumptionRollupDay, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m ConsumptionRollupDayMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m ConsumptionRollupDayMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *ConsumptionRollupDayMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *ConsumptionRollupDayMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().ConsumptionRollupDay.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetRollupID sets the "rollup_id" field.
+func (m *ConsumptionRollupDayMutation) SetRollupID(i int) {
+	m.rollup_id = &i
+	m.addrollup_id = nil
+}
+
+// RollupID returns the value of the "rollup_id" field in the mutation.
+func (m *ConsumptionRollupDayMutation) RollupID() (r int, exists bool) {
+	v := m.rollup_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRollupID returns the old "rollup_id" field's value of the ConsumptionRollupDay entity.
+// If the ConsumptionRollupDay object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupDayMutation) OldRollupID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRollupID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRollupID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRollupID: %w", err)
+	}
+	return oldValue.RollupID, nil
+}
+
+// AddRollupID adds i to the "rollup_id" field.
+func (m *ConsumptionRollupDayMutation) AddRollupID(i int) {
+	if m.addrollup_id != nil {
+		*m.addrollup_id += i
+	} else {
+		m.addrollup_id = &i
+	}
+}
+
+// AddedRollupID returns the value that was added to the "rollup_id" field in this mutation.
+func (m *ConsumptionRollupDayMutation) AddedRollupID() (r int, exists bool) {
+	v := m.addrollup_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRollupID resets all changes to the "rollup_id" field.
+func (m *ConsumptionRollupDayMutation) ResetRollupID() {
+	m.rollup_id = nil
+	m.addrollup_id = nil
+}
+
+// SetStart sets the "start" field.
+func (m *ConsumptionRollupDayMutation) SetStart(t time.Time) {
+	m.start = &t
+}
+
+// Start returns the value of the "start" field in the mutation.
+func (m *ConsumptionRollupDayMutation) Start() (r time.Time, exists bool) {
+	v := m.start
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStart returns the old "start" field's value of the ConsumptionRollupDay entity.
+// If the ConsumptionRollupDay object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupDayMutation) OldStart(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStart is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStart requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStart: %w", err)
+	}
+	return oldValue.Start, nil
+}
+
+// ResetStart resets all changes to the "start" field.
+func (m *ConsumptionRollupDayMutation) ResetStart() {
+	m.start = nil
+}
+
+// SetRevision sets the "revision" field.
+func (m *ConsumptionRollupDayMutation) SetRevision(s string) {
+	m.revision = &s
+}
+
+// Revision returns the value of the "revision" field in the mutation.
+func (m *ConsumptionRollupDayMutation) Revision() (r string, exists bool) {
+	v := m.revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevision returns the old "revision" field's value of the ConsumptionRollupDay entity.
+// If the ConsumptionRollupDay object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupDayMutation) OldRevision(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevision: %w", err)
+	}
+	return oldValue.Revision, nil
+}
+
+// ResetRevision resets all changes to the "revision" field.
+func (m *ConsumptionRollupDayMutation) ResetRevision() {
+	m.revision = nil
+}
+
+// SetPayload sets the "payload" field.
+func (m *ConsumptionRollupDayMutation) SetPayload(b []byte) {
+	m.payload = &b
+}
+
+// Payload returns the value of the "payload" field in the mutation.
+func (m *ConsumptionRollupDayMutation) Payload() (r []byte, exists bool) {
+	v := m.payload
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPayload returns the old "payload" field's value of the ConsumptionRollupDay entity.
+// If the ConsumptionRollupDay object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupDayMutation) OldPayload(ctx context.Context) (v []byte, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPayload is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPayload requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPayload: %w", err)
+	}
+	return oldValue.Payload, nil
+}
+
+// ResetPayload resets all changes to the "payload" field.
+func (m *ConsumptionRollupDayMutation) ResetPayload() {
+	m.payload = nil
+}
+
+// Where appends a list predicates to the ConsumptionRollupDayMutation builder.
+func (m *ConsumptionRollupDayMutation) Where(ps ...predicate.ConsumptionRollupDay) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the ConsumptionRollupDayMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *ConsumptionRollupDayMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.ConsumptionRollupDay, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *ConsumptionRollupDayMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *ConsumptionRollupDayMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (ConsumptionRollupDay).
+func (m *ConsumptionRollupDayMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *ConsumptionRollupDayMutation) Fields() []string {
+	fields := make([]string, 0, 4)
+	if m.rollup_id != nil {
+		fields = append(fields, consumptionrollupday.FieldRollupID)
+	}
+	if m.start != nil {
+		fields = append(fields, consumptionrollupday.FieldStart)
+	}
+	if m.revision != nil {
+		fields = append(fields, consumptionrollupday.FieldRevision)
+	}
+	if m.payload != nil {
+		fields = append(fields, consumptionrollupday.FieldPayload)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *ConsumptionRollupDayMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case consumptionrollupday.FieldRollupID:
+		return m.RollupID()
+	case consumptionrollupday.FieldStart:
+		return m.Start()
+	case consumptionrollupday.FieldRevision:
+		return m.Revision()
+	case consumptionrollupday.FieldPayload:
+		return m.Payload()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *ConsumptionRollupDayMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case consumptionrollupday.FieldRollupID:
+		return m.OldRollupID(ctx)
+	case consumptionrollupday.FieldStart:
+		return m.OldStart(ctx)
+	case consumptionrollupday.FieldRevision:
+		return m.OldRevision(ctx)
+	case consumptionrollupday.FieldPayload:
+		return m.OldPayload(ctx)
+	}
+	return nil, fmt.Errorf("unknown ConsumptionRollupDay field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ConsumptionRollupDayMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case consumptionrollupday.FieldRollupID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRollupID(v)
+		return nil
+	case consumptionrollupday.FieldStart:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStart(v)
+		return nil
+	case consumptionrollupday.FieldRevision:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevision(v)
+		return nil
+	case consumptionrollupday.FieldPayload:
+		v, ok := value.([]byte)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPayload(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ConsumptionRollupDay field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *ConsumptionRollupDayMutation) AddedFields() []string {
+	var fields []string
+	if m.addrollup_id != nil {
+		fields = append(fields, consumptionrollupday.FieldRollupID)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *ConsumptionRollupDayMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case consumptionrollupday.FieldRollupID:
+		return m.AddedRollupID()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ConsumptionRollupDayMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case consumptionrollupday.FieldRollupID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRollupID(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ConsumptionRollupDay numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *ConsumptionRollupDayMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *ConsumptionRollupDayMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *ConsumptionRollupDayMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown ConsumptionRollupDay nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *ConsumptionRollupDayMutation) ResetField(name string) error {
+	switch name {
+	case consumptionrollupday.FieldRollupID:
+		m.ResetRollupID()
+		return nil
+	case consumptionrollupday.FieldStart:
+		m.ResetStart()
+		return nil
+	case consumptionrollupday.FieldRevision:
+		m.ResetRevision()
+		return nil
+	case consumptionrollupday.FieldPayload:
+		m.ResetPayload()
+		return nil
+	}
+	return fmt.Errorf("unknown ConsumptionRollupDay field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *ConsumptionRollupDayMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *ConsumptionRollupDayMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *ConsumptionRollupDayMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *ConsumptionRollupDayMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *ConsumptionRollupDayMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *ConsumptionRollupDayMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *ConsumptionRollupDayMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown ConsumptionRollupDay unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *ConsumptionRollupDayMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown ConsumptionRollupDay edge %s", name)
+}
+
+// ConsumptionRollupRowMutation represents an operation that mutates the ConsumptionRollupRow nodes in the graph.
+type ConsumptionRollupRowMutation struct {
+	config
+	op                 Op
+	typ                string
+	id                 *int
+	rollup_id          *int
+	addrollup_id       *int
+	entity_key         *string
+	entity_id          *int
+	addentity_id       *int
+	search_terms       *[]string
+	appendsearch_terms []string
+	group_ref          *int
+	addgroup_ref       *int
+	summary            *[]byte
+	name               *string
+	sort_cost          *float64
+	addsort_cost       *float64
+	rank_position      *int
+	addrank_position   *int
+	payload            *[]byte
+	accumulator        *[]byte
+	clearedFields      map[string]struct{}
+	done               bool
+	oldValue           func(context.Context) (*ConsumptionRollupRow, error)
+	predicates         []predicate.ConsumptionRollupRow
+}
+
+var _ ent.Mutation = (*ConsumptionRollupRowMutation)(nil)
+
+// consumptionrolluprowOption allows management of the mutation configuration using functional options.
+type consumptionrolluprowOption func(*ConsumptionRollupRowMutation)
+
+// newConsumptionRollupRowMutation creates new mutation for the ConsumptionRollupRow entity.
+func newConsumptionRollupRowMutation(c config, op Op, opts ...consumptionrolluprowOption) *ConsumptionRollupRowMutation {
+	m := &ConsumptionRollupRowMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeConsumptionRollupRow,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withConsumptionRollupRowID sets the ID field of the mutation.
+func withConsumptionRollupRowID(id int) consumptionrolluprowOption {
+	return func(m *ConsumptionRollupRowMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *ConsumptionRollupRow
+		)
+		m.oldValue = func(ctx context.Context) (*ConsumptionRollupRow, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().ConsumptionRollupRow.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withConsumptionRollupRow sets the old ConsumptionRollupRow of the mutation.
+func withConsumptionRollupRow(node *ConsumptionRollupRow) consumptionrolluprowOption {
+	return func(m *ConsumptionRollupRowMutation) {
+		m.oldValue = func(context.Context) (*ConsumptionRollupRow, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m ConsumptionRollupRowMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m ConsumptionRollupRowMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *ConsumptionRollupRowMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *ConsumptionRollupRowMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().ConsumptionRollupRow.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetRollupID sets the "rollup_id" field.
+func (m *ConsumptionRollupRowMutation) SetRollupID(i int) {
+	m.rollup_id = &i
+	m.addrollup_id = nil
+}
+
+// RollupID returns the value of the "rollup_id" field in the mutation.
+func (m *ConsumptionRollupRowMutation) RollupID() (r int, exists bool) {
+	v := m.rollup_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRollupID returns the old "rollup_id" field's value of the ConsumptionRollupRow entity.
+// If the ConsumptionRollupRow object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupRowMutation) OldRollupID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRollupID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRollupID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRollupID: %w", err)
+	}
+	return oldValue.RollupID, nil
+}
+
+// AddRollupID adds i to the "rollup_id" field.
+func (m *ConsumptionRollupRowMutation) AddRollupID(i int) {
+	if m.addrollup_id != nil {
+		*m.addrollup_id += i
+	} else {
+		m.addrollup_id = &i
+	}
+}
+
+// AddedRollupID returns the value that was added to the "rollup_id" field in this mutation.
+func (m *ConsumptionRollupRowMutation) AddedRollupID() (r int, exists bool) {
+	v := m.addrollup_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRollupID resets all changes to the "rollup_id" field.
+func (m *ConsumptionRollupRowMutation) ResetRollupID() {
+	m.rollup_id = nil
+	m.addrollup_id = nil
+}
+
+// SetEntityKey sets the "entity_key" field.
+func (m *ConsumptionRollupRowMutation) SetEntityKey(s string) {
+	m.entity_key = &s
+}
+
+// EntityKey returns the value of the "entity_key" field in the mutation.
+func (m *ConsumptionRollupRowMutation) EntityKey() (r string, exists bool) {
+	v := m.entity_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEntityKey returns the old "entity_key" field's value of the ConsumptionRollupRow entity.
+// If the ConsumptionRollupRow object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupRowMutation) OldEntityKey(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEntityKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEntityKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEntityKey: %w", err)
+	}
+	return oldValue.EntityKey, nil
+}
+
+// ResetEntityKey resets all changes to the "entity_key" field.
+func (m *ConsumptionRollupRowMutation) ResetEntityKey() {
+	m.entity_key = nil
+}
+
+// SetEntityID sets the "entity_id" field.
+func (m *ConsumptionRollupRowMutation) SetEntityID(i int) {
+	m.entity_id = &i
+	m.addentity_id = nil
+}
+
+// EntityID returns the value of the "entity_id" field in the mutation.
+func (m *ConsumptionRollupRowMutation) EntityID() (r int, exists bool) {
+	v := m.entity_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEntityID returns the old "entity_id" field's value of the ConsumptionRollupRow entity.
+// If the ConsumptionRollupRow object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupRowMutation) OldEntityID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEntityID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEntityID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEntityID: %w", err)
+	}
+	return oldValue.EntityID, nil
+}
+
+// AddEntityID adds i to the "entity_id" field.
+func (m *ConsumptionRollupRowMutation) AddEntityID(i int) {
+	if m.addentity_id != nil {
+		*m.addentity_id += i
+	} else {
+		m.addentity_id = &i
+	}
+}
+
+// AddedEntityID returns the value that was added to the "entity_id" field in this mutation.
+func (m *ConsumptionRollupRowMutation) AddedEntityID() (r int, exists bool) {
+	v := m.addentity_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetEntityID resets all changes to the "entity_id" field.
+func (m *ConsumptionRollupRowMutation) ResetEntityID() {
+	m.entity_id = nil
+	m.addentity_id = nil
+}
+
+// SetSearchTerms sets the "search_terms" field.
+func (m *ConsumptionRollupRowMutation) SetSearchTerms(s []string) {
+	m.search_terms = &s
+	m.appendsearch_terms = nil
+}
+
+// SearchTerms returns the value of the "search_terms" field in the mutation.
+func (m *ConsumptionRollupRowMutation) SearchTerms() (r []string, exists bool) {
+	v := m.search_terms
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSearchTerms returns the old "search_terms" field's value of the ConsumptionRollupRow entity.
+// If the ConsumptionRollupRow object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupRowMutation) OldSearchTerms(ctx context.Context) (v []string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSearchTerms is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSearchTerms requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSearchTerms: %w", err)
+	}
+	return oldValue.SearchTerms, nil
+}
+
+// AppendSearchTerms adds s to the "search_terms" field.
+func (m *ConsumptionRollupRowMutation) AppendSearchTerms(s []string) {
+	m.appendsearch_terms = append(m.appendsearch_terms, s...)
+}
+
+// AppendedSearchTerms returns the list of values that were appended to the "search_terms" field in this mutation.
+func (m *ConsumptionRollupRowMutation) AppendedSearchTerms() ([]string, bool) {
+	if len(m.appendsearch_terms) == 0 {
+		return nil, false
+	}
+	return m.appendsearch_terms, true
+}
+
+// ClearSearchTerms clears the value of the "search_terms" field.
+func (m *ConsumptionRollupRowMutation) ClearSearchTerms() {
+	m.search_terms = nil
+	m.appendsearch_terms = nil
+	m.clearedFields[consumptionrolluprow.FieldSearchTerms] = struct{}{}
+}
+
+// SearchTermsCleared returns if the "search_terms" field was cleared in this mutation.
+func (m *ConsumptionRollupRowMutation) SearchTermsCleared() bool {
+	_, ok := m.clearedFields[consumptionrolluprow.FieldSearchTerms]
+	return ok
+}
+
+// ResetSearchTerms resets all changes to the "search_terms" field.
+func (m *ConsumptionRollupRowMutation) ResetSearchTerms() {
+	m.search_terms = nil
+	m.appendsearch_terms = nil
+	delete(m.clearedFields, consumptionrolluprow.FieldSearchTerms)
+}
+
+// SetGroupRef sets the "group_ref" field.
+func (m *ConsumptionRollupRowMutation) SetGroupRef(i int) {
+	m.group_ref = &i
+	m.addgroup_ref = nil
+}
+
+// GroupRef returns the value of the "group_ref" field in the mutation.
+func (m *ConsumptionRollupRowMutation) GroupRef() (r int, exists bool) {
+	v := m.group_ref
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGroupRef returns the old "group_ref" field's value of the ConsumptionRollupRow entity.
+// If the ConsumptionRollupRow object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupRowMutation) OldGroupRef(ctx context.Context) (v *int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGroupRef is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGroupRef requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGroupRef: %w", err)
+	}
+	return oldValue.GroupRef, nil
+}
+
+// AddGroupRef adds i to the "group_ref" field.
+func (m *ConsumptionRollupRowMutation) AddGroupRef(i int) {
+	if m.addgroup_ref != nil {
+		*m.addgroup_ref += i
+	} else {
+		m.addgroup_ref = &i
+	}
+}
+
+// AddedGroupRef returns the value that was added to the "group_ref" field in this mutation.
+func (m *ConsumptionRollupRowMutation) AddedGroupRef() (r int, exists bool) {
+	v := m.addgroup_ref
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearGroupRef clears the value of the "group_ref" field.
+func (m *ConsumptionRollupRowMutation) ClearGroupRef() {
+	m.group_ref = nil
+	m.addgroup_ref = nil
+	m.clearedFields[consumptionrolluprow.FieldGroupRef] = struct{}{}
+}
+
+// GroupRefCleared returns if the "group_ref" field was cleared in this mutation.
+func (m *ConsumptionRollupRowMutation) GroupRefCleared() bool {
+	_, ok := m.clearedFields[consumptionrolluprow.FieldGroupRef]
+	return ok
+}
+
+// ResetGroupRef resets all changes to the "group_ref" field.
+func (m *ConsumptionRollupRowMutation) ResetGroupRef() {
+	m.group_ref = nil
+	m.addgroup_ref = nil
+	delete(m.clearedFields, consumptionrolluprow.FieldGroupRef)
+}
+
+// SetSummary sets the "summary" field.
+func (m *ConsumptionRollupRowMutation) SetSummary(b []byte) {
+	m.summary = &b
+}
+
+// Summary returns the value of the "summary" field in the mutation.
+func (m *ConsumptionRollupRowMutation) Summary() (r []byte, exists bool) {
+	v := m.summary
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSummary returns the old "summary" field's value of the ConsumptionRollupRow entity.
+// If the ConsumptionRollupRow object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupRowMutation) OldSummary(ctx context.Context) (v []byte, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSummary is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSummary requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSummary: %w", err)
+	}
+	return oldValue.Summary, nil
+}
+
+// ClearSummary clears the value of the "summary" field.
+func (m *ConsumptionRollupRowMutation) ClearSummary() {
+	m.summary = nil
+	m.clearedFields[consumptionrolluprow.FieldSummary] = struct{}{}
+}
+
+// SummaryCleared returns if the "summary" field was cleared in this mutation.
+func (m *ConsumptionRollupRowMutation) SummaryCleared() bool {
+	_, ok := m.clearedFields[consumptionrolluprow.FieldSummary]
+	return ok
+}
+
+// ResetSummary resets all changes to the "summary" field.
+func (m *ConsumptionRollupRowMutation) ResetSummary() {
+	m.summary = nil
+	delete(m.clearedFields, consumptionrolluprow.FieldSummary)
+}
+
+// SetName sets the "name" field.
+func (m *ConsumptionRollupRowMutation) SetName(s string) {
+	m.name = &s
+}
+
+// Name returns the value of the "name" field in the mutation.
+func (m *ConsumptionRollupRowMutation) Name() (r string, exists bool) {
+	v := m.name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldName returns the old "name" field's value of the ConsumptionRollupRow entity.
+// If the ConsumptionRollupRow object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupRowMutation) OldName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldName: %w", err)
+	}
+	return oldValue.Name, nil
+}
+
+// ResetName resets all changes to the "name" field.
+func (m *ConsumptionRollupRowMutation) ResetName() {
+	m.name = nil
+}
+
+// SetSortCost sets the "sort_cost" field.
+func (m *ConsumptionRollupRowMutation) SetSortCost(f float64) {
+	m.sort_cost = &f
+	m.addsort_cost = nil
+}
+
+// SortCost returns the value of the "sort_cost" field in the mutation.
+func (m *ConsumptionRollupRowMutation) SortCost() (r float64, exists bool) {
+	v := m.sort_cost
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSortCost returns the old "sort_cost" field's value of the ConsumptionRollupRow entity.
+// If the ConsumptionRollupRow object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupRowMutation) OldSortCost(ctx context.Context) (v *float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSortCost is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSortCost requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSortCost: %w", err)
+	}
+	return oldValue.SortCost, nil
+}
+
+// AddSortCost adds f to the "sort_cost" field.
+func (m *ConsumptionRollupRowMutation) AddSortCost(f float64) {
+	if m.addsort_cost != nil {
+		*m.addsort_cost += f
+	} else {
+		m.addsort_cost = &f
+	}
+}
+
+// AddedSortCost returns the value that was added to the "sort_cost" field in this mutation.
+func (m *ConsumptionRollupRowMutation) AddedSortCost() (r float64, exists bool) {
+	v := m.addsort_cost
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearSortCost clears the value of the "sort_cost" field.
+func (m *ConsumptionRollupRowMutation) ClearSortCost() {
+	m.sort_cost = nil
+	m.addsort_cost = nil
+	m.clearedFields[consumptionrolluprow.FieldSortCost] = struct{}{}
+}
+
+// SortCostCleared returns if the "sort_cost" field was cleared in this mutation.
+func (m *ConsumptionRollupRowMutation) SortCostCleared() bool {
+	_, ok := m.clearedFields[consumptionrolluprow.FieldSortCost]
+	return ok
+}
+
+// ResetSortCost resets all changes to the "sort_cost" field.
+func (m *ConsumptionRollupRowMutation) ResetSortCost() {
+	m.sort_cost = nil
+	m.addsort_cost = nil
+	delete(m.clearedFields, consumptionrolluprow.FieldSortCost)
+}
+
+// SetRankPosition sets the "rank_position" field.
+func (m *ConsumptionRollupRowMutation) SetRankPosition(i int) {
+	m.rank_position = &i
+	m.addrank_position = nil
+}
+
+// RankPosition returns the value of the "rank_position" field in the mutation.
+func (m *ConsumptionRollupRowMutation) RankPosition() (r int, exists bool) {
+	v := m.rank_position
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRankPosition returns the old "rank_position" field's value of the ConsumptionRollupRow entity.
+// If the ConsumptionRollupRow object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupRowMutation) OldRankPosition(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRankPosition is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRankPosition requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRankPosition: %w", err)
+	}
+	return oldValue.RankPosition, nil
+}
+
+// AddRankPosition adds i to the "rank_position" field.
+func (m *ConsumptionRollupRowMutation) AddRankPosition(i int) {
+	if m.addrank_position != nil {
+		*m.addrank_position += i
+	} else {
+		m.addrank_position = &i
+	}
+}
+
+// AddedRankPosition returns the value that was added to the "rank_position" field in this mutation.
+func (m *ConsumptionRollupRowMutation) AddedRankPosition() (r int, exists bool) {
+	v := m.addrank_position
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRankPosition resets all changes to the "rank_position" field.
+func (m *ConsumptionRollupRowMutation) ResetRankPosition() {
+	m.rank_position = nil
+	m.addrank_position = nil
+}
+
+// SetPayload sets the "payload" field.
+func (m *ConsumptionRollupRowMutation) SetPayload(b []byte) {
+	m.payload = &b
+}
+
+// Payload returns the value of the "payload" field in the mutation.
+func (m *ConsumptionRollupRowMutation) Payload() (r []byte, exists bool) {
+	v := m.payload
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPayload returns the old "payload" field's value of the ConsumptionRollupRow entity.
+// If the ConsumptionRollupRow object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupRowMutation) OldPayload(ctx context.Context) (v []byte, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPayload is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPayload requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPayload: %w", err)
+	}
+	return oldValue.Payload, nil
+}
+
+// ResetPayload resets all changes to the "payload" field.
+func (m *ConsumptionRollupRowMutation) ResetPayload() {
+	m.payload = nil
+}
+
+// SetAccumulator sets the "accumulator" field.
+func (m *ConsumptionRollupRowMutation) SetAccumulator(b []byte) {
+	m.accumulator = &b
+}
+
+// Accumulator returns the value of the "accumulator" field in the mutation.
+func (m *ConsumptionRollupRowMutation) Accumulator() (r []byte, exists bool) {
+	v := m.accumulator
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAccumulator returns the old "accumulator" field's value of the ConsumptionRollupRow entity.
+// If the ConsumptionRollupRow object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ConsumptionRollupRowMutation) OldAccumulator(ctx context.Context) (v []byte, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAccumulator is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAccumulator requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAccumulator: %w", err)
+	}
+	return oldValue.Accumulator, nil
+}
+
+// ResetAccumulator resets all changes to the "accumulator" field.
+func (m *ConsumptionRollupRowMutation) ResetAccumulator() {
+	m.accumulator = nil
+}
+
+// Where appends a list predicates to the ConsumptionRollupRowMutation builder.
+func (m *ConsumptionRollupRowMutation) Where(ps ...predicate.ConsumptionRollupRow) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the ConsumptionRollupRowMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *ConsumptionRollupRowMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.ConsumptionRollupRow, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *ConsumptionRollupRowMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *ConsumptionRollupRowMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (ConsumptionRollupRow).
+func (m *ConsumptionRollupRowMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *ConsumptionRollupRowMutation) Fields() []string {
+	fields := make([]string, 0, 11)
+	if m.rollup_id != nil {
+		fields = append(fields, consumptionrolluprow.FieldRollupID)
+	}
+	if m.entity_key != nil {
+		fields = append(fields, consumptionrolluprow.FieldEntityKey)
+	}
+	if m.entity_id != nil {
+		fields = append(fields, consumptionrolluprow.FieldEntityID)
+	}
+	if m.search_terms != nil {
+		fields = append(fields, consumptionrolluprow.FieldSearchTerms)
+	}
+	if m.group_ref != nil {
+		fields = append(fields, consumptionrolluprow.FieldGroupRef)
+	}
+	if m.summary != nil {
+		fields = append(fields, consumptionrolluprow.FieldSummary)
+	}
+	if m.name != nil {
+		fields = append(fields, consumptionrolluprow.FieldName)
+	}
+	if m.sort_cost != nil {
+		fields = append(fields, consumptionrolluprow.FieldSortCost)
+	}
+	if m.rank_position != nil {
+		fields = append(fields, consumptionrolluprow.FieldRankPosition)
+	}
+	if m.payload != nil {
+		fields = append(fields, consumptionrolluprow.FieldPayload)
+	}
+	if m.accumulator != nil {
+		fields = append(fields, consumptionrolluprow.FieldAccumulator)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *ConsumptionRollupRowMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case consumptionrolluprow.FieldRollupID:
+		return m.RollupID()
+	case consumptionrolluprow.FieldEntityKey:
+		return m.EntityKey()
+	case consumptionrolluprow.FieldEntityID:
+		return m.EntityID()
+	case consumptionrolluprow.FieldSearchTerms:
+		return m.SearchTerms()
+	case consumptionrolluprow.FieldGroupRef:
+		return m.GroupRef()
+	case consumptionrolluprow.FieldSummary:
+		return m.Summary()
+	case consumptionrolluprow.FieldName:
+		return m.Name()
+	case consumptionrolluprow.FieldSortCost:
+		return m.SortCost()
+	case consumptionrolluprow.FieldRankPosition:
+		return m.RankPosition()
+	case consumptionrolluprow.FieldPayload:
+		return m.Payload()
+	case consumptionrolluprow.FieldAccumulator:
+		return m.Accumulator()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *ConsumptionRollupRowMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case consumptionrolluprow.FieldRollupID:
+		return m.OldRollupID(ctx)
+	case consumptionrolluprow.FieldEntityKey:
+		return m.OldEntityKey(ctx)
+	case consumptionrolluprow.FieldEntityID:
+		return m.OldEntityID(ctx)
+	case consumptionrolluprow.FieldSearchTerms:
+		return m.OldSearchTerms(ctx)
+	case consumptionrolluprow.FieldGroupRef:
+		return m.OldGroupRef(ctx)
+	case consumptionrolluprow.FieldSummary:
+		return m.OldSummary(ctx)
+	case consumptionrolluprow.FieldName:
+		return m.OldName(ctx)
+	case consumptionrolluprow.FieldSortCost:
+		return m.OldSortCost(ctx)
+	case consumptionrolluprow.FieldRankPosition:
+		return m.OldRankPosition(ctx)
+	case consumptionrolluprow.FieldPayload:
+		return m.OldPayload(ctx)
+	case consumptionrolluprow.FieldAccumulator:
+		return m.OldAccumulator(ctx)
+	}
+	return nil, fmt.Errorf("unknown ConsumptionRollupRow field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ConsumptionRollupRowMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case consumptionrolluprow.FieldRollupID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRollupID(v)
+		return nil
+	case consumptionrolluprow.FieldEntityKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEntityKey(v)
+		return nil
+	case consumptionrolluprow.FieldEntityID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEntityID(v)
+		return nil
+	case consumptionrolluprow.FieldSearchTerms:
+		v, ok := value.([]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSearchTerms(v)
+		return nil
+	case consumptionrolluprow.FieldGroupRef:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGroupRef(v)
+		return nil
+	case consumptionrolluprow.FieldSummary:
+		v, ok := value.([]byte)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSummary(v)
+		return nil
+	case consumptionrolluprow.FieldName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetName(v)
+		return nil
+	case consumptionrolluprow.FieldSortCost:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSortCost(v)
+		return nil
+	case consumptionrolluprow.FieldRankPosition:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRankPosition(v)
+		return nil
+	case consumptionrolluprow.FieldPayload:
+		v, ok := value.([]byte)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPayload(v)
+		return nil
+	case consumptionrolluprow.FieldAccumulator:
+		v, ok := value.([]byte)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAccumulator(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ConsumptionRollupRow field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *ConsumptionRollupRowMutation) AddedFields() []string {
+	var fields []string
+	if m.addrollup_id != nil {
+		fields = append(fields, consumptionrolluprow.FieldRollupID)
+	}
+	if m.addentity_id != nil {
+		fields = append(fields, consumptionrolluprow.FieldEntityID)
+	}
+	if m.addgroup_ref != nil {
+		fields = append(fields, consumptionrolluprow.FieldGroupRef)
+	}
+	if m.addsort_cost != nil {
+		fields = append(fields, consumptionrolluprow.FieldSortCost)
+	}
+	if m.addrank_position != nil {
+		fields = append(fields, consumptionrolluprow.FieldRankPosition)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *ConsumptionRollupRowMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case consumptionrolluprow.FieldRollupID:
+		return m.AddedRollupID()
+	case consumptionrolluprow.FieldEntityID:
+		return m.AddedEntityID()
+	case consumptionrolluprow.FieldGroupRef:
+		return m.AddedGroupRef()
+	case consumptionrolluprow.FieldSortCost:
+		return m.AddedSortCost()
+	case consumptionrolluprow.FieldRankPosition:
+		return m.AddedRankPosition()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ConsumptionRollupRowMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case consumptionrolluprow.FieldRollupID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRollupID(v)
+		return nil
+	case consumptionrolluprow.FieldEntityID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddEntityID(v)
+		return nil
+	case consumptionrolluprow.FieldGroupRef:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddGroupRef(v)
+		return nil
+	case consumptionrolluprow.FieldSortCost:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSortCost(v)
+		return nil
+	case consumptionrolluprow.FieldRankPosition:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRankPosition(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ConsumptionRollupRow numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *ConsumptionRollupRowMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(consumptionrolluprow.FieldSearchTerms) {
+		fields = append(fields, consumptionrolluprow.FieldSearchTerms)
+	}
+	if m.FieldCleared(consumptionrolluprow.FieldGroupRef) {
+		fields = append(fields, consumptionrolluprow.FieldGroupRef)
+	}
+	if m.FieldCleared(consumptionrolluprow.FieldSummary) {
+		fields = append(fields, consumptionrolluprow.FieldSummary)
+	}
+	if m.FieldCleared(consumptionrolluprow.FieldSortCost) {
+		fields = append(fields, consumptionrolluprow.FieldSortCost)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *ConsumptionRollupRowMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *ConsumptionRollupRowMutation) ClearField(name string) error {
+	switch name {
+	case consumptionrolluprow.FieldSearchTerms:
+		m.ClearSearchTerms()
+		return nil
+	case consumptionrolluprow.FieldGroupRef:
+		m.ClearGroupRef()
+		return nil
+	case consumptionrolluprow.FieldSummary:
+		m.ClearSummary()
+		return nil
+	case consumptionrolluprow.FieldSortCost:
+		m.ClearSortCost()
+		return nil
+	}
+	return fmt.Errorf("unknown ConsumptionRollupRow nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *ConsumptionRollupRowMutation) ResetField(name string) error {
+	switch name {
+	case consumptionrolluprow.FieldRollupID:
+		m.ResetRollupID()
+		return nil
+	case consumptionrolluprow.FieldEntityKey:
+		m.ResetEntityKey()
+		return nil
+	case consumptionrolluprow.FieldEntityID:
+		m.ResetEntityID()
+		return nil
+	case consumptionrolluprow.FieldSearchTerms:
+		m.ResetSearchTerms()
+		return nil
+	case consumptionrolluprow.FieldGroupRef:
+		m.ResetGroupRef()
+		return nil
+	case consumptionrolluprow.FieldSummary:
+		m.ResetSummary()
+		return nil
+	case consumptionrolluprow.FieldName:
+		m.ResetName()
+		return nil
+	case consumptionrolluprow.FieldSortCost:
+		m.ResetSortCost()
+		return nil
+	case consumptionrolluprow.FieldRankPosition:
+		m.ResetRankPosition()
+		return nil
+	case consumptionrolluprow.FieldPayload:
+		m.ResetPayload()
+		return nil
+	case consumptionrolluprow.FieldAccumulator:
+		m.ResetAccumulator()
+		return nil
+	}
+	return fmt.Errorf("unknown ConsumptionRollupRow field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *ConsumptionRollupRowMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *ConsumptionRollupRowMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *ConsumptionRollupRowMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *ConsumptionRollupRowMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *ConsumptionRollupRowMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *ConsumptionRollupRowMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *ConsumptionRollupRowMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown ConsumptionRollupRow unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *ConsumptionRollupRowMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown ConsumptionRollupRow edge %s", name)
 }
 
 // ConsumptionSnapshotMutation represents an operation that mutates the ConsumptionSnapshot nodes in the graph.
@@ -41374,17 +44330,18 @@ func (m *RoleMutation) ResetEdge(name string) error {
 // StatisticsRevisionMutation represents an operation that mutates the StatisticsRevision nodes in the graph.
 type StatisticsRevisionMutation struct {
 	config
-	op            Op
-	typ           string
-	id            *int
-	project_id    *int
-	addproject_id *int
-	occurred_at   *time.Time
-	version       *string
-	clearedFields map[string]struct{}
-	done          bool
-	oldValue      func(context.Context) (*StatisticsRevision, error)
-	predicates    []predicate.StatisticsRevision
+	op                Op
+	typ               string
+	id                *int
+	project_id        *int
+	addproject_id     *int
+	occurred_at       *time.Time
+	version           *string
+	metadata_versions *map[string]string
+	clearedFields     map[string]struct{}
+	done              bool
+	oldValue          func(context.Context) (*StatisticsRevision, error)
+	predicates        []predicate.StatisticsRevision
 }
 
 var _ ent.Mutation = (*StatisticsRevisionMutation)(nil)
@@ -41613,6 +44570,55 @@ func (m *StatisticsRevisionMutation) ResetVersion() {
 	m.version = nil
 }
 
+// SetMetadataVersions sets the "metadata_versions" field.
+func (m *StatisticsRevisionMutation) SetMetadataVersions(value map[string]string) {
+	m.metadata_versions = &value
+}
+
+// MetadataVersions returns the value of the "metadata_versions" field in the mutation.
+func (m *StatisticsRevisionMutation) MetadataVersions() (r map[string]string, exists bool) {
+	v := m.metadata_versions
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMetadataVersions returns the old "metadata_versions" field's value of the StatisticsRevision entity.
+// If the StatisticsRevision object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *StatisticsRevisionMutation) OldMetadataVersions(ctx context.Context) (v map[string]string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMetadataVersions is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMetadataVersions requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMetadataVersions: %w", err)
+	}
+	return oldValue.MetadataVersions, nil
+}
+
+// ClearMetadataVersions clears the value of the "metadata_versions" field.
+func (m *StatisticsRevisionMutation) ClearMetadataVersions() {
+	m.metadata_versions = nil
+	m.clearedFields[statisticsrevision.FieldMetadataVersions] = struct{}{}
+}
+
+// MetadataVersionsCleared returns if the "metadata_versions" field was cleared in this mutation.
+func (m *StatisticsRevisionMutation) MetadataVersionsCleared() bool {
+	_, ok := m.clearedFields[statisticsrevision.FieldMetadataVersions]
+	return ok
+}
+
+// ResetMetadataVersions resets all changes to the "metadata_versions" field.
+func (m *StatisticsRevisionMutation) ResetMetadataVersions() {
+	m.metadata_versions = nil
+	delete(m.clearedFields, statisticsrevision.FieldMetadataVersions)
+}
+
 // Where appends a list predicates to the StatisticsRevisionMutation builder.
 func (m *StatisticsRevisionMutation) Where(ps ...predicate.StatisticsRevision) {
 	m.predicates = append(m.predicates, ps...)
@@ -41647,7 +44653,7 @@ func (m *StatisticsRevisionMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *StatisticsRevisionMutation) Fields() []string {
-	fields := make([]string, 0, 3)
+	fields := make([]string, 0, 4)
 	if m.project_id != nil {
 		fields = append(fields, statisticsrevision.FieldProjectID)
 	}
@@ -41656,6 +44662,9 @@ func (m *StatisticsRevisionMutation) Fields() []string {
 	}
 	if m.version != nil {
 		fields = append(fields, statisticsrevision.FieldVersion)
+	}
+	if m.metadata_versions != nil {
+		fields = append(fields, statisticsrevision.FieldMetadataVersions)
 	}
 	return fields
 }
@@ -41671,6 +44680,8 @@ func (m *StatisticsRevisionMutation) Field(name string) (ent.Value, bool) {
 		return m.OccurredAt()
 	case statisticsrevision.FieldVersion:
 		return m.Version()
+	case statisticsrevision.FieldMetadataVersions:
+		return m.MetadataVersions()
 	}
 	return nil, false
 }
@@ -41686,6 +44697,8 @@ func (m *StatisticsRevisionMutation) OldField(ctx context.Context, name string) 
 		return m.OldOccurredAt(ctx)
 	case statisticsrevision.FieldVersion:
 		return m.OldVersion(ctx)
+	case statisticsrevision.FieldMetadataVersions:
+		return m.OldMetadataVersions(ctx)
 	}
 	return nil, fmt.Errorf("unknown StatisticsRevision field %s", name)
 }
@@ -41715,6 +44728,13 @@ func (m *StatisticsRevisionMutation) SetField(name string, value ent.Value) erro
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetVersion(v)
+		return nil
+	case statisticsrevision.FieldMetadataVersions:
+		v, ok := value.(map[string]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMetadataVersions(v)
 		return nil
 	}
 	return fmt.Errorf("unknown StatisticsRevision field %s", name)
@@ -41760,7 +44780,11 @@ func (m *StatisticsRevisionMutation) AddField(name string, value ent.Value) erro
 // ClearedFields returns all nullable fields that were cleared during this
 // mutation.
 func (m *StatisticsRevisionMutation) ClearedFields() []string {
-	return nil
+	var fields []string
+	if m.FieldCleared(statisticsrevision.FieldMetadataVersions) {
+		fields = append(fields, statisticsrevision.FieldMetadataVersions)
+	}
+	return fields
 }
 
 // FieldCleared returns a boolean indicating if a field with the given name was
@@ -41773,6 +44797,11 @@ func (m *StatisticsRevisionMutation) FieldCleared(name string) bool {
 // ClearField clears the value of the field with the given name. It returns an
 // error if the field is not defined in the schema.
 func (m *StatisticsRevisionMutation) ClearField(name string) error {
+	switch name {
+	case statisticsrevision.FieldMetadataVersions:
+		m.ClearMetadataVersions()
+		return nil
+	}
 	return fmt.Errorf("unknown StatisticsRevision nullable field %s", name)
 }
 
@@ -41788,6 +44817,9 @@ func (m *StatisticsRevisionMutation) ResetField(name string) error {
 		return nil
 	case statisticsrevision.FieldVersion:
 		m.ResetVersion()
+		return nil
+	case statisticsrevision.FieldMetadataVersions:
+		m.ResetMetadataVersions()
 		return nil
 	}
 	return fmt.Errorf("unknown StatisticsRevision field %s", name)

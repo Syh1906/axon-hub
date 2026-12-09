@@ -28,7 +28,8 @@ type consumptionHourPayload struct {
 }
 
 func (s *ConsumptionService) consumptionHours(ctx context.Context, query consumptionDayQuery, withPayload bool) ([]consumptionHour, error) {
-	revisions, err := readStatisticsRevisions(ctx, s.client, query.Project, query.Start, query.End)
+	query.Filter = consumptionHourlyFilter(query.Filter)
+	revisions, err := readStatisticsRevisions(ctx, s.client, query.Project, query.Start, query.End, query.Filter.Dimension)
 	if err != nil {
 		return nil, err
 	}
@@ -79,15 +80,19 @@ func (s *ConsumptionService) prepareConsumptionHours(ctx context.Context, query 
 	if err != nil {
 		return err
 	}
+	// The active hour is read only in the final daily snapshot. Preparing it
+	// separately repeats its aggregation when another bill arrives. Historical
+	// and future hours retain the existing batch preparation and checkpoints.
 	// 每次领取先提交一个缺失小时。即使高峰时段让后续批次超时，下次也能从断点继续。
 	batchSize := 1
+	preparedAt := time.Now()
 	for i := 0; i < len(hours); {
-		if hours[i].current() {
+		if hours[i].current() || hours[i].active(preparedAt) {
 			i++
 			continue
 		}
 		end := i + 1
-		for end < len(hours) && end-i < batchSize && !hours[end].current() {
+		for end < len(hours) && end-i < batchSize && !hours[end].current() && !hours[end].active(preparedAt) {
 			end++
 		}
 		part := query
@@ -119,6 +124,10 @@ func (h consumptionHour) current() bool {
 	return h.stored != nil && h.stored.Fingerprint == h.version
 }
 
+func (h consumptionHour) active(at time.Time) bool {
+	return !h.start.After(at) && h.end.After(at)
+}
+
 func (s *ConsumptionService) prepareHourBatch(ctx context.Context, query consumptionDayQuery, hours []consumptionHour) error {
 	var writes []*ent.ConsumptionSnapshotCreate
 	for i := 0; i < len(hours); {
@@ -130,7 +139,7 @@ func (s *ConsumptionService) prepareHourBatch(ctx context.Context, query consump
 		for end < len(hours) && !hours[end].current() {
 			end++
 		}
-		filter := query.Filter
+		filter := consumptionHourlyFilter(query.Filter)
 		filter.groupByHour = end-i > 1
 		facts, err := s.queryGroupsFactsSnapshot(ctx, query.Project, filter, &hours[i].start, hours[end-1].end)
 		if err != nil {
@@ -184,7 +193,7 @@ func (s *ConsumptionService) readConsumptionHour(ctx context.Context, query cons
 		}
 		return &payload, nil
 	}
-	facts, err := s.queryGroupsFactsSnapshot(ctx, query.Project, query.Filter, &hour.start, hour.end)
+	facts, err := s.queryGroupsFactsSnapshot(ctx, query.Project, consumptionHourlyFilter(query.Filter), &hour.start, hour.end)
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +242,11 @@ func (s *ConsumptionService) consumptionHourlyFacts(ctx context.Context, query c
 			return nil, err
 		}
 	}
-	return mergeConsumptionHours(parts), nil
+	facts := mergeConsumptionHours(parts)
+	if query.Filter.Dimension != ConsumptionDimensionChannel {
+		facts.rows, err = projectConsumptionKeys(ctx, s.client, query.Project, query.Filter, facts.rows)
+	}
+	return facts, err
 }
 
 func mergeConsumptionHours(parts []*consumptionHourPayload) *consumptionFacts {

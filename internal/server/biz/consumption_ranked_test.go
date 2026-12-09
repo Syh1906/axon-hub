@@ -31,18 +31,7 @@ func TestConsumptionRankedPageRevisions(t *testing.T) {
 	ctx := contexts.WithProjectID(contexts.WithUser(f.ctx, f.user), f.project.ID)
 	input := ConsumptionFilter{Period: ConsumptionPeriodAll, Metric: ConsumptionMetricCost, Dimension: ConsumptionDimensionAPIKey, OmitPerformance: true}
 	read := func() *ConsumptionResult {
-		var asOf *time.Time
-		for range 90 {
-			p, err := f.service.RankedPage(ctx, input, true, 0, nil, nil, true, nil, asOf)
-			require.NoError(t, err)
-			if !p.Pending {
-				return p.Result
-			}
-			asOf = &p.ResolvedAt
-			require.NoError(t, f.service.fillRequestedConsumptionSnapshots(f.ctx))
-		}
-		t.Fatal("missing complete range")
-		return nil
+		return f.readAllRanked(t, ctx, input, true).Result
 	}
 	first := read()
 	require.Len(t, first.Entries, 1)
@@ -54,23 +43,15 @@ func TestConsumptionRankedPageRevisions(t *testing.T) {
 	again := read()
 	require.Equal(t, first.Revision, again.Revision, "unchanged ALL dates reuse their ranking")
 	require.Equal(t, again.ResolvedAt, again.RangeEnd)
-	require.Same(t, first.Entries[0], again.Entries[0], "cache hit skips range aggregation")
+	require.Equal(t, first.Entries, again.Entries, "persisted rows survive a process cache miss")
 	f.client.UsageLog.Update().Where(usagelog.RequestIDEQ(req.ID)).SetTotalCost(9).ExecX(f.ctx)
 	fixed, err := f.service.RankedPage(ctx, input, true, 0, &first.Revision, nil, true, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, 10.0, fixed.Result.Entries[0].Metrics.TotalCost)
 	f.service.rankings.Purge()
-	// 另一实例只有日汇总。历史账目已变，须从新的首批继续，不能混入旧榜。
-	for {
-		resumed, err := f.service.RankedPage(ctx, input, true, 1, &first.Revision, nil, true, nil, &first.ResolvedAt)
-		if err != nil {
-			require.ErrorContains(t, err, "ranking changed")
-			break
-		}
-		require.True(t, resumed.Pending)
-		require.NoError(t, f.service.fillRequestedConsumptionSnapshots(f.ctx))
-	}
 	latest := read()
+	_, err = f.service.RankedPage(ctx, input, true, 1, &first.Revision, nil, true, nil, &first.ResolvedAt)
+	require.ErrorIs(t, err, ErrRankingChanged)
 	require.NotEqual(t, first.Revision, latest.Revision)
 	require.Equal(t, 17.0, latest.Entries[0].Metrics.TotalCost)
 	_, err = f.service.RankedPage(f.ctx, input, true, 0, &first.Revision, nil, true, nil, nil)
@@ -83,30 +64,17 @@ func TestConsumptionRankedPageRechecksFirstDateAfterBackfill(t *testing.T) {
 	f.addRequest(t, now, "A", request.StatusCompleted, 100, 0, 0, 0, 2, nil)
 	ctx := contexts.WithProjectID(contexts.WithUser(f.ctx, f.user), f.project.ID)
 	input := ConsumptionFilter{Period: ConsumptionPeriodAll, Metric: ConsumptionMetricCost, Dimension: ConsumptionDimensionAPIKey, OmitPerformance: true}
-	_, err := f.readSlices(t, ctx, input, nil, "usage")
+	first := f.readAllRanked(t, ctx, input, true)
+	require.Equal(t, 2.0, first.Result.Entries[0].Metrics.TotalCost)
+	f.addRequest(t, now.AddDate(0, 0, -1), "B", request.StatusCompleted, 100, 0, 0, 0, 7, nil)
+	stale, err := f.service.RankedPage(ctx, input, true, 0, nil, nil, true, nil, nil)
 	require.NoError(t, err)
-
-	// 首次定位历史起点之后，在已经就绪的日期之前补一笔账。
-	inserted := false
-	f.client.UsageArchive.Intercept(ent.InterceptFunc(func(next ent.Querier) ent.Querier {
-		return ent.QuerierFunc(func(ctx context.Context, query ent.Query) (ent.Value, error) {
-			value, err := next.Query(ctx, query)
-			if err == nil && !inserted {
-				inserted = true
-				f.addRequest(t, now.AddDate(0, 0, -1), "B", request.StatusCompleted, 100, 0, 0, 0, 7, nil)
-			}
-			return value, err
-		})
-	}))
-	page, err := f.service.RankedPage(ctx, input, true, 0, nil, nil, true, nil, nil)
-	require.NoError(t, err)
-	require.True(t, inserted)
-	require.True(t, page.Pending, "旧清单漏掉了新首日，应重新核对范围")
-	require.NoError(t, f.service.fillRequestedConsumptionSnapshots(f.ctx))
-	page, err = f.service.RankedPage(ctx, input, true, 0, nil, nil, true, nil, &page.ResolvedAt)
-	require.NoError(t, err)
-	require.False(t, page.Pending)
+	require.False(t, stale.Pending)
+	require.Equal(t, first.ResolvedAt, stale.ResolvedAt, "stale results retain their published cutoff")
+	require.Equal(t, 2.0, stale.Result.Entries[0].Metrics.TotalCost)
+	page := f.readAllRanked(t, ctx, input, true)
 	require.Equal(t, 9.0, page.Result.Entries[0].Metrics.TotalCost)
+	require.NotEqual(t, first.Result.Revision, page.Result.Revision)
 }
 
 func TestConsumptionRankWindowSortsAllRows(t *testing.T) {

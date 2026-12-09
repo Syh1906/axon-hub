@@ -80,7 +80,7 @@ func newConsumptionFixtureWithClient(t *testing.T, client *ent.Client) *consumpt
 	channel := client.Channel.Create().SetName("测试渠道").SetType("openai").SetBaseURL("https://example.test").SetSupportedModels([]string{"model-a", "model-b"}).SetDefaultTestModel("model-a").SetCredentials(objects.ChannelCredentials{}).SaveX(ctx)
 	system := NewSystemService(SystemServiceParams{Ent: client})
 	require.NoError(t, system.SetGeneralSettings(ctx, SystemGeneralSettings{Timezone: "Asia/Shanghai", CurrencyCode: "USD"}))
-	return &consumptionFixture{client: client, service: NewConsumptionService(client, system, xcache.Config{}), ctx: ctx, project: project, user: user, key: key, channel: channel}
+	return &consumptionFixture{client: client, service: NewConsumptionService(client, system, xcache.Config{}, ConsumptionConfig{AllTimeReads: ConsumptionAllTimeReadConfig{SiteChannels: true, ProjectUsage: true, OtherLeaderboards: true}}), ctx: ctx, project: project, user: user, key: key, channel: channel}
 }
 
 func (f *consumptionFixture) addRequest(t *testing.T, at time.Time, model string, status request.Status, input, output, read, write int64, cost float64, byteLatency *int64) (*ent.Request, *ent.RequestExecution) {
@@ -194,7 +194,7 @@ func TestConsumptionRetainsDeletedChannelHistory(t *testing.T) {
 			}
 			// 新实例没有进程内缓存，首次读取应直接返回数据库中已完成的同一天。
 			client := ent.NewClient(ent.Driver(f.client.Driver()))
-			reader := NewConsumptionService(client, NewSystemService(SystemServiceParams{Ent: client}), xcache.Config{})
+			reader := NewConsumptionService(client, NewSystemService(SystemServiceParams{Ent: client}), xcache.Config{}, ConsumptionConfig{})
 			reopened, err := reader.Slices(ctx, filter, nil, "leaderboard")
 			require.NoError(t, err)
 			require.False(t, reopened.Pending)

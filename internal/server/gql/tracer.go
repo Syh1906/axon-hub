@@ -3,6 +3,7 @@ package gql
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/99designs/gqlgen/graphql"
 	"go.uber.org/zap"
@@ -64,23 +65,31 @@ func (t *loggingTracer) Validate(schema graphql.ExecutableSchema) error {
 }
 
 func (t *loggingTracer) InterceptResponse(ctx context.Context, next graphql.ResponseHandler) *graphql.Response {
+	var rankingStarted time.Time
 	if graphql.HasOperationContext(ctx) {
 		opCtx := graphql.GetOperationContext(ctx)
 		ctx = tracing.WithOperationName(ctx, opCtx.OperationName)
 
 		if log.DebugEnabled(ctx) {
-			// The raw query text is intentionally not logged: GraphQL clients
-			// may inline sensitive literals (e.g. a channel quota cookie)
-			// instead of passing them as variables, so only the operation name
-			// and redacted variables are recorded.
-			log.Debug(ctx, "received graphql request",
-				zap.String("operation", opCtx.OperationName),
-				zap.Any("variables", redactSensitiveVariables(opCtx.Variables)),
-			)
+			if opCtx.Operation != nil {
+				fields := graphql.CollectFields(opCtx, opCtx.Operation.SelectionSet, nil)
+				if len(fields) == 1 && fields[0].Name == "consumptionRankedPage" {
+					rankingStarted = time.Now()
+				}
+			}
+			fields := []zap.Field{zap.String("operation", opCtx.OperationName)}
+			// Rankings can contain raw key names or account email in the search filter.
+			if rankingStarted.IsZero() {
+				fields = append(fields, zap.Any("variables", redactSensitiveVariables(opCtx.Variables)))
+			}
+			log.Debug(ctx, "received graphql request", fields...)
 		}
 	}
 
 	resp := next(ctx)
+	if !rankingStarted.IsZero() && resp != nil {
+		log.Debug(ctx, "encoded consumption ranked page", zap.Duration("resolve_and_encode", time.Since(rankingStarted)), zap.Int("data_bytes", len(resp.Data)))
+	}
 	recordRequestErrors(ctx, resp)
 
 	// Capture GraphQL errors to context for access logging

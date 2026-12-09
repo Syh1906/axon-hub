@@ -213,6 +213,42 @@ func (f ChannelUpstreamStatusFunc) Mutate(ctx context.Context, m ent.Mutation) (
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ChannelUpstreamStatusMutation", m)
 }
 
+// The ConsumptionRollupFunc type is an adapter to allow the use of ordinary
+// function as ConsumptionRollup mutator.
+type ConsumptionRollupFunc func(context.Context, *ent.ConsumptionRollupMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f ConsumptionRollupFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.ConsumptionRollupMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ConsumptionRollupMutation", m)
+}
+
+// The ConsumptionRollupDayFunc type is an adapter to allow the use of ordinary
+// function as ConsumptionRollupDay mutator.
+type ConsumptionRollupDayFunc func(context.Context, *ent.ConsumptionRollupDayMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f ConsumptionRollupDayFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.ConsumptionRollupDayMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ConsumptionRollupDayMutation", m)
+}
+
+// The ConsumptionRollupRowFunc type is an adapter to allow the use of ordinary
+// function as ConsumptionRollupRow mutator.
+type ConsumptionRollupRowFunc func(context.Context, *ent.ConsumptionRollupRowMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f ConsumptionRollupRowFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.ConsumptionRollupRowMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ConsumptionRollupRowMutation", m)
+}
+
 // The ConsumptionSnapshotFunc type is an adapter to allow the use of ordinary
 // function as ConsumptionSnapshot mutator.
 type ConsumptionSnapshotFunc func(context.Context, *ent.ConsumptionSnapshotMutation) (ent.Value, error)

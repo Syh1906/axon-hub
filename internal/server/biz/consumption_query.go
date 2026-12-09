@@ -24,6 +24,7 @@ type consumptionGroup struct {
 	// retried request has charges for several models on that channel.
 	ChannelTotal        *consumptionBillingTotals `json:"channelTotal,omitempty"`
 	EntityID            int                       `json:"entity_id"`
+	SourceProjectID     int                       `json:"source_project_id,omitempty"`
 	Name                string                    `json:"name"`
 	FirstName           string                    `json:"first_name"`
 	LastName            string                    `json:"last_name"`
@@ -360,6 +361,12 @@ func appendConsumptionPricing(q *sql.Selector, complete, cost, tokens string) {
 }
 
 func selectConsumptionEntity(q *sql.Selector, input ConsumptionFilter, model string) {
+	if input.Dimension == consumptionKeyModelFacts {
+		key, project := q.C("api_key_id"), q.C("project_id")
+		q.Select(sql.As("COALESCE("+key+", 0)", "entity_id"), sql.As(project, "source_project_id"), sql.As(model, "model"))
+		q.GroupBy(project, key, model)
+		return
+	}
 	if input.Dimension == ConsumptionDimensionModel {
 		q.Select(sql.As(model, "model"), sql.As(model, "name"))
 		q.GroupBy(model)

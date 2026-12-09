@@ -40,6 +40,12 @@ func (_c *StatisticsRevisionCreate) SetVersion(v string) *StatisticsRevisionCrea
 	return _c
 }
 
+// SetMetadataVersions sets the "metadata_versions" field.
+func (_c *StatisticsRevisionCreate) SetMetadataVersions(v map[string]string) *StatisticsRevisionCreate {
+	_c.mutation.SetMetadataVersions(v)
+	return _c
+}
+
 // Mutation returns the StatisticsRevisionMutation object of the builder.
 func (_c *StatisticsRevisionCreate) Mutation() *StatisticsRevisionMutation {
 	return _c.mutation
@@ -127,6 +133,10 @@ func (_c *StatisticsRevisionCreate) createSpec() (*StatisticsRevision, *sqlgraph
 		_spec.SetField(statisticsrevision.FieldVersion, field.TypeString, value)
 		_node.Version = value
 	}
+	if value, ok := _c.mutation.MetadataVersions(); ok {
+		_spec.SetField(statisticsrevision.FieldMetadataVersions, field.TypeJSON, value)
+		_node.MetadataVersions = value
+	}
 	return _node, _spec
 }
 
@@ -191,6 +201,24 @@ func (u *StatisticsRevisionUpsert) UpdateVersion() *StatisticsRevisionUpsert {
 	return u
 }
 
+// SetMetadataVersions sets the "metadata_versions" field.
+func (u *StatisticsRevisionUpsert) SetMetadataVersions(v map[string]string) *StatisticsRevisionUpsert {
+	u.Set(statisticsrevision.FieldMetadataVersions, v)
+	return u
+}
+
+// UpdateMetadataVersions sets the "metadata_versions" field to the value that was provided on create.
+func (u *StatisticsRevisionUpsert) UpdateMetadataVersions() *StatisticsRevisionUpsert {
+	u.SetExcluded(statisticsrevision.FieldMetadataVersions)
+	return u
+}
+
+// ClearMetadataVersions clears the value of the "metadata_versions" field.
+func (u *StatisticsRevisionUpsert) ClearMetadataVersions() *StatisticsRevisionUpsert {
+	u.SetNull(statisticsrevision.FieldMetadataVersions)
+	return u
+}
+
 // UpdateNewValues updates the mutable fields using the new values that were set on create.
 // Using this option is equivalent to using:
 //
@@ -250,6 +278,27 @@ func (u *StatisticsRevisionUpsertOne) SetVersion(v string) *StatisticsRevisionUp
 func (u *StatisticsRevisionUpsertOne) UpdateVersion() *StatisticsRevisionUpsertOne {
 	return u.Update(func(s *StatisticsRevisionUpsert) {
 		s.UpdateVersion()
+	})
+}
+
+// SetMetadataVersions sets the "metadata_versions" field.
+func (u *StatisticsRevisionUpsertOne) SetMetadataVersions(v map[string]string) *StatisticsRevisionUpsertOne {
+	return u.Update(func(s *StatisticsRevisionUpsert) {
+		s.SetMetadataVersions(v)
+	})
+}
+
+// UpdateMetadataVersions sets the "metadata_versions" field to the value that was provided on create.
+func (u *StatisticsRevisionUpsertOne) UpdateMetadataVersions() *StatisticsRevisionUpsertOne {
+	return u.Update(func(s *StatisticsRevisionUpsert) {
+		s.UpdateMetadataVersions()
+	})
+}
+
+// ClearMetadataVersions clears the value of the "metadata_versions" field.
+func (u *StatisticsRevisionUpsertOne) ClearMetadataVersions() *StatisticsRevisionUpsertOne {
+	return u.Update(func(s *StatisticsRevisionUpsert) {
+		s.ClearMetadataVersions()
 	})
 }
 
@@ -477,6 +526,27 @@ func (u *StatisticsRevisionUpsertBulk) SetVersion(v string) *StatisticsRevisionU
 func (u *StatisticsRevisionUpsertBulk) UpdateVersion() *StatisticsRevisionUpsertBulk {
 	return u.Update(func(s *StatisticsRevisionUpsert) {
 		s.UpdateVersion()
+	})
+}
+
+// SetMetadataVersions sets the "metadata_versions" field.
+func (u *StatisticsRevisionUpsertBulk) SetMetadataVersions(v map[string]string) *StatisticsRevisionUpsertBulk {
+	return u.Update(func(s *StatisticsRevisionUpsert) {
+		s.SetMetadataVersions(v)
+	})
+}
+
+// UpdateMetadataVersions sets the "metadata_versions" field to the value that was provided on create.
+func (u *StatisticsRevisionUpsertBulk) UpdateMetadataVersions() *StatisticsRevisionUpsertBulk {
+	return u.Update(func(s *StatisticsRevisionUpsert) {
+		s.UpdateMetadataVersions()
+	})
+}
+
+// ClearMetadataVersions clears the value of the "metadata_versions" field.
+func (u *StatisticsRevisionUpsertBulk) ClearMetadataVersions() *StatisticsRevisionUpsertBulk {
+	return u.Update(func(s *StatisticsRevisionUpsert) {
+		s.ClearMetadataVersions()
 	})
 }
 

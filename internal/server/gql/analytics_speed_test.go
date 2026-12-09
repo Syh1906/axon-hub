@@ -59,7 +59,7 @@ func TestAnalyticsSpeedSamplesMatchRequestAndLeaderboard(t *testing.T) {
 	require.Equal(t, 198.0, *speeds[ids[0]])
 	require.Nil(t, speeds[ids[1]])
 	require.Nil(t, speeds[ids[2]])
-	consumption := biz.NewConsumptionService(db, system, xcache.Config{Mode: xcache.ModeMemory})
+	consumption := biz.NewConsumptionService(db, system, xcache.Config{Mode: xcache.ModeMemory}, biz.ConsumptionConfig{})
 	leaderboard, err := consumption.Leaderboard(ctx, biz.ConsumptionFilter{Dimension: biz.ConsumptionDimensionChannel, Metric: biz.ConsumptionMetricCost, Period: biz.ConsumptionPeriodAll})
 	require.NoError(t, err)
 	require.Len(t, leaderboard.Entries, 1)

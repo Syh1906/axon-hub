@@ -519,6 +519,78 @@ func (f ChannelUpstreamStatusMutationRuleFunc) EvalMutation(ctx context.Context,
 	return Denyf("ent/privacy: unexpected mutation type %T, expect *ent.ChannelUpstreamStatusMutation", m)
 }
 
+// The ConsumptionRollupQueryRuleFunc type is an adapter to allow the use of ordinary
+// functions as a query rule.
+type ConsumptionRollupQueryRuleFunc func(context.Context, *ent.ConsumptionRollupQuery) error
+
+// EvalQuery return f(ctx, q).
+func (f ConsumptionRollupQueryRuleFunc) EvalQuery(ctx context.Context, q ent.Query) error {
+	if q, ok := q.(*ent.ConsumptionRollupQuery); ok {
+		return f(ctx, q)
+	}
+	return Denyf("ent/privacy: unexpected query type %T, expect *ent.ConsumptionRollupQuery", q)
+}
+
+// The ConsumptionRollupMutationRuleFunc type is an adapter to allow the use of ordinary
+// functions as a mutation rule.
+type ConsumptionRollupMutationRuleFunc func(context.Context, *ent.ConsumptionRollupMutation) error
+
+// EvalMutation calls f(ctx, m).
+func (f ConsumptionRollupMutationRuleFunc) EvalMutation(ctx context.Context, m ent.Mutation) error {
+	if m, ok := m.(*ent.ConsumptionRollupMutation); ok {
+		return f(ctx, m)
+	}
+	return Denyf("ent/privacy: unexpected mutation type %T, expect *ent.ConsumptionRollupMutation", m)
+}
+
+// The ConsumptionRollupDayQueryRuleFunc type is an adapter to allow the use of ordinary
+// functions as a query rule.
+type ConsumptionRollupDayQueryRuleFunc func(context.Context, *ent.ConsumptionRollupDayQuery) error
+
+// EvalQuery return f(ctx, q).
+func (f ConsumptionRollupDayQueryRuleFunc) EvalQuery(ctx context.Context, q ent.Query) error {
+	if q, ok := q.(*ent.ConsumptionRollupDayQuery); ok {
+		return f(ctx, q)
+	}
+	return Denyf("ent/privacy: unexpected query type %T, expect *ent.ConsumptionRollupDayQuery", q)
+}
+
+// The ConsumptionRollupDayMutationRuleFunc type is an adapter to allow the use of ordinary
+// functions as a mutation rule.
+type ConsumptionRollupDayMutationRuleFunc func(context.Context, *ent.ConsumptionRollupDayMutation) error
+
+// EvalMutation calls f(ctx, m).
+func (f ConsumptionRollupDayMutationRuleFunc) EvalMutation(ctx context.Context, m ent.Mutation) error {
+	if m, ok := m.(*ent.ConsumptionRollupDayMutation); ok {
+		return f(ctx, m)
+	}
+	return Denyf("ent/privacy: unexpected mutation type %T, expect *ent.ConsumptionRollupDayMutation", m)
+}
+
+// The ConsumptionRollupRowQueryRuleFunc type is an adapter to allow the use of ordinary
+// functions as a query rule.
+type ConsumptionRollupRowQueryRuleFunc func(context.Context, *ent.ConsumptionRollupRowQuery) error
+
+// EvalQuery return f(ctx, q).
+func (f ConsumptionRollupRowQueryRuleFunc) EvalQuery(ctx context.Context, q ent.Query) error {
+	if q, ok := q.(*ent.ConsumptionRollupRowQuery); ok {
+		return f(ctx, q)
+	}
+	return Denyf("ent/privacy: unexpected query type %T, expect *ent.ConsumptionRollupRowQuery", q)
+}
+
+// The ConsumptionRollupRowMutationRuleFunc type is an adapter to allow the use of ordinary
+// functions as a mutation rule.
+type ConsumptionRollupRowMutationRuleFunc func(context.Context, *ent.ConsumptionRollupRowMutation) error
+
+// EvalMutation calls f(ctx, m).
+func (f ConsumptionRollupRowMutationRuleFunc) EvalMutation(ctx context.Context, m ent.Mutation) error {
+	if m, ok := m.(*ent.ConsumptionRollupRowMutation); ok {
+		return f(ctx, m)
+	}
+	return Denyf("ent/privacy: unexpected mutation type %T, expect *ent.ConsumptionRollupRowMutation", m)
+}
+
 // The ConsumptionSnapshotQueryRuleFunc type is an adapter to allow the use of ordinary
 // functions as a query rule.
 type ConsumptionSnapshotQueryRuleFunc func(context.Context, *ent.ConsumptionSnapshotQuery) error
@@ -1188,6 +1260,12 @@ func queryFilter(q ent.Query) (Filter, error) {
 		return q.Filter(), nil
 	case *ent.ChannelUpstreamStatusQuery:
 		return q.Filter(), nil
+	case *ent.ConsumptionRollupQuery:
+		return q.Filter(), nil
+	case *ent.ConsumptionRollupDayQuery:
+		return q.Filter(), nil
+	case *ent.ConsumptionRollupRowQuery:
+		return q.Filter(), nil
 	case *ent.ConsumptionSnapshotQuery:
 		return q.Filter(), nil
 	case *ent.DataStorageQuery:
@@ -1278,6 +1356,12 @@ func mutationFilter(m ent.Mutation) (Filter, error) {
 	case *ent.ChannelProbeMutation:
 		return m.Filter(), nil
 	case *ent.ChannelUpstreamStatusMutation:
+		return m.Filter(), nil
+	case *ent.ConsumptionRollupMutation:
+		return m.Filter(), nil
+	case *ent.ConsumptionRollupDayMutation:
+		return m.Filter(), nil
+	case *ent.ConsumptionRollupRowMutation:
 		return m.Filter(), nil
 	case *ent.ConsumptionSnapshotMutation:
 		return m.Filter(), nil

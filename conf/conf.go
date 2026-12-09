@@ -40,6 +40,7 @@ type Config struct {
 	ProviderQuota    providerQuotaConfig      `conf:"provider_quota" yaml:"provider_quota" json:"provider_quota"`
 	OIDC             biz.OIDCConfig           `conf:"oidc" yaml:"oidc" json:"oidc"`
 	CodexCatalog     biz.CodexCatalogConfig   `conf:"codex_catalog" yaml:"codex_catalog" json:"codex_catalog"`
+	Consumption      biz.ConsumptionConfig    `conf:"consumption" yaml:"consumption" json:"consumption"`
 	DisableSSLVerify bool                     `name:"disable_ssl_verify" yaml:"-" json:"-"`
 	AllowNoAuth      bool                     `name:"allow_no_auth" yaml:"-" json:"-"`
 	APIKeyPrefix     string                   `name:"api_key_prefix" yaml:"-" json:"-"`
@@ -253,6 +254,10 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("codex_catalog.disabled", false)
 	v.SetDefault("codex_catalog.offline", false)
 	v.SetDefault("codex_catalog.version", "")
+	v.SetDefault("consumption.all_time_reads.site_channels", false)
+	v.SetDefault("consumption.all_time_reads.project_usage", false)
+	v.SetDefault("consumption.all_time_reads.other_leaderboards", false)
+	v.SetDefault("consumption.pause_rollup_maintenance", false)
 	// Server defaults
 	v.SetDefault("server.host", "0.0.0.0")
 	v.SetDefault("server.port", 8090)

@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { BarChart3, Loader2, Search } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSelectedProjectId } from '@/stores/projectStore';
@@ -74,6 +74,20 @@ export default function ConsumptionPage({ view = 'leaderboard' }: { view?: 'lead
   const ranked = useRankedPages({ ...filter, search: debouncedSearch || undefined }, view, selectedProjectID, rankSort, paged);
   const { data, isLoading, isFetching, error, refetch } = paged ? ranked : daily;
   const entries = data?.entries;
+  const rangeClickedAt = useRef<number | null>(null);
+  useEffect(() => {
+    if (!data || rangeClickedAt.current === null) return;
+    const start = rangeClickedAt.current;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        const name = `axon.${view}.range-to-paint`;
+        performance.clearMeasures(name);
+        performance.measure(name, { start });
+        rangeClickedAt.current = null;
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [data, view]);
   const visibleEntries = useMemo(() => entries && orderedEntries(entries, paged ? null : rankSort), [entries, paged, rankSort]);
   const projects = useConsumptionProjects(isLeaderboard);
   const groupOptions = useConsumptionGroupOptions(
@@ -135,7 +149,10 @@ export default function ConsumptionPage({ view = 'leaderboard' }: { view?: 'lead
       <Main fixed className='flex min-h-0 flex-col gap-5'>
         <div className='flex shrink-0 flex-wrap items-center justify-between gap-3'>
           <div className='flex flex-wrap items-center gap-3'>
-            <ConsumptionDateFilter value={range} onChange={setRange} timezone={timezone} />
+            <ConsumptionDateFilter value={range} onChange={(next) => {
+              rangeClickedAt.current = performance.now();
+              setRange(next);
+            }} timezone={timezone} />
             {data && (
               <span className='text-muted-foreground text-xs'>
                 {dateLabel} · {timezone}
@@ -261,6 +278,13 @@ export default function ConsumptionPage({ view = 'leaderboard' }: { view?: 'lead
             >
               {isLoading ? (
                 <div className='flex flex-col gap-4 p-5'>
+                  {paged && ranked.preparation && (
+                    <p className='text-muted-foreground text-sm' role='status'>
+                      {ranked.preparation.totalDays > 0
+                        ? t('consumption.preparingDays', { ready: ranked.preparation.readyDays, total: ranked.preparation.totalDays })
+                        : t('consumption.preparingHistory')}
+                    </p>
+                  )}
                   <Skeleton className='h-9 w-full' />
                   {[0, 1, 2, 3].map((row) => (
                     <Skeleton key={row} className='h-14 w-full' />
@@ -299,13 +323,15 @@ export default function ConsumptionPage({ view = 'leaderboard' }: { view?: 'lead
             {data && (
               <span className='flex items-center gap-2'>
                 {isFetching && <Loader2 className='size-3 animate-spin' role='status' aria-label={t('common.loading')} />}
-                {t('consumption.updatedAt', {
+                {range.period === 'ALL' && ranked.refreshing && t('consumption.refreshingHistory')}
+                {t(range.period === 'ALL' ? 'consumption.dataThrough' : 'consumption.updatedAt', {
                   time: new Intl.DateTimeFormat(i18n.language.startsWith('zh') ? 'zh-CN' : 'en-US', {
                     timeZone: timezone,
+                    ...(range.period === 'ALL' && { month: '2-digit', day: '2-digit' }),
                     hour: '2-digit',
                     minute: '2-digit',
                     second: '2-digit',
-                  }).format(new Date(data.generatedAt)),
+                  }).format(new Date(range.period === 'ALL' && data.resolvedAt ? data.resolvedAt : data.generatedAt)),
                 })}
               </span>
             )}

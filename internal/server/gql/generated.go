@@ -1099,9 +1099,12 @@ type ComplexityRoot struct {
 	ConsumptionRankedPage struct {
 		NextOffset func(childComplexity int) int
 		Pending    func(childComplexity int) int
+		ReadyDays  func(childComplexity int) int
+		Refreshing func(childComplexity int) int
 		ResolvedAt func(childComplexity int) int
 		Result     func(childComplexity int) int
 		TotalCount func(childComplexity int) int
+		TotalDays  func(childComplexity int) int
 	}
 
 	ConsumptionResult struct {
@@ -8345,6 +8348,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.ConsumptionRankedPage.Pending(childComplexity), true
+	case "ConsumptionRankedPage.readyDays":
+		if e.complexity.ConsumptionRankedPage.ReadyDays == nil {
+			break
+		}
+
+		return e.complexity.ConsumptionRankedPage.ReadyDays(childComplexity), true
+	case "ConsumptionRankedPage.refreshing":
+		if e.complexity.ConsumptionRankedPage.Refreshing == nil {
+			break
+		}
+
+		return e.complexity.ConsumptionRankedPage.Refreshing(childComplexity), true
 	case "ConsumptionRankedPage.resolvedAt":
 		if e.complexity.ConsumptionRankedPage.ResolvedAt == nil {
 			break
@@ -8363,6 +8378,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.ConsumptionRankedPage.TotalCount(childComplexity), true
+	case "ConsumptionRankedPage.totalDays":
+		if e.complexity.ConsumptionRankedPage.TotalDays == nil {
+			break
+		}
+
+		return e.complexity.ConsumptionRankedPage.TotalDays(childComplexity), true
 
 	case "ConsumptionResult.cacheSamples":
 		if e.complexity.ConsumptionResult.CacheSamples == nil {
@@ -47439,6 +47460,93 @@ func (ec *executionContext) fieldContext_ConsumptionRankedPage_totalCount(_ cont
 	return fc, nil
 }
 
+func (ec *executionContext) _ConsumptionRankedPage_readyDays(ctx context.Context, field graphql.CollectedField, obj *biz.ConsumptionRankedPage) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ConsumptionRankedPage_readyDays,
+		func(ctx context.Context) (any, error) {
+			return obj.ReadyDays, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ConsumptionRankedPage_readyDays(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ConsumptionRankedPage",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ConsumptionRankedPage_totalDays(ctx context.Context, field graphql.CollectedField, obj *biz.ConsumptionRankedPage) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ConsumptionRankedPage_totalDays,
+		func(ctx context.Context) (any, error) {
+			return obj.TotalDays, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ConsumptionRankedPage_totalDays(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ConsumptionRankedPage",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ConsumptionRankedPage_refreshing(ctx context.Context, field graphql.CollectedField, obj *biz.ConsumptionRankedPage) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ConsumptionRankedPage_refreshing,
+		func(ctx context.Context) (any, error) {
+			return obj.Refreshing, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ConsumptionRankedPage_refreshing(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ConsumptionRankedPage",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _ConsumptionRankedPage_pending(ctx context.Context, field graphql.CollectedField, obj *biz.ConsumptionRankedPage) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -83797,6 +83905,12 @@ func (ec *executionContext) fieldContext_Query_consumptionRankedPage(ctx context
 			switch field.Name {
 			case "totalCount":
 				return ec.fieldContext_ConsumptionRankedPage_totalCount(ctx, field)
+			case "readyDays":
+				return ec.fieldContext_ConsumptionRankedPage_readyDays(ctx, field)
+			case "totalDays":
+				return ec.fieldContext_ConsumptionRankedPage_totalDays(ctx, field)
+			case "refreshing":
+				return ec.fieldContext_ConsumptionRankedPage_refreshing(ctx, field)
 			case "pending":
 				return ec.fieldContext_ConsumptionRankedPage_pending(ctx, field)
 			case "resolvedAt":
@@ -151860,6 +151974,21 @@ func (ec *executionContext) _ConsumptionRankedPage(ctx context.Context, sel ast.
 			out.Values[i] = graphql.MarshalString("ConsumptionRankedPage")
 		case "totalCount":
 			out.Values[i] = ec._ConsumptionRankedPage_totalCount(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "readyDays":
+			out.Values[i] = ec._ConsumptionRankedPage_readyDays(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "totalDays":
+			out.Values[i] = ec._ConsumptionRankedPage_totalDays(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "refreshing":
+			out.Values[i] = ec._ConsumptionRankedPage_refreshing(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}

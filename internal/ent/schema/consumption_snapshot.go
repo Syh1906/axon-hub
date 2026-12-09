@@ -19,20 +19,22 @@ func (ConsumptionSnapshot) Fields() []ent.Field {
 	return []ent.Field{
 		field.String("cache_key").MaxLen(64).Immutable(),
 		field.Int("project_id").Immutable(),
-		field.Time("range_start").Immutable(),
-		field.Time("range_end").Immutable(),
-		field.Time("generated_at"),
+		// MySQL TIMESTAMP excludes epoch task markers; DATETIME(6) also preserves
+		// subsecond publication/lease ordering. See dev.mysql.com/doc/refman/8.4/en/datetime.html.
+		field.Time("range_start").SchemaType(map[string]string{dialect.MySQL: "datetime(6)"}).Immutable(),
+		field.Time("range_end").SchemaType(map[string]string{dialect.MySQL: "datetime(6)"}).Immutable(),
+		field.Time("generated_at").SchemaType(map[string]string{dialect.MySQL: "datetime(6)"}),
 		field.String("source_version").MaxLen(64).Default(""),
 		field.String("snapshot_version").MaxLen(64).Default(""),
 		field.Bytes("payload").Optional().SchemaType(map[string]string{dialect.MySQL: "longblob"}),
 		field.Bytes("query").Optional(),
-		field.Time("requested_at").Default(time.Now),
-		field.Time("lease_until").Default(func() time.Time { return time.Unix(0, 0).UTC() }),
+		field.Time("requested_at").SchemaType(map[string]string{dialect.MySQL: "datetime(6)"}).Default(time.Now),
+		field.Time("lease_until").SchemaType(map[string]string{dialect.MySQL: "datetime(6)"}).Default(func() time.Time { return time.Unix(0, 0).UTC() }),
 		field.String("lease_token").MaxLen(36).Default(""),
 		field.Bool("pending").Default(true),
 		field.Bool("failed").Default(false),
 		field.String("fingerprint").MaxLen(64).Default(""),
-		field.Time("checked_at").Default(func() time.Time { return time.Unix(0, 0).UTC() }),
+		field.Time("checked_at").SchemaType(map[string]string{dialect.MySQL: "datetime(6)"}).Default(func() time.Time { return time.Unix(0, 0).UTC() }),
 	}
 }
 

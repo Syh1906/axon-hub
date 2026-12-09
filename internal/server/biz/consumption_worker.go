@@ -157,6 +157,12 @@ func (s *ConsumptionService) fillConsumptionDate(ctx context.Context, limit int)
 	if s.demand != nil && time.Now().UnixNano() > s.demand.Load() {
 		return false, nil
 	}
+	return s.fillConsumptionDateJobs(ctx, limit, nil)
+}
+
+// Scope maintenance supplies durable job keys; it never extends viewer demand
+// or borrows a project's user identity to keep registered history progressing.
+func (s *ConsumptionService) fillConsumptionDateJobs(ctx context.Context, limit int, keys []string) (bool, error) {
 	parent := ctx
 	budgetDeadline := time.Now().Add(25 * time.Second)
 	ctx, cancel := context.WithDeadline(ctx, budgetDeadline)
@@ -169,7 +175,7 @@ func (s *ConsumptionService) fillConsumptionDate(ctx context.Context, limit int)
 		now := time.Now().UTC()
 
 		token := uuid.NewString()
-		job, err := s.claimConsumptionDate(ctx, now, token, limit)
+		job, err := s.claimConsumptionDate(ctx, now, token, limit, keys...)
 		if err != nil || job == nil {
 			return false, err
 		}
@@ -288,7 +294,7 @@ func (s *ConsumptionService) fillConsumptionDate(ctx context.Context, limit int)
 }
 
 // 领取阶段只短暂锁住同一条记录；计算期间只保留日期租约。
-func (s *ConsumptionService) claimConsumptionDate(ctx context.Context, now time.Time, token string, limit int) (*ent.ConsumptionSnapshot, error) {
+func (s *ConsumptionService) claimConsumptionDate(ctx context.Context, now time.Time, token string, limit int, keys ...string) (*ent.ConsumptionSnapshot, error) {
 	opts := &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 	shared := s.client.Driver().Dialect() != dialect.SQLite
 	if !shared {
@@ -314,8 +320,13 @@ func (s *ConsumptionService) claimConsumptionDate(ctx context.Context, now time.
 			return nil, err
 		}
 	}
-	job, err := tx.ConsumptionSnapshot.Query().Where(consumptionsnapshot.Pending(true), consumptionsnapshot.LeaseUntilLTE(now), consumptionsnapshot.RequestedAtGTE(now.Add(-5*time.Second))).
-		Order(ent.Desc(consumptionsnapshot.FieldRequestedAt), ent.Desc(consumptionsnapshot.FieldRangeStart), ent.Asc(consumptionsnapshot.FieldID)).First(ctx)
+	query := tx.ConsumptionSnapshot.Query().Where(consumptionsnapshot.Pending(true), consumptionsnapshot.LeaseUntilLTE(now))
+	if len(keys) > 0 {
+		query.Where(consumptionsnapshot.CacheKeyIn(keys...)).Order(ent.Asc(consumptionsnapshot.FieldRequestedAt), ent.Asc(consumptionsnapshot.FieldRangeStart), ent.Asc(consumptionsnapshot.FieldID))
+	} else {
+		query.Where(consumptionsnapshot.RequestedAtGTE(now.Add(-5*time.Second))).Order(ent.Desc(consumptionsnapshot.FieldRequestedAt), ent.Desc(consumptionsnapshot.FieldRangeStart), ent.Asc(consumptionsnapshot.FieldID))
+	}
+	job, err := query.First(ctx)
 	if ent.IsNotFound(err) {
 		return nil, nil
 	}

@@ -156,6 +156,9 @@ type ConsumptionSlicePage struct {
 
 type ConsumptionRankedPage struct {
 	TotalCount int
+	ReadyDays  int
+	TotalDays  int
+	Refreshing bool
 	Pending    bool
 	ResolvedAt time.Time
 	NextOffset *int

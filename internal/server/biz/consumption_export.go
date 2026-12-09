@@ -3,6 +3,7 @@ package biz
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -25,6 +26,13 @@ type RankingSnapshot struct {
 func (s RankingSnapshot) version(filter ConsumptionFilter) (string, error) {
 	if s.AsOf.IsZero() {
 		return "", ErrRankingChanged
+	}
+	if filter.Period == ConsumptionPeriodAll {
+		for _, prefix := range []string{consumptionDailyRevisionPrefix, consumptionRollupRevisionPrefix} {
+			if strings.HasPrefix(s.Revision, prefix) && len(s.Revision) == len(prefix)+64 {
+				return s.Revision, nil
+			}
+		}
 	}
 	if len(s.Revision) == 64 {
 		return s.Revision, nil
@@ -57,6 +65,26 @@ func (s *ConsumptionService) ExportRanking(ctx context.Context, filter Consumpti
 		return nil, err
 	}
 	filter.OmitPerformance = filter.Dimension != ConsumptionDimensionModel && !filter.channelCostRanking()
+	if s.usesConsumptionRollup(filter, false) {
+		size := MaxLeaderboardExportRows + 1
+		if limit != nil {
+			if *limit <= 0 {
+				return nil, errors.New("limit must be positive")
+			}
+			size = min(size, *limit)
+		}
+		page, err := s.readAllConsumptionRanking(ctx, filter, false, &version, sort, desc, providers, &snapshot.AsOf, 0, size, true)
+		if err != nil {
+			return nil, err
+		}
+		if page.Pending {
+			return nil, ErrRankingPending
+		}
+		if err := selectExportRows(page.Result, filter.Dimension, limit, details); err != nil {
+			return nil, err
+		}
+		return page.Result, nil
+	}
 	result, at, err := s.orderedRanking(ctx, filter, false, &version, sort, desc, providers, &snapshot.AsOf)
 	if err != nil {
 		return nil, err

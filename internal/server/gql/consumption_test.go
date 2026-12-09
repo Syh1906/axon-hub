@@ -26,7 +26,7 @@ func TestConsumptionGraphQLReadOnlyPermission(t *testing.T) {
 	client.Project.Create().SetName("统计项目").SaveX(setup)
 	system := biz.NewSystemService(biz.SystemServiceParams{Ent: client})
 	require.NoError(t, system.SetGeneralSettings(setup, biz.SystemGeneralSettings{Timezone: "Asia/Shanghai", CurrencyCode: "USD"}))
-	service := biz.NewConsumptionService(client, system, xcache.Config{})
+	service := biz.NewConsumptionService(client, system, xcache.Config{}, biz.ConsumptionConfig{})
 	server := handler.NewDefaultServer(NewExecutableSchema(Config{Resolvers: &Resolver{consumptionService: service}}))
 	query := `{"query":"query { consumptionProjects { id name } consumptionLeaderboard(input: {dimension: CHANNEL, metric: CACHE, period: ALL}) { timezone currencyCode entries { id name metrics { requestCount cacheHitRate cacheCoefficient } models { model metrics { totalTokens avgTokensPerSecond } } } } }"}`
 	run := func(ctx context.Context) map[string]any {
@@ -57,7 +57,7 @@ func TestConsumptionGraphQLSliceFields(t *testing.T) {
 	ctx := authz.WithTestBypass(t.Context())
 	system := biz.NewSystemService(biz.SystemServiceParams{Ent: client})
 	require.NoError(t, system.SetGeneralSettings(ctx, biz.SystemGeneralSettings{Timezone: "Asia/Shanghai", CurrencyCode: "USD"}))
-	svc := biz.NewConsumptionService(client, system, xcache.Config{})
+	svc := biz.NewConsumptionService(client, system, xcache.Config{}, biz.ConsumptionConfig{})
 	server := handler.NewDefaultServer(NewExecutableSchema(Config{Resolvers: &Resolver{consumptionService: svc}}))
 	viewer := contexts.WithUser(ctx, &ent.User{ID: 1, IsOwner: true})
 	for _, query := range []string{

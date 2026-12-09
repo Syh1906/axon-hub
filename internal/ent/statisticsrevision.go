@@ -3,6 +3,7 @@
 package ent
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -22,8 +23,10 @@ type StatisticsRevision struct {
 	// OccurredAt holds the value of the "occurred_at" field.
 	OccurredAt time.Time `json:"occurred_at,omitempty"`
 	// Version holds the value of the "version" field.
-	Version      string `json:"version,omitempty"`
-	selectValues sql.SelectValues
+	Version string `json:"version,omitempty"`
+	// MetadataVersions holds the value of the "metadata_versions" field.
+	MetadataVersions map[string]string `json:"metadata_versions,omitempty"`
+	selectValues     sql.SelectValues
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -31,6 +34,8 @@ func (*StatisticsRevision) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
+		case statisticsrevision.FieldMetadataVersions:
+			values[i] = new([]byte)
 		case statisticsrevision.FieldID, statisticsrevision.FieldProjectID:
 			values[i] = new(sql.NullInt64)
 		case statisticsrevision.FieldVersion:
@@ -76,6 +81,14 @@ func (_m *StatisticsRevision) assignValues(columns []string, values []any) error
 			} else if value.Valid {
 				_m.Version = value.String
 			}
+		case statisticsrevision.FieldMetadataVersions:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field metadata_versions", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.MetadataVersions); err != nil {
+					return fmt.Errorf("unmarshal field metadata_versions: %w", err)
+				}
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -120,6 +133,9 @@ func (_m *StatisticsRevision) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("version=")
 	builder.WriteString(_m.Version)
+	builder.WriteString(", ")
+	builder.WriteString("metadata_versions=")
+	builder.WriteString(fmt.Sprintf("%v", _m.MetadataVersions))
 	builder.WriteByte(')')
 	return builder.String()
 }

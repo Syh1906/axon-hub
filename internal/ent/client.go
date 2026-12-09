@@ -32,6 +32,9 @@ import (
 	"github.com/looplj/axonhub/internal/ent/channeloverridetemplate"
 	"github.com/looplj/axonhub/internal/ent/channelprobe"
 	"github.com/looplj/axonhub/internal/ent/channelupstreamstatus"
+	"github.com/looplj/axonhub/internal/ent/consumptionrollup"
+	"github.com/looplj/axonhub/internal/ent/consumptionrollupday"
+	"github.com/looplj/axonhub/internal/ent/consumptionrolluprow"
 	"github.com/looplj/axonhub/internal/ent/consumptionsnapshot"
 	"github.com/looplj/axonhub/internal/ent/datastorage"
 	"github.com/looplj/axonhub/internal/ent/geminicache"
@@ -98,6 +101,12 @@ type Client struct {
 	ChannelProbe *ChannelProbeClient
 	// ChannelUpstreamStatus is the client for interacting with the ChannelUpstreamStatus builders.
 	ChannelUpstreamStatus *ChannelUpstreamStatusClient
+	// ConsumptionRollup is the client for interacting with the ConsumptionRollup builders.
+	ConsumptionRollup *ConsumptionRollupClient
+	// ConsumptionRollupDay is the client for interacting with the ConsumptionRollupDay builders.
+	ConsumptionRollupDay *ConsumptionRollupDayClient
+	// ConsumptionRollupRow is the client for interacting with the ConsumptionRollupRow builders.
+	ConsumptionRollupRow *ConsumptionRollupRowClient
 	// ConsumptionSnapshot is the client for interacting with the ConsumptionSnapshot builders.
 	ConsumptionSnapshot *ConsumptionSnapshotClient
 	// DataStorage is the client for interacting with the DataStorage builders.
@@ -179,6 +188,9 @@ func (c *Client) init() {
 	c.ChannelOverrideTemplate = NewChannelOverrideTemplateClient(c.config)
 	c.ChannelProbe = NewChannelProbeClient(c.config)
 	c.ChannelUpstreamStatus = NewChannelUpstreamStatusClient(c.config)
+	c.ConsumptionRollup = NewConsumptionRollupClient(c.config)
+	c.ConsumptionRollupDay = NewConsumptionRollupDayClient(c.config)
+	c.ConsumptionRollupRow = NewConsumptionRollupRowClient(c.config)
 	c.ConsumptionSnapshot = NewConsumptionSnapshotClient(c.config)
 	c.DataStorage = NewDataStorageClient(c.config)
 	c.GeminiCache = NewGeminiCacheClient(c.config)
@@ -313,6 +325,9 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		ChannelOverrideTemplate:  NewChannelOverrideTemplateClient(cfg),
 		ChannelProbe:             NewChannelProbeClient(cfg),
 		ChannelUpstreamStatus:    NewChannelUpstreamStatusClient(cfg),
+		ConsumptionRollup:        NewConsumptionRollupClient(cfg),
+		ConsumptionRollupDay:     NewConsumptionRollupDayClient(cfg),
+		ConsumptionRollupRow:     NewConsumptionRollupRowClient(cfg),
 		ConsumptionSnapshot:      NewConsumptionSnapshotClient(cfg),
 		DataStorage:              NewDataStorageClient(cfg),
 		GeminiCache:              NewGeminiCacheClient(cfg),
@@ -374,6 +389,9 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		ChannelOverrideTemplate:  NewChannelOverrideTemplateClient(cfg),
 		ChannelProbe:             NewChannelProbeClient(cfg),
 		ChannelUpstreamStatus:    NewChannelUpstreamStatusClient(cfg),
+		ConsumptionRollup:        NewConsumptionRollupClient(cfg),
+		ConsumptionRollupDay:     NewConsumptionRollupDayClient(cfg),
+		ConsumptionRollupRow:     NewConsumptionRollupRowClient(cfg),
 		ConsumptionSnapshot:      NewConsumptionSnapshotClient(cfg),
 		DataStorage:              NewDataStorageClient(cfg),
 		GeminiCache:              NewGeminiCacheClient(cfg),
@@ -432,8 +450,9 @@ func (c *Client) Use(hooks ...Hook) {
 		c.APIKeyOperation, c.APIKeyProfileTemplate, c.BudgetAccount, c.BudgetChange,
 		c.BudgetCharge, c.BudgetPosting, c.CacheEffectivenessWindow, c.Channel,
 		c.ChannelModelPrice, c.ChannelModelPriceVersion, c.ChannelOverrideTemplate,
-		c.ChannelProbe, c.ChannelUpstreamStatus, c.ConsumptionSnapshot, c.DataStorage,
-		c.GeminiCache, c.Invitation, c.Model, c.OIDCIdentity, c.Plugin,
+		c.ChannelProbe, c.ChannelUpstreamStatus, c.ConsumptionRollup,
+		c.ConsumptionRollupDay, c.ConsumptionRollupRow, c.ConsumptionSnapshot,
+		c.DataStorage, c.GeminiCache, c.Invitation, c.Model, c.OIDCIdentity, c.Plugin,
 		c.PluginStorage, c.Project, c.Prompt, c.PromptProtectionRule,
 		c.ProviderQuotaStatus, c.Request, c.RequestExecution, c.ResponsesOrigin,
 		c.Role, c.StatisticsRevision, c.System, c.Thread, c.Trace, c.UsageArchive,
@@ -451,8 +470,9 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.APIKeyOperation, c.APIKeyProfileTemplate, c.BudgetAccount, c.BudgetChange,
 		c.BudgetCharge, c.BudgetPosting, c.CacheEffectivenessWindow, c.Channel,
 		c.ChannelModelPrice, c.ChannelModelPriceVersion, c.ChannelOverrideTemplate,
-		c.ChannelProbe, c.ChannelUpstreamStatus, c.ConsumptionSnapshot, c.DataStorage,
-		c.GeminiCache, c.Invitation, c.Model, c.OIDCIdentity, c.Plugin,
+		c.ChannelProbe, c.ChannelUpstreamStatus, c.ConsumptionRollup,
+		c.ConsumptionRollupDay, c.ConsumptionRollupRow, c.ConsumptionSnapshot,
+		c.DataStorage, c.GeminiCache, c.Invitation, c.Model, c.OIDCIdentity, c.Plugin,
 		c.PluginStorage, c.Project, c.Prompt, c.PromptProtectionRule,
 		c.ProviderQuotaStatus, c.Request, c.RequestExecution, c.ResponsesOrigin,
 		c.Role, c.StatisticsRevision, c.System, c.Thread, c.Trace, c.UsageArchive,
@@ -499,6 +519,12 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.ChannelProbe.mutate(ctx, m)
 	case *ChannelUpstreamStatusMutation:
 		return c.ChannelUpstreamStatus.mutate(ctx, m)
+	case *ConsumptionRollupMutation:
+		return c.ConsumptionRollup.mutate(ctx, m)
+	case *ConsumptionRollupDayMutation:
+		return c.ConsumptionRollupDay.mutate(ctx, m)
+	case *ConsumptionRollupRowMutation:
+		return c.ConsumptionRollupRow.mutate(ctx, m)
 	case *ConsumptionSnapshotMutation:
 		return c.ConsumptionSnapshot.mutate(ctx, m)
 	case *DataStorageMutation:
@@ -3248,6 +3274,408 @@ func (c *ChannelUpstreamStatusClient) mutate(ctx context.Context, m *ChannelUpst
 		return (&ChannelUpstreamStatusDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown ChannelUpstreamStatus mutation op: %q", m.Op())
+	}
+}
+
+// ConsumptionRollupClient is a client for the ConsumptionRollup schema.
+type ConsumptionRollupClient struct {
+	config
+}
+
+// NewConsumptionRollupClient returns a client for the ConsumptionRollup from the given config.
+func NewConsumptionRollupClient(c config) *ConsumptionRollupClient {
+	return &ConsumptionRollupClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `consumptionrollup.Hooks(f(g(h())))`.
+func (c *ConsumptionRollupClient) Use(hooks ...Hook) {
+	c.hooks.ConsumptionRollup = append(c.hooks.ConsumptionRollup, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `consumptionrollup.Intercept(f(g(h())))`.
+func (c *ConsumptionRollupClient) Intercept(interceptors ...Interceptor) {
+	c.inters.ConsumptionRollup = append(c.inters.ConsumptionRollup, interceptors...)
+}
+
+// Create returns a builder for creating a ConsumptionRollup entity.
+func (c *ConsumptionRollupClient) Create() *ConsumptionRollupCreate {
+	mutation := newConsumptionRollupMutation(c.config, OpCreate)
+	return &ConsumptionRollupCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of ConsumptionRollup entities.
+func (c *ConsumptionRollupClient) CreateBulk(builders ...*ConsumptionRollupCreate) *ConsumptionRollupCreateBulk {
+	return &ConsumptionRollupCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *ConsumptionRollupClient) MapCreateBulk(slice any, setFunc func(*ConsumptionRollupCreate, int)) *ConsumptionRollupCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &ConsumptionRollupCreateBulk{err: fmt.Errorf("calling to ConsumptionRollupClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*ConsumptionRollupCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &ConsumptionRollupCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for ConsumptionRollup.
+func (c *ConsumptionRollupClient) Update() *ConsumptionRollupUpdate {
+	mutation := newConsumptionRollupMutation(c.config, OpUpdate)
+	return &ConsumptionRollupUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *ConsumptionRollupClient) UpdateOne(_m *ConsumptionRollup) *ConsumptionRollupUpdateOne {
+	mutation := newConsumptionRollupMutation(c.config, OpUpdateOne, withConsumptionRollup(_m))
+	return &ConsumptionRollupUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *ConsumptionRollupClient) UpdateOneID(id int) *ConsumptionRollupUpdateOne {
+	mutation := newConsumptionRollupMutation(c.config, OpUpdateOne, withConsumptionRollupID(id))
+	return &ConsumptionRollupUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for ConsumptionRollup.
+func (c *ConsumptionRollupClient) Delete() *ConsumptionRollupDelete {
+	mutation := newConsumptionRollupMutation(c.config, OpDelete)
+	return &ConsumptionRollupDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *ConsumptionRollupClient) DeleteOne(_m *ConsumptionRollup) *ConsumptionRollupDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *ConsumptionRollupClient) DeleteOneID(id int) *ConsumptionRollupDeleteOne {
+	builder := c.Delete().Where(consumptionrollup.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &ConsumptionRollupDeleteOne{builder}
+}
+
+// Query returns a query builder for ConsumptionRollup.
+func (c *ConsumptionRollupClient) Query() *ConsumptionRollupQuery {
+	return &ConsumptionRollupQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeConsumptionRollup},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a ConsumptionRollup entity by its id.
+func (c *ConsumptionRollupClient) Get(ctx context.Context, id int) (*ConsumptionRollup, error) {
+	return c.Query().Where(consumptionrollup.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *ConsumptionRollupClient) GetX(ctx context.Context, id int) *ConsumptionRollup {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *ConsumptionRollupClient) Hooks() []Hook {
+	hooks := c.hooks.ConsumptionRollup
+	return append(hooks[:len(hooks):len(hooks)], consumptionrollup.Hooks[:]...)
+}
+
+// Interceptors returns the client interceptors.
+func (c *ConsumptionRollupClient) Interceptors() []Interceptor {
+	return c.inters.ConsumptionRollup
+}
+
+func (c *ConsumptionRollupClient) mutate(ctx context.Context, m *ConsumptionRollupMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&ConsumptionRollupCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&ConsumptionRollupUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&ConsumptionRollupUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&ConsumptionRollupDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown ConsumptionRollup mutation op: %q", m.Op())
+	}
+}
+
+// ConsumptionRollupDayClient is a client for the ConsumptionRollupDay schema.
+type ConsumptionRollupDayClient struct {
+	config
+}
+
+// NewConsumptionRollupDayClient returns a client for the ConsumptionRollupDay from the given config.
+func NewConsumptionRollupDayClient(c config) *ConsumptionRollupDayClient {
+	return &ConsumptionRollupDayClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `consumptionrollupday.Hooks(f(g(h())))`.
+func (c *ConsumptionRollupDayClient) Use(hooks ...Hook) {
+	c.hooks.ConsumptionRollupDay = append(c.hooks.ConsumptionRollupDay, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `consumptionrollupday.Intercept(f(g(h())))`.
+func (c *ConsumptionRollupDayClient) Intercept(interceptors ...Interceptor) {
+	c.inters.ConsumptionRollupDay = append(c.inters.ConsumptionRollupDay, interceptors...)
+}
+
+// Create returns a builder for creating a ConsumptionRollupDay entity.
+func (c *ConsumptionRollupDayClient) Create() *ConsumptionRollupDayCreate {
+	mutation := newConsumptionRollupDayMutation(c.config, OpCreate)
+	return &ConsumptionRollupDayCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of ConsumptionRollupDay entities.
+func (c *ConsumptionRollupDayClient) CreateBulk(builders ...*ConsumptionRollupDayCreate) *ConsumptionRollupDayCreateBulk {
+	return &ConsumptionRollupDayCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *ConsumptionRollupDayClient) MapCreateBulk(slice any, setFunc func(*ConsumptionRollupDayCreate, int)) *ConsumptionRollupDayCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &ConsumptionRollupDayCreateBulk{err: fmt.Errorf("calling to ConsumptionRollupDayClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*ConsumptionRollupDayCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &ConsumptionRollupDayCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for ConsumptionRollupDay.
+func (c *ConsumptionRollupDayClient) Update() *ConsumptionRollupDayUpdate {
+	mutation := newConsumptionRollupDayMutation(c.config, OpUpdate)
+	return &ConsumptionRollupDayUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *ConsumptionRollupDayClient) UpdateOne(_m *ConsumptionRollupDay) *ConsumptionRollupDayUpdateOne {
+	mutation := newConsumptionRollupDayMutation(c.config, OpUpdateOne, withConsumptionRollupDay(_m))
+	return &ConsumptionRollupDayUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *ConsumptionRollupDayClient) UpdateOneID(id int) *ConsumptionRollupDayUpdateOne {
+	mutation := newConsumptionRollupDayMutation(c.config, OpUpdateOne, withConsumptionRollupDayID(id))
+	return &ConsumptionRollupDayUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for ConsumptionRollupDay.
+func (c *ConsumptionRollupDayClient) Delete() *ConsumptionRollupDayDelete {
+	mutation := newConsumptionRollupDayMutation(c.config, OpDelete)
+	return &ConsumptionRollupDayDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *ConsumptionRollupDayClient) DeleteOne(_m *ConsumptionRollupDay) *ConsumptionRollupDayDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *ConsumptionRollupDayClient) DeleteOneID(id int) *ConsumptionRollupDayDeleteOne {
+	builder := c.Delete().Where(consumptionrollupday.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &ConsumptionRollupDayDeleteOne{builder}
+}
+
+// Query returns a query builder for ConsumptionRollupDay.
+func (c *ConsumptionRollupDayClient) Query() *ConsumptionRollupDayQuery {
+	return &ConsumptionRollupDayQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeConsumptionRollupDay},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a ConsumptionRollupDay entity by its id.
+func (c *ConsumptionRollupDayClient) Get(ctx context.Context, id int) (*ConsumptionRollupDay, error) {
+	return c.Query().Where(consumptionrollupday.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *ConsumptionRollupDayClient) GetX(ctx context.Context, id int) *ConsumptionRollupDay {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *ConsumptionRollupDayClient) Hooks() []Hook {
+	hooks := c.hooks.ConsumptionRollupDay
+	return append(hooks[:len(hooks):len(hooks)], consumptionrollupday.Hooks[:]...)
+}
+
+// Interceptors returns the client interceptors.
+func (c *ConsumptionRollupDayClient) Interceptors() []Interceptor {
+	return c.inters.ConsumptionRollupDay
+}
+
+func (c *ConsumptionRollupDayClient) mutate(ctx context.Context, m *ConsumptionRollupDayMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&ConsumptionRollupDayCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&ConsumptionRollupDayUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&ConsumptionRollupDayUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&ConsumptionRollupDayDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown ConsumptionRollupDay mutation op: %q", m.Op())
+	}
+}
+
+// ConsumptionRollupRowClient is a client for the ConsumptionRollupRow schema.
+type ConsumptionRollupRowClient struct {
+	config
+}
+
+// NewConsumptionRollupRowClient returns a client for the ConsumptionRollupRow from the given config.
+func NewConsumptionRollupRowClient(c config) *ConsumptionRollupRowClient {
+	return &ConsumptionRollupRowClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `consumptionrolluprow.Hooks(f(g(h())))`.
+func (c *ConsumptionRollupRowClient) Use(hooks ...Hook) {
+	c.hooks.ConsumptionRollupRow = append(c.hooks.ConsumptionRollupRow, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `consumptionrolluprow.Intercept(f(g(h())))`.
+func (c *ConsumptionRollupRowClient) Intercept(interceptors ...Interceptor) {
+	c.inters.ConsumptionRollupRow = append(c.inters.ConsumptionRollupRow, interceptors...)
+}
+
+// Create returns a builder for creating a ConsumptionRollupRow entity.
+func (c *ConsumptionRollupRowClient) Create() *ConsumptionRollupRowCreate {
+	mutation := newConsumptionRollupRowMutation(c.config, OpCreate)
+	return &ConsumptionRollupRowCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of ConsumptionRollupRow entities.
+func (c *ConsumptionRollupRowClient) CreateBulk(builders ...*ConsumptionRollupRowCreate) *ConsumptionRollupRowCreateBulk {
+	return &ConsumptionRollupRowCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *ConsumptionRollupRowClient) MapCreateBulk(slice any, setFunc func(*ConsumptionRollupRowCreate, int)) *ConsumptionRollupRowCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &ConsumptionRollupRowCreateBulk{err: fmt.Errorf("calling to ConsumptionRollupRowClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*ConsumptionRollupRowCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &ConsumptionRollupRowCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for ConsumptionRollupRow.
+func (c *ConsumptionRollupRowClient) Update() *ConsumptionRollupRowUpdate {
+	mutation := newConsumptionRollupRowMutation(c.config, OpUpdate)
+	return &ConsumptionRollupRowUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *ConsumptionRollupRowClient) UpdateOne(_m *ConsumptionRollupRow) *ConsumptionRollupRowUpdateOne {
+	mutation := newConsumptionRollupRowMutation(c.config, OpUpdateOne, withConsumptionRollupRow(_m))
+	return &ConsumptionRollupRowUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *ConsumptionRollupRowClient) UpdateOneID(id int) *ConsumptionRollupRowUpdateOne {
+	mutation := newConsumptionRollupRowMutation(c.config, OpUpdateOne, withConsumptionRollupRowID(id))
+	return &ConsumptionRollupRowUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for ConsumptionRollupRow.
+func (c *ConsumptionRollupRowClient) Delete() *ConsumptionRollupRowDelete {
+	mutation := newConsumptionRollupRowMutation(c.config, OpDelete)
+	return &ConsumptionRollupRowDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *ConsumptionRollupRowClient) DeleteOne(_m *ConsumptionRollupRow) *ConsumptionRollupRowDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *ConsumptionRollupRowClient) DeleteOneID(id int) *ConsumptionRollupRowDeleteOne {
+	builder := c.Delete().Where(consumptionrolluprow.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &ConsumptionRollupRowDeleteOne{builder}
+}
+
+// Query returns a query builder for ConsumptionRollupRow.
+func (c *ConsumptionRollupRowClient) Query() *ConsumptionRollupRowQuery {
+	return &ConsumptionRollupRowQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeConsumptionRollupRow},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a ConsumptionRollupRow entity by its id.
+func (c *ConsumptionRollupRowClient) Get(ctx context.Context, id int) (*ConsumptionRollupRow, error) {
+	return c.Query().Where(consumptionrolluprow.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *ConsumptionRollupRowClient) GetX(ctx context.Context, id int) *ConsumptionRollupRow {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *ConsumptionRollupRowClient) Hooks() []Hook {
+	hooks := c.hooks.ConsumptionRollupRow
+	return append(hooks[:len(hooks):len(hooks)], consumptionrolluprow.Hooks[:]...)
+}
+
+// Interceptors returns the client interceptors.
+func (c *ConsumptionRollupRowClient) Interceptors() []Interceptor {
+	return c.inters.ConsumptionRollupRow
+}
+
+func (c *ConsumptionRollupRowClient) mutate(ctx context.Context, m *ConsumptionRollupRowMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&ConsumptionRollupRowCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&ConsumptionRollupRowUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&ConsumptionRollupRowUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&ConsumptionRollupRowDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown ConsumptionRollupRow mutation op: %q", m.Op())
 	}
 }
 
@@ -7419,7 +7847,8 @@ type (
 		APIKeyProfileTemplate, BudgetAccount, BudgetChange, BudgetCharge,
 		BudgetPosting, CacheEffectivenessWindow, Channel, ChannelModelPrice,
 		ChannelModelPriceVersion, ChannelOverrideTemplate, ChannelProbe,
-		ChannelUpstreamStatus, ConsumptionSnapshot, DataStorage, GeminiCache,
+		ChannelUpstreamStatus, ConsumptionRollup, ConsumptionRollupDay,
+		ConsumptionRollupRow, ConsumptionSnapshot, DataStorage, GeminiCache,
 		Invitation, Model, OIDCIdentity, Plugin, PluginStorage, Project, Prompt,
 		PromptProtectionRule, ProviderQuotaStatus, Request, RequestExecution,
 		ResponsesOrigin, Role, StatisticsRevision, System, Thread, Trace, UsageArchive,
@@ -7430,7 +7859,8 @@ type (
 		APIKeyProfileTemplate, BudgetAccount, BudgetChange, BudgetCharge,
 		BudgetPosting, CacheEffectivenessWindow, Channel, ChannelModelPrice,
 		ChannelModelPriceVersion, ChannelOverrideTemplate, ChannelProbe,
-		ChannelUpstreamStatus, ConsumptionSnapshot, DataStorage, GeminiCache,
+		ChannelUpstreamStatus, ConsumptionRollup, ConsumptionRollupDay,
+		ConsumptionRollupRow, ConsumptionSnapshot, DataStorage, GeminiCache,
 		Invitation, Model, OIDCIdentity, Plugin, PluginStorage, Project, Prompt,
 		PromptProtectionRule, ProviderQuotaStatus, Request, RequestExecution,
 		ResponsesOrigin, Role, StatisticsRevision, System, Thread, Trace, UsageArchive,

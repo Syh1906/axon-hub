@@ -33,6 +33,14 @@ func (s *ConsumptionService) RankedPage(ctx context.Context, input ConsumptionFi
 	if offset < 0 || (offset > 0 && revision == nil) {
 		return nil, fmt.Errorf("invalid consumption page offset")
 	}
+	if input.Period == ConsumptionPeriodAll && revision == nil && asOf != nil && !asOf.After(time.Unix(1, 0)) {
+		// Older nodes used Unix 0 or 1 second for an unpublished scope. Neither
+		// is a historical snapshot that can complete as an empty ALL.
+		asOf = nil
+	}
+	if s.usesConsumptionRollup(input, projectUsage) {
+		return s.readAllConsumptionRanking(ctx, input, projectUsage, revision, order, descending, providers, asOf, offset, consumptionRankPageSize, false)
+	}
 	ordered, resolved, err := s.orderedRanking(ctx, input, projectUsage, revision, order, descending, providers, asOf)
 	if err != nil {
 		return nil, err
@@ -64,6 +72,12 @@ func (s *ConsumptionService) orderedRanking(ctx context.Context, input Consumpti
 	if err != nil {
 		return nil, time.Time{}, err
 	}
+	if input.Period == ConsumptionPeriodAll && revision != nil && !strings.HasPrefix(*revision, consumptionDailyRevisionPrefix) {
+		return nil, time.Time{}, ErrRankingChanged
+	}
+	if input.Period == ConsumptionPeriodAll && revision == nil && !s.config.PauseRollupMaintenance {
+		s.registerConsumptionRollupReadScope(ctx, project, input)
+	}
 	filter := input
 	filter.AllowRankedPage = false
 	if input.Dimension == ConsumptionDimensionChannel || input.Dimension == ConsumptionDimensionAPIKeyGroup || input.Dimension == ConsumptionDimensionModel {
@@ -81,7 +95,7 @@ func (s *ConsumptionService) orderedRanking(ctx context.Context, input Consumpti
 		return nil, time.Time{}, fmt.Errorf("invalid consumption snapshot time")
 	}
 	var result *ConsumptionResult
-	if revision != nil && len(*revision) == 64 {
+	if revision != nil && (len(*revision) == 64 || input.Period == ConsumptionPeriodAll) {
 		result = s.cachedRanking(prefix + *revision)
 	}
 	if result == nil {
@@ -120,7 +134,6 @@ func (s *ConsumptionService) orderedRanking(ctx context.Context, input Consumpti
 				return nil, *asOf, nil
 			}
 		}
-		// ALL 的截止时刻随每次刷新变化。同一批日期及修订复用数值，响应仍采用本次读取的截止时刻。
 		var revisionEnd *time.Time
 		if filter.Period != ConsumptionPeriodAll {
 			revisionEnd = &first.RangeEnd
@@ -128,6 +141,9 @@ func (s *ConsumptionService) orderedRanking(ctx context.Context, input Consumpti
 		version, err := rankingRevision(first.Timezone, first.CurrencyCode, first.RangeStart, revisionEnd, states)
 		if err != nil {
 			return nil, time.Time{}, err
+		}
+		if filter.Period == ConsumptionPeriodAll {
+			version = consumptionDailyRevisionPrefix + version
 		}
 		if revision != nil && *revision != version {
 			return nil, time.Time{}, ErrRankingChanged
@@ -213,6 +229,11 @@ func rankingRevision(timezone, currency string, start, end *time.Time, days []*C
 }
 
 const consumptionRankPageSize = 64
+
+const (
+	consumptionDailyRevisionPrefix  = "daily:"
+	consumptionRollupRevisionPrefix = "rollup:"
+)
 
 func orderConsumptionRanking(full *ConsumptionResult, input ConsumptionFilter, providers []string, order *string, descending bool) (*ConsumptionResult, error) {
 	out := *full

@@ -45,7 +45,7 @@ test('全部榜单刷新时先核对首页，只有版本变化才重新下载�
   setRankRequest(async (_document, { offset }) => {
     reads.push(offset);
     return { consumptionRankedPage: {
-      pending: false, resolvedAt, totalCount: 65, nextOffset: offset === 0 ? 64 : null,
+      pending: false, readyDays: 41, totalDays: 41, refreshing: false, resolvedAt, totalCount: 65, nextOffset: offset === 0 ? 64 : null,
       result: { revision, resolvedAt, generatedAt: resolvedAt, rangeStart: null, rangeEnd: resolvedAt, timezone: 'UTC', currencyCode: 'USD',
         entries: [{ id: String(offset), name: revision, models: [], metrics: {
           requestCount: 1, totalTokens: 2, totalCost: 3, pricedRequestCount: 1, unpricedRequestCount: 0,
@@ -69,6 +69,74 @@ test('全部榜单刷新时先核对首页，只有版本变化才重新下载�
     assert.equal(changed.data.pages[1].result.entries[0].name, 'b');
   } finally {
     observer.destroy();
+    dayClient.clear();
+  }
+});
+
+test('首次建账只返回进度，补账期间显示旧版并继续核对', async () => {
+  const resolvedAt = '2026-10-12T10:00:00Z';
+  const result = { revision: 'previous', generatedAt: resolvedAt, resolvedAt, rangeStart: null, rangeEnd: resolvedAt, timezone: 'UTC', currencyCode: 'USD', entries: [] };
+  let page = { pending: true, readyDays: 11, totalDays: 41, refreshing: true, resolvedAt, nextOffset: null, totalCount: 0, result: null };
+  let calls = 0;
+  setRankRequest(async () => { calls++; return { consumptionRankedPage: page }; });
+  const options = useRankedPages({ ...input, period: 'ALL' }, 'usage', 'project-1', null, true);
+  const observer = new InfiniteQueryObserver(dayClient, options);
+  try {
+    let response = await observer.refetch({ throwOnError: true });
+    const interval = () => options.refetchInterval({ state: { data: response.data, error: null } });
+    assert.equal(response.data.pages[0].result, null);
+    assert.equal(response.data.pages[0].readyDays, 11);
+    assert.equal(interval(), 2000);
+    page = { ...page, pending: false, result };
+    response = await observer.refetch({ throwOnError: true });
+    assert.equal(response.data.pages[0].result.resolvedAt, resolvedAt);
+    assert.equal(interval(), 2000);
+    page = { ...page, readyDays: 41, refreshing: false };
+    response = await observer.refetch({ throwOnError: true });
+    assert.equal(interval(), false);
+    assert.equal(calls, 3);
+  } finally {
+    observer.destroy();
+    dayClient.clear();
+  }
+});
+
+test('全部待准备榜单在同一查询保留截止边界，切换查询与完成后刷新不继承旧边界', async () => {
+  const reads = [];
+  let published = false;
+  let now = Date.parse('2026-12-09T10:00:00Z');
+  setRankRequest(async (_document, variables) => {
+    reads.push(variables.asOf);
+    const resolvedAt = variables.asOf ?? new Date(now).toISOString();
+    now += 2000;
+    return { consumptionRankedPage: {
+      pending: !published, readyDays: published ? 41 : 11, totalDays: 41, refreshing: !published,
+      resolvedAt, nextOffset: null, totalCount: 0,
+      result: published ? { revision: 'daily:published', generatedAt: resolvedAt, resolvedAt, rangeStart: null, rangeEnd: resolvedAt, timezone: 'UTC', currencyCode: 'USD', entries: [] } : null,
+    } };
+  });
+  const options = useRankedPages({ ...input, period: 'ALL' }, 'usage', 'pending-project', null, true);
+  const observer = new InfiniteQueryObserver(dayClient, options);
+  const changedOptions = useRankedPages({ ...input, period: 'ALL', search: 'another scope' }, 'usage', 'pending-project', null, true);
+  const changed = new InfiniteQueryObserver(dayClient, changedOptions);
+  try {
+    const first = await observer.refetch({ throwOnError: true });
+    const cutoff = first.data.pages[0].resolvedAt;
+    await observer.refetch({ throwOnError: true });
+    await changed.refetch({ throwOnError: true });
+    published = true;
+    await observer.refetch({ throwOnError: true });
+    await observer.refetch({ throwOnError: true });
+    assert.deepEqual(reads, [undefined, cutoff, undefined, cutoff, undefined]);
+    published = false;
+    for (const marker of ['1970-01-01T00:00:00Z', '1970-01-01T00:00:01Z']) {
+      dayClient.setQueryData(options.queryKey, { pages: [{ ...first.data.pages[0], resolvedAt: marker }], pageParams: [options.initialPageParam] });
+      await observer.refetch({ throwOnError: true });
+      assert.equal(reads.at(-1), undefined, `旧节点未发布标记 ${marker} 不是可续用的截止边界`);
+    }
+  } finally {
+    observer.destroy();
+    changed.destroy();
     dayClient.clear();
   }
 });
