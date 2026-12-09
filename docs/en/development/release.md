@@ -1,5 +1,20 @@
 # Independent releases and upstream maintenance
 
+## fork.37 site-hosted admin fonts (2026-12-09)
+
+The [fork.37 image release](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.37) was published at 15:51:30 Singapore time on December 9 from `001f96f2113e5e4241affdd3d6ad78738ae4abdd`. Branch tests, builds, lint and Go vulnerability checks passed. The release workflow verified image startup against PostgreSQL 17. The manifest `release.json` identifies the Linux amd64 and arm64 images by the index digest `sha256:03923702d76798418c9d56bf94ce95156d961b60697cd84aa157df53775ae29e`. [Branch tests](https://github.com/Syh1906/axon-hub/actions/runs/48253411777) · [Release workflow](https://github.com/Syh1906/axon-hub/actions/runs/48254569504)
+
+Yunyou and Quange upgraded from fork.36 in sequence. All times are in Singapore time. The in-flight sample covers requests created in the previous 30 minutes that were pending or processing at the switch. New requests were sampled from local health recovery to the follow-up check.
+
+| Site | Local health restored | Recreate to healthy | In flight at switch and observed outcomes | Follow-up | New requests since recovery |
+| --- | --- | ---: | --- | --- | --- |
+| Yunyou | 15:53:49 | 7.346 s | 6 sampled, 3 canceled and 3 failed | 15:57:48 | 59 completed, 5 processing, 1 canceled and 1 failed |
+| Quange | 15:57:13 | 8.284 s | 7 sampled, all canceled | 15:57:50 | 22 completed and 11 processing |
+
+With Google Fonts blocked in temporary browser tabs, the production request lists in the light Claude theme rendered Latin channel names in Inter and model names and prices in JetBrains Mono. Both sites served the two WOFF2 files with HTTP 200. Font and license file hashes matched the release dependencies. Browser preferences were preserved. [Font settings](../faq/faq.md)
+
+Both local and public health endpoints reported the release commit. Each site served all 34 home page assets. Anonymous model and admin requests returned 401, and CORS preflight passed. Both PostgreSQL containers stayed up. Configuration checks passed, the temporary configuration copies were removed, and both hosts retained the fork.36 image for rollback. The upgrade required no database migration and created no database backup.
+
 ## fork.36 configurable upstream reply rules (2026-12-09)
 
 The [fork.36 image release](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.36) was published at 14:54:18 Singapore time on December 9 from `9376544f29871d27d13072e3626a9f0ca4113b3a`. Branch tests, builds, lint and Go vulnerability checks passed. The release workflow verified startup with PostgreSQL 17. The manifest `release.json` identifies the Linux amd64 and arm64 images by the index digest `sha256:21b0b7e99c5334a6d4536eaaee1d2d6e0c72a964e283feb593b7017576a49282`. [Branch tests](https://github.com/Syh1906/axon-hub/actions/runs/48245219067) · [Release workflow](https://github.com/Syh1906/axon-hub/actions/runs/48246406773)
