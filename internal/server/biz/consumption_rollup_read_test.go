@@ -10,11 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/consumptionrolluprow"
 	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/objects"
-	"github.com/stretchr/testify/require"
 )
 
 func (f *consumptionFixture) readAllRanked(t *testing.T, ctx context.Context, input ConsumptionFilter, usage bool) *ConsumptionRankedPage {
@@ -165,8 +166,10 @@ func TestConsumptionRollupAlternateSortHydratesOnlyPage(t *testing.T) {
 	input := ConsumptionFilter{Period: ConsumptionPeriodAll, Dimension: ConsumptionDimensionAPIKeyGroup, Metric: ConsumptionMetricCost}
 	full := &ConsumptionResult{}
 	for id := 1; id <= 130; id++ {
-		full.Entries = append(full.Entries, &ConsumptionEntry{ID: objects.GUID{ID: id}, Name: fmt.Sprintf("row-%03d", id),
-			Metrics: ConsumptionMetrics{TotalCost: float64(id), RequestCount: 1}, Models: []*ConsumptionModel{{Model: fmt.Sprintf("detail-%d", id)}}})
+		full.Entries = append(full.Entries, &ConsumptionEntry{
+			ID: objects.GUID{ID: id}, Name: fmt.Sprintf("row-%03d", id),
+			Metrics: ConsumptionMetrics{TotalCost: float64(id), RequestCount: 1}, Models: []*ConsumptionModel{{Model: fmt.Sprintf("detail-%d", id)}},
+		})
 	}
 	seedConsumptionReadRollup(t, f, f.project.ID, input, full)
 	var payloadRows int

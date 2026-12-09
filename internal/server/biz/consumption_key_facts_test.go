@@ -4,10 +4,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/looplj/axonhub/internal/ent/consumptionsnapshot"
 	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/ent/statisticsrevision"
-	"github.com/stretchr/testify/require"
 )
 
 func TestConsumptionKeyMoveReusesNumericHours(t *testing.T) {

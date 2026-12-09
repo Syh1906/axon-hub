@@ -11,14 +11,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/samber/lo"
+	"github.com/stretchr/testify/require"
+
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/consumptionrollupday"
 	"github.com/looplj/axonhub/internal/ent/consumptionrolluprow"
 	"github.com/looplj/axonhub/internal/ent/enttest"
 	"github.com/looplj/axonhub/internal/objects"
-	"github.com/samber/lo"
-	"github.com/stretchr/testify/require"
 )
 
 func newConsumptionRollupWriterFixture(t *testing.T, dimension ConsumptionDimension, metric ConsumptionMetric) (context.Context, *ent.Client, *ent.ConsumptionRollup) {

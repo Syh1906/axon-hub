@@ -103,14 +103,23 @@ func (r *consumptionRollupMath) add(m ConsumptionMetrics, sign int) error {
 		total *int64
 		value int64
 	}{
-		{&r.Requests, int64(m.RequestCount)}, {&r.Tokens, m.TotalTokens},
-		{&r.UnpricedRequests, int64(m.UnpricedRequestCount)}, {&r.PricedRequests, int64(m.PricedRequestCount)},
-		{&r.TokenPricedRequests, int64(m.TokenPricedRequestCount)}, {&r.PricedTokens, m.PricedTokens},
-		{&r.CacheRequests, int64(m.CacheRequests)}, {&r.CacheRead, m.CacheReadTokens}, {&r.CacheInput, m.CacheInputTokens},
-		{&r.SuccessCount, m.SuccessCount}, {&r.OutcomeCount, m.OutcomeCount},
-		{&r.FirstTokenCount, m.FirstTokenCount}, {&r.SpeedCount, m.SpeedSampleCount},
-		{&r.CoefficientSamples, m.CoefficientSamples}, {&r.CoefficientEligible, m.CoefficientEligible},
-		{&r.CoefficientTheory, m.CoefficientTheoretical}, {&r.CoefficientObserved, m.CoefficientObserved},
+		{&r.Requests, int64(m.RequestCount)},
+		{&r.Tokens, m.TotalTokens},
+		{&r.UnpricedRequests, int64(m.UnpricedRequestCount)},
+		{&r.PricedRequests, int64(m.PricedRequestCount)},
+		{&r.TokenPricedRequests, int64(m.TokenPricedRequestCount)},
+		{&r.PricedTokens, m.PricedTokens},
+		{&r.CacheRequests, int64(m.CacheRequests)},
+		{&r.CacheRead, m.CacheReadTokens},
+		{&r.CacheInput, m.CacheInputTokens},
+		{&r.SuccessCount, m.SuccessCount},
+		{&r.OutcomeCount, m.OutcomeCount},
+		{&r.FirstTokenCount, m.FirstTokenCount},
+		{&r.SpeedCount, m.SpeedSampleCount},
+		{&r.CoefficientSamples, m.CoefficientSamples},
+		{&r.CoefficientEligible, m.CoefficientEligible},
+		{&r.CoefficientTheory, m.CoefficientTheoretical},
+		{&r.CoefficientObserved, m.CoefficientObserved},
 	}
 	for _, count := range counts {
 		if err := addConsumptionRollupCount(count.total, count.value, sign); err != nil {
@@ -121,8 +130,12 @@ func (r *consumptionRollupMath) add(m ConsumptionMetrics, sign int) error {
 		total *consumptionRollupSum
 		value float64
 	}{
-		{&r.Cost, m.TotalCost}, {&r.PricedCost, m.PricedCost}, {&r.TokenPricedCost, m.TokenPricedCost},
-		{&r.CacheCreationCost, m.CacheCreationCost}, {&r.FirstTokenSum, m.FirstTokenSum}, {&r.SpeedSum, m.SpeedSum},
+		{&r.Cost, m.TotalCost},
+		{&r.PricedCost, m.PricedCost},
+		{&r.TokenPricedCost, m.TokenPricedCost},
+		{&r.CacheCreationCost, m.CacheCreationCost},
+		{&r.FirstTokenSum, m.FirstTokenSum},
+		{&r.SpeedSum, m.SpeedSum},
 	}
 	for _, amount := range amounts {
 		if err := amount.total.add(amount.value, sign); err != nil {
@@ -162,9 +175,14 @@ func (r *consumptionRollupMath) metrics() (ConsumptionMetrics, error) {
 		total *consumptionRollupSum
 		value *float64
 	}{
-		{&r.Cost, &group.Cost}, {&r.ChannelCost, &group.ChannelCost}, {&r.BilledCost, &group.BilledCost},
-		{&r.PricedCost, &group.PricedCost}, {&r.TokenPricedCost, &group.TokenPricedCost},
-		{&r.CacheCreationCost, &group.CacheCreationCost}, {&r.FirstTokenSum, &group.FirstTokenSum}, {&r.SpeedSum, &group.SpeedSum},
+		{&r.Cost, &group.Cost},
+		{&r.ChannelCost, &group.ChannelCost},
+		{&r.BilledCost, &group.BilledCost},
+		{&r.PricedCost, &group.PricedCost},
+		{&r.TokenPricedCost, &group.TokenPricedCost},
+		{&r.CacheCreationCost, &group.CacheCreationCost},
+		{&r.FirstTokenSum, &group.FirstTokenSum},
+		{&r.SpeedSum, &group.SpeedSum},
 	} {
 		value, err := amount.total.float64()
 		if err != nil {

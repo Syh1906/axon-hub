@@ -2,7 +2,6 @@ package biz
 
 import (
 	"context"
-	stdsql "database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -13,6 +12,8 @@ import (
 	"entgo.io/ent/dialect"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
+
+	stdsql "database/sql"
 
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
@@ -64,8 +65,10 @@ func TestConsumptionHourlyReusesUnchangedFacts(t *testing.T) {
 	r, _ := f.addRequest(t, start.Add(2*time.Hour), "model-a", request.StatusCompleted, 100, 20, 10, 0, 2, nil)
 	f.addRequest(t, start.Add(15*time.Hour), "model-b", request.StatusCompleted, 200, 40, 0, 0, 3, nil)
 	day := start.Format("2006-01-02")
-	input := ConsumptionFilter{Dimension: ConsumptionDimensionAPIKey, Metric: ConsumptionMetricCost,
-		Period: ConsumptionPeriodCustom, StartDate: &day, EndDate: &day, OmitPerformance: true}
+	input := ConsumptionFilter{
+		Dimension: ConsumptionDimensionAPIKey, Metric: ConsumptionMetricCost,
+		Period: ConsumptionPeriodCustom, StartDate: &day, EndDate: &day, OmitPerformance: true,
+	}
 	ctx := contexts.WithProjectID(contexts.WithUser(f.ctx, f.user), f.project.ID)
 	page, err := f.readSlices(t, ctx, input, nil, "usage")
 	require.NoError(t, err)
@@ -104,8 +107,10 @@ func TestConsumptionHourBatchAttribution(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := fixture(t)
-			req, _ := addCrossChannelBilling(t, f, lo.ToPtr(0.02))
-			at := req.CreatedAt.UTC().Truncate(time.Hour)
+			// This test compares persisted batch checkpoints. The active hour is
+			// materialized separately in the final daily snapshot.
+			at := time.Now().UTC().Truncate(time.Hour).Add(-24 * time.Hour)
+			req, _ := addCrossChannelBillingAt(t, f, at.Add(15*time.Minute), lo.ToPtr(0.02))
 			require.NoError(t, ArchiveRequestStatistics(f.ctx, f.client, []int{req.ID}))
 			f.addRequest(t, at.Add(time.Hour), "model-a", request.StatusCompleted, 100, 20, 10, 0, 2, nil)
 			for i, end := range []time.Time{at.Add(time.Hour), at.Add(time.Hour + 5*time.Minute)} {
@@ -124,6 +129,7 @@ func TestConsumptionHourBatchAttribution(t *testing.T) {
 			hours, err := f.service.consumptionHours(f.ctx, query, true)
 			require.NoError(t, err)
 			for _, hour := range hours {
+				require.NotNil(t, hour.stored, "closed hour starting %s must have a batch checkpoint", hour.start)
 				var got consumptionHourPayload
 				require.NoError(t, json.Unmarshal(hour.stored.Payload, &got))
 				want, err := f.service.queryGroupsFacts(f.ctx, f.project.ID, query.Filter, &hour.start, hour.end)
@@ -153,8 +159,10 @@ func testConsumptionHourlyMatchesWholeDay(t *testing.T, f *consumptionFixture) {
 	for _, dim := range []ConsumptionDimension{ConsumptionDimensionChannel, ConsumptionDimensionModel, ConsumptionDimensionAPIKey} {
 		for _, metric := range []ConsumptionMetric{ConsumptionMetricCost, ConsumptionMetricCache} {
 			day := start.Format("2006-01-02")
-			input := ConsumptionFilter{Dimension: dim, Metric: metric, Period: ConsumptionPeriodCustom,
-				StartDate: &day, EndDate: &day, Uncached: true, DailySnapshot: true}
+			input := ConsumptionFilter{
+				Dimension: dim, Metric: metric, Period: ConsumptionPeriodCustom,
+				StartDate: &day, EndDate: &day, Uncached: true, DailySnapshot: true,
+			}
 			query := consumptionDayQuery{Version: consumptionSnapshotVersion, Project: f.project.ID, Timezone: loc.String(), Currency: "USD", Start: start.UTC(), End: start.AddDate(0, 0, 1).UTC(), Filter: input}
 			whole, err := f.service.query(f.ctx, input, "snapshot", f.project.ID)
 			require.NoError(t, err)
@@ -207,8 +215,10 @@ func TestConsumptionHourlyKeepsCommittedProgress(t *testing.T) {
 	start := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, loc)
 	f.addRequest(t, start.Add(time.Hour), "model-a", request.StatusCompleted, 100, 20, 0, 0, 2, nil)
 	day := start.Format("2006-01-02")
-	query := consumptionDayQuery{Version: consumptionSnapshotVersion, Project: f.project.ID, Timezone: loc.String(), Currency: "USD", Start: start.UTC(), End: start.AddDate(0, 0, 1).UTC(),
-		Filter: ConsumptionFilter{Dimension: ConsumptionDimensionAPIKey, Metric: ConsumptionMetricCost, Period: ConsumptionPeriodCustom, StartDate: &day, EndDate: &day, OmitPerformance: true}}
+	query := consumptionDayQuery{
+		Version: consumptionSnapshotVersion, Project: f.project.ID, Timezone: loc.String(), Currency: "USD", Start: start.UTC(), End: start.AddDate(0, 0, 1).UTC(),
+		Filter: ConsumptionFilter{Dimension: ConsumptionDimensionAPIKey, Metric: ConsumptionMetricCost, Period: ConsumptionPeriodCustom, StartDate: &day, EndDate: &day, OmitPerformance: true},
+	}
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
 	writes := 0
@@ -284,8 +294,10 @@ func TestConsumptionHourlyRechecksCorrectionPostgres(t *testing.T) {
 		})
 	})
 	day := "2026-11-11"
-	query := consumptionDayQuery{Version: consumptionSnapshotVersion, Project: f.project.ID, Start: start, End: start.Add(24 * time.Hour), Timezone: "Asia/Shanghai", Currency: "USD",
-		Filter: ConsumptionFilter{Dimension: ConsumptionDimensionAPIKey, Metric: ConsumptionMetricCost, Period: ConsumptionPeriodCustom, StartDate: &day, EndDate: &day, OmitPerformance: true}}
+	query := consumptionDayQuery{
+		Version: consumptionSnapshotVersion, Project: f.project.ID, Start: start, End: start.Add(24 * time.Hour), Timezone: "Asia/Shanghai", Currency: "USD",
+		Filter: ConsumptionFilter{Dimension: ConsumptionDimensionAPIKey, Metric: ConsumptionMetricCost, Period: ConsumptionPeriodCustom, StartDate: &day, EndDate: &day, OmitPerformance: true},
+	}
 	result, _, err := f.service.readConsumptionDay(f.ctx, query, &ent.ConsumptionSnapshot{})
 	require.NoError(t, err)
 	require.True(t, injected)
@@ -294,6 +306,7 @@ func TestConsumptionHourlyRechecksCorrectionPostgres(t *testing.T) {
 
 type consumptionActiveHourProbe struct {
 	dialect.Driver
+
 	key          string
 	aggregations int
 	commits      int
@@ -312,6 +325,7 @@ func (d *consumptionActiveHourProbe) BeginTx(ctx context.Context, opts *stdsql.T
 
 type consumptionActiveHourProbeTx struct {
 	dialect.Tx
+
 	probe       *consumptionActiveHourProbe
 	activeWrite bool
 }

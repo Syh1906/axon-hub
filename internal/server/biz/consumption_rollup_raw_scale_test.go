@@ -2,7 +2,6 @@ package biz
 
 import (
 	"context"
-	stdsql "database/sql"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -14,11 +13,13 @@ import (
 	"time"
 
 	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+
+	stdsql "database/sql"
+	entsql "entgo.io/ent/dialect/sql"
 
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/consumptionrollup"
@@ -30,9 +31,11 @@ import (
 
 const consumptionRawEvidencePath = "../../../.agent/summary/consumption-alltime-ui/db-evidence/pg-raw-ledger.json"
 
-const consumptionRawRequests = 690000
-const consumptionRawExecutions = 700000
-const consumptionRawUsage = 675000
+const (
+	consumptionRawRequests   = 690000
+	consumptionRawExecutions = 700000
+	consumptionRawUsage      = 675000
+)
 
 // This deliberately expensive acceptance is opt-in. It starts with raw facts,
 // not prepared day payloads, and runs the same one-second maintenance entry as

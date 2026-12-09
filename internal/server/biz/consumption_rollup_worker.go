@@ -11,10 +11,11 @@ import (
 	"time"
 
 	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/google/uuid"
-	lru "github.com/hashicorp/golang-lru/v2"
 	"go.uber.org/zap"
+
+	entsql "entgo.io/ent/dialect/sql"
+	lru "github.com/hashicorp/golang-lru/v2"
 
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
@@ -160,7 +161,7 @@ func (s *ConsumptionService) claimConsumptionRollup(ctx context.Context, now tim
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if shared {
 		_, err = tx.ConsumptionRollup.Query().Order(ent.Asc(consumptionrollup.FieldID)).Limit(1).
 			Modify(func(q *entsql.Selector) { q.Select(q.C(consumptionrollup.FieldID)).ForUpdate() }).Int(ctx)
@@ -264,7 +265,7 @@ func (s *ConsumptionService) refreshConsumptionRollup(ctx context.Context, scope
 			keys[i], ids[i] = job.CacheKey, job.ID
 		}
 		previous := s.primaryPoolStats()
-		for range len(batch) {
+		for range batch {
 			stats := s.primaryPoolStats()
 			if consumptionWorkerLimit(s.client.Driver().Dialect(), 1, previous, stats) == 0 {
 				break
@@ -456,7 +457,7 @@ func (s *ConsumptionService) checkAndPublishConsumptionRollup(ctx context.Contex
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var pendingPlan *consumptionRollupPlan
 	err = s.RunInTransaction(ent.NewTxContext(ctx, tx), func(ctx context.Context) error {
 		client := s.entFromContext(ctx)

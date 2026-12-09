@@ -2,13 +2,14 @@ package biz
 
 import (
 	"context"
-	stdsql "database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
 	"entgo.io/ent/dialect"
+
+	stdsql "database/sql"
 
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
@@ -73,7 +74,7 @@ func (s *ConsumptionService) readAllConsumptionRanking(ctx context.Context, inpu
 		if err != nil {
 			return nil, err
 		}
-		defer tx.Rollback()
+		defer func() { _ = tx.Rollback() }()
 		client := tx.Client()
 		ctx = ent.NewContext(ctx, client)
 		scope, err = client.ConsumptionRollup.Get(ctx, scope.ID)

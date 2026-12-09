@@ -1,7 +1,7 @@
 package biz
 
-// Read switches do not stop maintenance: a site can prepare cumulative rows while
-// serving the existing daily ranking, then move or roll back each entry separately.
+// ConsumptionConfig allows each entry to keep serving daily rankings while its
+// cumulative rows are prepared and to switch back independently after rollout.
 type ConsumptionConfig struct {
 	AllTimeReads           ConsumptionAllTimeReadConfig `conf:"all_time_reads" yaml:"all_time_reads" json:"all_time_reads"`
 	PauseRollupMaintenance bool                         `conf:"pause_rollup_maintenance" yaml:"pause_rollup_maintenance" json:"pause_rollup_maintenance"`

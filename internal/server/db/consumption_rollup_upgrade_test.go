@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	stdsql "database/sql"
 	"fmt"
 	"os"
 	"slices"
@@ -11,17 +10,20 @@ import (
 	"time"
 
 	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/schema"
 	"entgo.io/ent/schema/field"
 	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/stretchr/testify/require"
+
+	stdsql "database/sql"
+	entsql "entgo.io/ent/dialect/sql"
+
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/migrate"
-	"github.com/stretchr/testify/require"
 )
 
 func TestConsumptionRollupUpgrade(t *testing.T) {

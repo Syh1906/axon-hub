@@ -14,10 +14,11 @@ import (
 	"time"
 
 	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+
+	entsql "entgo.io/ent/dialect/sql"
 
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/consumptionrollupday"
@@ -613,11 +614,11 @@ func TestConsumptionRollupFreshnessMySQL(t *testing.T) {
 }
 
 type consumptionFreshnessPublication struct {
-	View               int
-	CoveredBills       int
-	Revision           string
-	SnapshotAt         time.Time
-	FirstObservedAt    time.Time
+	View            int
+	CoveredBills    int
+	Revision        string
+	SnapshotAt      time.Time
+	FirstObservedAt time.Time
 }
 
 func testConsumptionRollupFreshness(t *testing.T, f *consumptionFixture) {

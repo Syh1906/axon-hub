@@ -21,30 +21,30 @@ import (
 )
 
 type consumptionRollupLabel struct {
-	Name            string
-	ChannelRemark   string
-	ChannelProvider string
-	ChannelTags     []string
-	DuplicateName   bool
+	Name            string   `json:"Name"`
+	ChannelRemark   string   `json:"ChannelRemark"`
+	ChannelProvider string   `json:"ChannelProvider"`
+	ChannelTags     []string `json:"ChannelTags"`
+	DuplicateName   bool     `json:"DuplicateName"`
 }
 
 type consumptionRollupModelFacts struct {
-	Main        int64
-	Performance int64
-	Cache       int64
-	Total       consumptionRollupMath
-	Attempts    consumptionRollupMath
-	Samples     consumptionCacheGroup
+	Main        int64                 `json:"Main"`
+	Performance int64                 `json:"Performance"`
+	Cache       int64                 `json:"Cache"`
+	Total       consumptionRollupMath `json:"Total"`
+	Attempts    consumptionRollupMath `json:"Attempts"`
+	Samples     consumptionCacheGroup `json:"Samples"`
 }
 
 type consumptionRollupAccumulator struct {
-	Version int
-	ID      objects.GUID
-	Model   string
-	Main    int64
-	Label   consumptionRollupLabel
-	Total   consumptionRollupMath
-	Models  map[string]*consumptionRollupModelFacts
+	Version int                                     `json:"Version"`
+	ID      objects.GUID                            `json:"ID"`
+	Model   string                                  `json:"Model"`
+	Main    int64                                   `json:"Main"`
+	Label   consumptionRollupLabel                  `json:"Label"`
+	Total   consumptionRollupMath                   `json:"Total"`
+	Models  map[string]*consumptionRollupModelFacts `json:"Models"`
 }
 
 type consumptionRollupRowState struct {
@@ -67,9 +67,11 @@ type consumptionRollupDayWrite struct {
 	payload  []byte
 }
 
-const consumptionRollupCompressThreshold = 4 << 10
-const consumptionRollupInsertRows = 50
-const consumptionRollupInsertBytes = 512 << 10
+const (
+	consumptionRollupCompressThreshold = 4 << 10
+	consumptionRollupInsertRows        = 50
+	consumptionRollupInsertBytes       = 512 << 10
+)
 
 // Compression is confined to correction history: indexed page projections stay
 // directly readable. One codec amortizes gzip's buffers across the entire batch.
@@ -623,7 +625,9 @@ func rankConsumptionRollupRows(ctx context.Context, client *ent.Client, rollupID
 		}
 		rank := consumptionRollupRank{key: row.EntityKey, id: row.EntityID, name: row.Name, prior: row}
 		if input.Metric == ConsumptionMetricCache {
-			var parent struct{ Metrics ConsumptionMetrics }
+			var parent struct {
+				Metrics ConsumptionMetrics `json:"metrics"`
+			}
 			if err := json.Unmarshal(row.Summary, &parent); err != nil {
 				return nil, fmt.Errorf("decode consumption rollup rank: %w", err)
 			}
