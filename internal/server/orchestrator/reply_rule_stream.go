@@ -9,6 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/pkg/replyrule"
 	"github.com/looplj/axonhub/internal/server/biz"
@@ -16,13 +19,12 @@ import (
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
 	"github.com/looplj/axonhub/llm/streams"
-	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 // Inspect at the client boundary so execution diagnostics retain the original failure.
 type finalReplyStream struct {
 	streams.Stream[*httpclient.StreamEvent]
+
 	ctx     context.Context
 	rules   *replyRuleMiddleware
 	current *httpclient.StreamEvent
@@ -99,6 +101,7 @@ func readRuleEvent(src streams.Stream[*httpclient.StreamEvent]) ruleRead {
 // On a pass-through timeout the next read still belongs to the client stream.
 type pendingRuleRead struct {
 	streams.Stream[*httpclient.StreamEvent]
+
 	read    <-chan ruleRead
 	current *httpclient.StreamEvent
 	err     error
@@ -115,12 +118,14 @@ func (s *pendingRuleRead) Next() bool {
 	s.err = r.err
 	return r.ok
 }
+
 func (s *pendingRuleRead) Current() *httpclient.StreamEvent {
 	if s.current != nil {
 		return s.current
 	}
 	return s.Stream.Current()
 }
+
 func (s *pendingRuleRead) Err() error {
 	if s.read != nil {
 		return nil
@@ -134,6 +139,7 @@ func (s *pendingRuleRead) Err() error {
 // Once metadata has been released, the first visible text still needs inspection.
 type firstTextStream struct {
 	streams.Stream[*httpclient.StreamEvent]
+
 	inspect        func(streams.Stream[*httpclient.StreamEvent]) (streams.Stream[*httpclient.StreamEvent], error)
 	current        *httpclient.StreamEvent
 	err            error

@@ -104,7 +104,7 @@ func (handlers *GeminiHandlers) GenerateContent(c *gin.Context) {
 
 func writeGeminiSSEStream(c *gin.Context, stream streams.Stream[*httpclient.StreamEvent]) {
 	WriteSSEStreamWithErrorFormatter(c, stream, func(ctx context.Context, err error) any {
-		if _, matched := errors.AsType[*orchestrator.ReplyRuleFailure](err); matched {
+		if _, matched := errors.AsType[*orchestrator.ReplyRuleError](err); matched {
 			return json.RawMessage(gemini.NewInboundTransformer().TransformError(ctx, err).Body)
 		}
 		return FormatStreamError(ctx, err)
@@ -178,7 +178,7 @@ func WriteGeminiStream(c *gin.Context, stream streams.Stream[*httpclient.StreamE
 				}
 
 				if err := writeStreamDelivery(ctx, stream, func() (bool, error) {
-					if _, matched := errors.AsType[*orchestrator.ReplyRuleFailure](streamErr); matched && !terminalSeen {
+					if _, matched := errors.AsType[*orchestrator.ReplyRuleError](streamErr); matched && !terminalSeen {
 						body := gemini.NewInboundTransformer().TransformError(ctx, streamErr).Body
 						if custom := customReplyError(streamErr); custom != nil {
 							body = custom.Body

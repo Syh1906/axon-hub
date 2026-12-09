@@ -741,8 +741,11 @@ func (p *PersistentOutboundTransformer) TransformError(ctx context.Context, rawE
 		if p.replyRules.config.Has(replyrule.Retry) || p.replyRules.config.Has(replyrule.Final) {
 			p.replyRules.rawError = rawErr
 		}
-		if ruled := p.replyRules.applyError(ctx, replyrule.Received, respErr, rawErr); ruled != respErr {
-			return ruled.(*llm.ResponseError)
+		if p.replyRules.config.Has(replyrule.Received) {
+			sample := p.replyRules.sample(replyrule.Received)
+			if override := p.replyRules.errorOverride(ctx, sample, respErr, rawErr); override != nil {
+				return override
+			}
 		}
 	}
 	if respErr != nil && rawErr != nil && respErr.StatusCode == http.StatusTooManyRequests &&

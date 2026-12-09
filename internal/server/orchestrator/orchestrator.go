@@ -458,7 +458,7 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 		}
 		upstreamFailure := pipeline.IsUpstreamError(err)
 		finalErr := healthGateTracker.finalize(ctx, err, false)
-		if _, matched := errors.AsType[*ReplyRuleFailure](err); !matched {
+		if _, matched := errors.AsType[*ReplyRuleError](err); !matched {
 			err = finalErr
 		}
 		if outbound.replyRules != nil && ctx.Err() == nil && upstreamFailure {

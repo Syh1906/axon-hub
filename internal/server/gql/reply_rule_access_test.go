@@ -1,13 +1,15 @@
 package gql
 
 import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/scopes"
-	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func TestReplyRuleScopes(t *testing.T) {

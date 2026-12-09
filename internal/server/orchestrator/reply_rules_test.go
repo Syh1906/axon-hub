@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/channel"
@@ -20,7 +22,6 @@ import (
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/streams"
 	"github.com/looplj/axonhub/llm/transformer/gemini"
-	"github.com/stretchr/testify/require"
 )
 
 const noticeRules = `{"mode":"custom","rules":[{"name":"Suspension","enabled":true,"stage":"first","normalize":true,"prefixes":["image This service has been disabled","This service has been disabled"],"conditions":[{"field":"text","match":"contains","value":"violation of Terms of Service."},{"field":"text","match":"contains","value":"https://antigravity.google.com/appeal"}],"actions":[{"kind":"log"},{"kind":"error","status":502,"message":"Model unavailable","code":"model_unavailable"}]}]}`
@@ -35,6 +36,7 @@ func noticeChunk(t *testing.T, text string, terminal bool) []byte {
 	require.NoError(t, err)
 	return data
 }
+
 func TestGeminiReplyRuleBeforePassThrough(t *testing.T) {
 	for _, streaming := range []bool{false, true} {
 		for _, pass := range []bool{false, true} {
@@ -66,7 +68,7 @@ func TestGeminiReplyRuleBeforePassThrough(t *testing.T) {
 				}
 				req := &httpclient.Request{Method: "POST", Path: path, URL: path, Headers: http.Header{"Content-Type": {"application/json"}}, Body: []byte(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`)}
 				result, err := orch.Process(ctx, req)
-				var failure *ReplyRuleFailure
+				var failure *ReplyRuleError
 				require.ErrorAs(t, err, &failure)
 				require.Nil(t, result.ChatCompletionStream)
 				require.EqualValues(t, 1, ex.requestCalls.Load())
@@ -176,7 +178,7 @@ func TestReplyRuleWhitespaceTimeoutKeepsChecking(t *testing.T) {
 				}
 			}
 			if tc.blocked {
-				var ruled *ReplyRuleFailure
+				var ruled *ReplyRuleError
 				require.ErrorAs(t, s.Err(), &ruled)
 				require.Equal(t, "\n\u00a0", got.String())
 			} else {
@@ -224,7 +226,7 @@ func TestReplyRuleFinalAfterDelivery(t *testing.T) {
 		delivered.Write(stream.Current().Data)
 	}
 	require.Contains(t, delivered.String(), "previous")
-	var ruled *ReplyRuleFailure
+	var ruled *ReplyRuleError
 	require.ErrorAs(t, stream.Err(), &ruled)
 	require.Equal(t, "safe", ruled.Error())
 	require.Same(t, stream.Err(), stream.Err())
@@ -238,7 +240,7 @@ func TestReplyRuleRetrySeesEarlierMatchesOnlyInCurrentAttempt(t *testing.T) {
 	raw := &httpclient.Error{StatusCode: 403, Body: []byte(`{"error":{"message":"upstream notice"}}`)}
 	classified := m.applyError(t.Context(), replyrule.Received, raw, raw)
 	failed := m.applyError(t.Context(), replyrule.Retry, classified, nil)
-	var ruled *ReplyRuleFailure
+	var ruled *ReplyRuleError
 	require.ErrorAs(t, failed, &ruled)
 	require.Equal(t, "stop", ruled.Name)
 	_, err = m.OnOutboundRawRequest(t.Context(), &httpclient.Request{})
@@ -264,7 +266,7 @@ func TestReplyRuleFinalProtocolEvents(t *testing.T) {
 		stream := &finalReplyStream{ctx: t.Context(), rules: m, Stream: streams.SliceStream([]*httpclient.StreamEvent{{Data: []byte(tc.event)}})}
 		if tc.reject {
 			require.False(t, stream.Next())
-			var failure *ReplyRuleFailure
+			var failure *ReplyRuleError
 			require.ErrorAs(t, stream.Err(), &failure)
 			require.Equal(t, "maintenance", failure.Error())
 		} else {
@@ -311,7 +313,7 @@ func TestReplyRuleStagesOnErrors(t *testing.T) {
 	o.replyRules = m
 	raw := &httpclient.Error{StatusCode: 403, Body: []byte(`{"error":{"message":"provider detail"}}`), Headers: http.Header{"X-Provider": {"example"}}}
 	failed := m.applyError(t.Context(), replyrule.Received, raw, raw)
-	var f *ReplyRuleFailure
+	var f *ReplyRuleError
 	require.ErrorAs(t, failed, &f)
 	require.False(t, f.StopRetry())
 	failed = o.BeforeUpstreamRetry(t.Context(), failed)
@@ -342,7 +344,7 @@ func TestReplyRuleAmbiguousPrefixAtLimit(t *testing.T) {
 		src := streams.SliceStream([]*httpclient.StreamEvent{{Data: noticeChunk(t, tc.text, false)}})
 		stream, err := m.inspectFirst(t.Context(), src, nil)
 		if tc.blocked {
-			var failure *ReplyRuleFailure
+			var failure *ReplyRuleError
 			require.ErrorAs(t, err, &failure)
 			require.Equal(t, "Model unavailable", failure.Error())
 			require.Nil(t, stream)
@@ -367,7 +369,7 @@ func TestReplyRuleInspectsTextAfterMetadataWasReleased(t *testing.T) {
 	require.True(t, out.Next())
 	require.Same(t, meta, out.Current())
 	require.False(t, out.Next())
-	var ruled *ReplyRuleFailure
+	var ruled *ReplyRuleError
 	require.ErrorAs(t, out.Err(), &ruled)
 	require.Equal(t, "Model unavailable", ruled.Error())
 	require.NoError(t, out.Close())
@@ -392,7 +394,7 @@ func TestReplyRuleInspectsActualStreamHeaders(t *testing.T) {
 	state := &PersistenceState{RawProviderRequest: req, RequestExec: &ent.RequestExecution{ID: 9}, ExecutionHeaders: observer}
 	m := replyRuleMiddleware{config: cfg, outbound: &PersistentOutboundTransformer{state: state}}
 	_, err = m.OnOutboundRawStream(t.Context(), source)
-	var ruled *ReplyRuleFailure
+	var ruled *ReplyRuleError
 	require.ErrorAs(t, err, &ruled)
 	require.Equal(t, http.StatusAccepted, ruled.UpstreamStatus)
 }

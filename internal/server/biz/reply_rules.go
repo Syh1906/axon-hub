@@ -35,8 +35,7 @@ func (s *SystemService) ReplyRules(ctx context.Context, channelID int) (replyrul
 		return replyrule.Config{}, err
 	}
 	if v, ok := s.replyRules.Load(channelID); ok {
-		cached := v.(cachedReplyRules)
-		if cached.raw == value {
+		if cached, ok := v.(cachedReplyRules); ok && cached.raw == value {
 			return cached.config, nil
 		}
 	}

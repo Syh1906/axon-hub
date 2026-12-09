@@ -64,7 +64,7 @@ func transformOrchestratorError(ctx context.Context, err error, orch *orchestrat
 }
 
 func customReplyError(err error) *httpclient.Error {
-	if ruled, ok := errors.AsType[*orchestrator.ReplyRuleFailure](err); ok && len(ruled.Action.Body) > 0 {
+	if ruled, ok := errors.AsType[*orchestrator.ReplyRuleError](err); ok && len(ruled.Action.Body) > 0 {
 		return &httpclient.Error{StatusCode: ruled.Action.Status, Status: http.StatusText(ruled.Action.Status), Body: ruled.Action.Body}
 	}
 	return nil
@@ -75,7 +75,7 @@ func isCanceledRequest(ctx context.Context, err error) bool {
 }
 
 func applyUpstreamErrorPolicy(ctx context.Context, err error, systemService *biz.SystemService) error {
-	if _, ok := errors.AsType[*orchestrator.ReplyRuleFailure](err); ok {
+	if _, ok := errors.AsType[*orchestrator.ReplyRuleError](err); ok {
 		if response, ok := errors.AsType[*llm.ResponseError](err); ok {
 			return response
 		}

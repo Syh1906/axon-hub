@@ -101,6 +101,7 @@ func Parse(data []byte) (Config, error) {
 	}
 	return cfg, nil
 }
+
 func (r *Rule) validate() error {
 	if strings.TrimSpace(r.Name) == "" || len(r.Conditions) == 0 || len(r.Actions) == 0 {
 		return fmt.Errorf("name, conditions and actions are required")
@@ -192,6 +193,7 @@ func Effective(global, channel Config) Config {
 	}
 	return out
 }
+
 func (cfg Config) Has(stage Stage) bool {
 	for _, r := range cfg.Rules {
 		if r.Enabled && r.Stage == stage {
@@ -200,12 +202,14 @@ func (cfg Config) Has(stage Stage) bool {
 	}
 	return false
 }
+
 func normalized(s string, enabled bool) string {
 	if enabled {
 		return strings.Join(strings.Fields(s), " ")
 	}
 	return s
 }
+
 func (r Rule) prefixPossible(text string, partial bool) bool {
 	if len(r.Prefixes) == 0 {
 		return true
@@ -219,6 +223,7 @@ func (r Rule) prefixPossible(text string, partial bool) bool {
 	}
 	return false
 }
+
 func (cfg Config) CouldMatchFirst(text string) bool {
 	for _, r := range cfg.Rules {
 		if r.Enabled && r.Stage == First && r.prefixPossible(text, true) {
@@ -251,6 +256,7 @@ func (cfg Config) Incomplete(s Sample) Result {
 	}
 	return Result{}
 }
+
 func (c Condition) matches(s Sample, normalize bool) bool {
 	var v string
 	switch c.Field {
@@ -310,6 +316,7 @@ func (c Condition) matchesValue(v string, normalize bool) bool {
 		return strings.Contains(v, want)
 	}
 }
+
 func (cfg Config) Evaluate(s Sample) Result {
 	result := Result{Matched: []string{}}
 	for _, r := range cfg.Rules {

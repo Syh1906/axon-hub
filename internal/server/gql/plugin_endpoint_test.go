@@ -71,6 +71,10 @@ func TestPluginGraphql(t *testing.T) {
 	require.Equal(t, "seeded channel", node["name"])
 	require.Nil(t, node["credentials"])
 
+	code, payload, raw = fx.postPlugin(fx.ownerToken, pluginPagesID, `mutation { saveReplyRules(config: {mode: "custom", rules: []}) }`)
+	require.Equal(t, http.StatusOK, code, raw)
+	require.Contains(t, graphqlErrorMessage(t, payload), "system permission required", raw)
+
 	deleteQuery := fmt.Sprintf(`mutation { deleteChannel(id: "gid://axonhub/Channel/%d") }`, fx.channelID)
 	code, payload, raw = fx.postPlugin(fx.writerToken, pluginPagesID, deleteQuery)
 	require.Equal(t, http.StatusOK, code, raw)
@@ -648,6 +652,7 @@ var pluginMutationFieldSnapshot = []string{
 	"saveChannelUpstreamAccount",
 	"saveKeyChannelRates",
 	"saveProxyPreset",
+	"saveReplyRules",
 	"setChannelKeySessionReuse",
 	"setCleanupTaskPaused",
 	"setPluginKV",

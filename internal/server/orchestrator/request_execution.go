@@ -436,7 +436,7 @@ func extractExecutionErrorInfo(err error, secret string) *biz.ExecutionErrorInfo
 	}
 	failure := &objects.RequestExecutionFailure{Source: "gateway"}
 	info := &biz.ExecutionErrorInfo{Failure: failure}
-	if ruled, ok := errors.AsType[*ReplyRuleFailure](err); ok {
+	if ruled, ok := errors.AsType[*ReplyRuleError](err); ok {
 		if ruled.Original != nil {
 			return extractExecutionErrorInfo(ruled.Original, secret)
 		}

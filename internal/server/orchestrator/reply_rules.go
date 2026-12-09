@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/tidwall/gjson"
+	"go.uber.org/zap"
+
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/pkg/replyrule"
 	"github.com/looplj/axonhub/internal/server/biz"
@@ -13,11 +16,9 @@ import (
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
 	"github.com/looplj/axonhub/llm/streams"
-	"github.com/tidwall/gjson"
-	"go.uber.org/zap"
 )
 
-type ReplyRuleFailure struct {
+type ReplyRuleError struct {
 	Name           string
 	Action         replyrule.Action
 	Original       error
@@ -25,13 +26,14 @@ type ReplyRuleFailure struct {
 	evidence       string
 }
 
-func (e *ReplyRuleFailure) Error() string   { return e.Action.Message }
-func (e *ReplyRuleFailure) StopRetry() bool { return !e.Action.Retry }
+func (e *ReplyRuleError) Error() string   { return e.Action.Message }
+func (e *ReplyRuleError) StopRetry() bool { return !e.Action.Retry }
 
 func replyRuleError(name string, action replyrule.Action, status int, original error) *llm.ResponseError {
-	return (&ReplyRuleFailure{Name: name, Action: action, Original: original, UpstreamStatus: status}).responseError()
+	return (&ReplyRuleError{Name: name, Action: action, Original: original, UpstreamStatus: status}).responseError()
 }
-func (e *ReplyRuleFailure) responseError() *llm.ResponseError {
+
+func (e *ReplyRuleError) responseError() *llm.ResponseError {
 	return &llm.ResponseError{
 		StatusCode: e.Action.Status,
 		Detail:     llm.ErrorDetail{Message: e.Action.Message, Code: e.Action.Code, Type: "upstream_error"},
@@ -41,6 +43,7 @@ func (e *ReplyRuleFailure) responseError() *llm.ResponseError {
 
 type replyRuleMiddleware struct {
 	pipeline.DummyMiddleware
+
 	outbound     *PersistentOutboundTransformer
 	service      *biz.SystemService
 	config       replyrule.Config
@@ -72,6 +75,7 @@ func (m *replyRuleMiddleware) OnOutboundRawRequest(ctx context.Context, req *htt
 	m.config = replyrule.Effective(global, channel)
 	return req, nil
 }
+
 func (m *replyRuleMiddleware) sample(stage replyrule.Stage) replyrule.Sample {
 	state := m.outbound.state
 	s := replyrule.Sample{Stage: stage, Attempt: state.OutboundAttempt, Status: m.streamStatus, MatchedRules: m.matched}
@@ -83,12 +87,14 @@ func (m *replyRuleMiddleware) sample(stage replyrule.Stage) replyrule.Sample {
 	}
 	return s
 }
+
 func (m *replyRuleMiddleware) match(ctx context.Context, s replyrule.Sample) replyrule.Result {
 	s.MatchedRules = m.matched
 	result := m.config.Evaluate(s)
 	m.record(ctx, s, result)
 	return result
 }
+
 func (m *replyRuleMiddleware) record(ctx context.Context, s replyrule.Sample, result replyrule.Result) {
 	for _, name := range result.Matched {
 		if !slices.Contains(m.matched, name) {
@@ -146,12 +152,11 @@ func (m *replyRuleMiddleware) errorOverride(ctx context.Context, s replyrule.Sam
 	s.Status = ExtractStatusCodeFromError(err)
 	s.Error = ExtractErrorMessage(err)
 	if raw == nil {
-		var r *llm.ResponseError
-		if errors.As(err, &r) {
+		if r, ok := errors.AsType[*llm.ResponseError](err); ok {
 			raw = r.RawUpstream
 		}
 		if raw == nil {
-			errors.As(err, &raw)
+			raw, _ = errors.AsType[*httpclient.Error](err)
 		}
 	}
 	if raw != nil {
@@ -168,7 +173,7 @@ func (m *replyRuleMiddleware) errorOverride(ctx context.Context, s replyrule.Sam
 		s.Headers = st.executionResponseHeaders(st.RequestExec.ID)
 	}
 	if s.Stage == replyrule.Retry {
-		if previous, ok := errors.AsType[*ReplyRuleFailure](err); ok && previous.UpstreamStatus > 0 {
+		if previous, ok := errors.AsType[*ReplyRuleError](err); ok && previous.UpstreamStatus > 0 {
 			s.Status = previous.UpstreamStatus
 		}
 	}
@@ -183,7 +188,7 @@ func (m *replyRuleMiddleware) errorOverride(ctx context.Context, s replyrule.Sam
 }
 
 func rejectedReply(result replyrule.Result, s replyrule.Sample) error {
-	failure := &ReplyRuleFailure{Name: result.Rule, Action: *result.Terminal, UpstreamStatus: s.Status, evidence: s.Text}
+	failure := &ReplyRuleError{Name: result.Rule, Action: *result.Terminal, UpstreamStatus: s.Status, evidence: s.Text}
 	if failure.evidence == "" {
 		failure.evidence = s.Error
 	}
@@ -217,6 +222,7 @@ func (m *replyRuleMiddleware) OnOutboundRawResponse(ctx context.Context, resp *h
 	}
 	return resp, nil
 }
+
 func sortedChoices(texts map[int]string) []int {
 	ids := make([]int, 0, len(texts))
 	for id := range texts {
@@ -225,6 +231,7 @@ func sortedChoices(texts map[int]string) []int {
 	slices.Sort(ids)
 	return ids
 }
+
 func (m *replyRuleMiddleware) OnOutboundRawStream(ctx context.Context, src streams.Stream[*httpclient.StreamEvent]) (streams.Stream[*httpclient.StreamEvent], error) {
 	if !m.config.Has(replyrule.First) && !m.config.Has(replyrule.Event) && !m.config.Has(replyrule.Received) {
 		return src, nil
@@ -254,7 +261,7 @@ func (m *replyRuleMiddleware) OnOutboundRawStream(ctx context.Context, src strea
 		var err error
 		stream, err = m.inspectFirst(ctx, src, headers)
 		if err != nil {
-			if _, matched := errors.AsType[*ReplyRuleFailure](err); matched {
+			if _, matched := errors.AsType[*ReplyRuleError](err); matched {
 				return nil, pipeline.WrapUpstreamError(err)
 			}
 			return nil, err
