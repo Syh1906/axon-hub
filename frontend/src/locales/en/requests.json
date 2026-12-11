@@ -1,4 +1,6 @@
 {
+  "requests.diagnostics.sessions.unidentified": "Session unidentified",
+  "requests.diagnostics.sessions.switched": "Switched channel",
   "requests.control.interrupt.label": "Interrupt request",
   "requests.control.interrupt.title": "Interrupt request #{{id}}?",
   "requests.control.interrupt.description": "The gateway will stop forwarding this request and stop retrying it. Other requests in this session can continue.",

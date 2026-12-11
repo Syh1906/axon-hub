@@ -36,6 +36,7 @@ type ChannelWebSocketEvidence struct {
 // RequestExecutionSelection is an immutable, credential-free snapshot of the
 // selected attempt. A later key remark/channel rename cannot rewrite history.
 type RequestExecutionSelection struct {
+	GeminiHistoryState      string                    `json:"gemini_history_state,omitempty"`
 	ReplyRules              []string                  `json:"reply_rules,omitempty"`
 	UseActualModelPrice     bool                      `json:"use_actual_model_price,omitempty"`
 	ClientTransport         string                    `json:"client_transport,omitempty"`

@@ -27,12 +27,18 @@ function useStateMutation<T>(channelId: string, field: string, declaration: stri
       return channelUpstreamStateSchema.parse(data[field]);
     },
     onSuccess: async (state) => {
-      await publishUpstreamStates(queryClient, [state]);
+      await publishUpstreamStates(queryClient, [state], { savedAddress: field === 'setChannelNewAPIManagementURL' });
       await queryClient.invalidateQueries({ queryKey: ['channels'] });
     },
     onError: (error) => {
       const message = error instanceof Error ? error.message : '';
-      const code = ['ACCOUNT_ID_REQUIRED', 'ACCOUNT_MISMATCH', 'ACCOUNT_ALREADY_EXISTS', 'UNAUTHORIZED', 'FORBIDDEN'].find((code) =>
+      if (field === 'saveChannelUpstreamAccount' && message === 'NOT_FOUND') return;
+      if (field === 'saveChannelUpstreamAccount' && (message === 'UNAUTHORIZED' || message === 'ACCOUNT_MISMATCH')) {
+        toast.error(t('channels.accounts.invalidCredentials'));
+        return;
+      }
+      if (field === 'setChannelNewAPIManagementURL' && message === 'INVALID_MANAGEMENT_URL') return;
+      const code = ['ACCOUNT_ID_REQUIRED', 'ACCOUNT_MISMATCH', 'ACCOUNT_ALREADY_EXISTS', 'UNAUTHORIZED', 'FORBIDDEN', 'UPSTREAM_REJECTED'].find((code) =>
         message.includes(code)
       );
       toast.error(code ? t(`channels.upstream.errors.${code}`) : t('channels.accounts.saveFailed'));
@@ -42,6 +48,9 @@ function useStateMutation<T>(channelId: string, field: string, declaration: stri
 
 export function useSaveUpstreamAccount(channelId: string) {
   return useStateMutation<AccountInput>(channelId, 'saveChannelUpstreamAccount', 'SaveChannelUpstreamAccountInput!', 'input');
+}
+export function useSetNewAPIManagementURL(channelId: string) {
+  return useStateMutation<string>(channelId, 'setChannelNewAPIManagementURL', 'String!', 'url');
 }
 export function useDeleteUpstreamAccount(channelId: string) {
   return useStateMutation<string>(channelId, 'deleteChannelUpstreamAccount', 'String!', 'accountRef');

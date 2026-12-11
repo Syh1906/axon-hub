@@ -144,6 +144,21 @@ func TestRequestLogChannelSessionHistory(t *testing.T) {
 	require.Equal(t, "reused", first.Selection.SessionState, "reading the log must not rewrite the selection snapshot")
 }
 
+func TestGeminiHistoryChannelSessionLabels(t *testing.T) {
+	client := enttest.NewEntClient(t, "sqlite3", "file:gemini_session_labels?mode=memory&_fk=0")
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	ctx := authz.WithTestBypass(context.Background())
+	p := client.Project.Create().SetName("session").SaveX(ctx)
+	for _, tc := range []struct{ snapshot, label string }{{"", "unidentified"}, {"reused", "reused"}, {"switched", "switched"}} {
+		req := client.Request.Create().SetProjectID(p.ID).SetFormat("gemini/contents").SetChannelID(26).
+			SetModelID("model").SetRequestBody(objects.JSONRawMessage(`{}`)).SetStatus("completed").SaveX(ctx)
+		exec := client.RequestExecution.Create().SetRequestID(req.ID).SetChannelID(26).SetModelID("model").
+			SetRequestBody(objects.JSONRawMessage(`{}`)).SetStatus("completed").
+			SetSelection(&objects.RequestExecutionSelection{SessionState: "new", GeminiHistoryState: tc.snapshot}).SaveX(ctx)
+		require.Equal(t, tc.label, requestChannelSession(ctx, client, exec.ID))
+	}
+}
+
 func TestRequestLogSessionExecutionSkipsUndispatchedRetries(t *testing.T) {
 	client := enttest.NewEntClient(t, "sqlite3", "file:session_execution_dispatch?mode=memory&_fk=0")
 	t.Cleanup(func() { require.NoError(t, client.Close()) })

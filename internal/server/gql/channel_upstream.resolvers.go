@@ -11,6 +11,11 @@ import (
 	"github.com/looplj/axonhub/internal/objects"
 )
 
+// SetChannelNewAPIManagementURL is the resolver for the setChannelNewAPIManagementURL field.
+func (r *mutationResolver) SetChannelNewAPIManagementURL(ctx context.Context, channelID objects.GUID, url string) (*objects.ChannelUpstreamState, error) {
+	return r.channelService.SetChannelNewAPIManagementURL(ctx, channelID.ID, url)
+}
+
 // UpdateChannelUpstream is the resolver for the updateChannelUpstream field.
 func (r *mutationResolver) UpdateChannelUpstream(ctx context.Context, channelID objects.GUID, input objects.UpdateChannelUpstreamInput) (*objects.ChannelUpstreamState, error) {
 	return r.channelService.UpdateChannelUpstream(ctx, channelID.ID, input)

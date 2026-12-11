@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 
+	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/apikey"
 	"github.com/looplj/axonhub/internal/ent/channel"
 	"github.com/looplj/axonhub/internal/objects"
@@ -26,6 +27,73 @@ import (
 	"github.com/looplj/axonhub/internal/server/orchestrator"
 	"github.com/looplj/axonhub/llm/httpclient"
 )
+
+func geminiTestRouter(t *testing.T, h *codexRouteHarness) func(api.GeminiCacheConfig) *gin.Engine {
+	t.Helper()
+	auth := biz.NewAuthService(biz.AuthServiceParams{Ent: h.db, SystemService: h.system, APIKeyService: h.keys})
+	h.requests.PayloadService = biz.NewRequestPayloadService(biz.RequestPayloadConfig{Directory: t.TempDir(), MaxInflightBodyMiB: 1})
+	handler := api.NewGeminiHandlers(api.GeminiHandlersParams{ModelService: h.openAI.ModelService, ChannelService: h.channels, DefaultSelector: orchestrator.NewDefaultSelector(h.channels, h.openAI.ModelService, h.system), RequestService: h.requests, SystemService: h.system, UsageLogService: h.usage, PromptService: h.prompts, PromptProtectionRuleService: h.protect, HttpClient: httpclient.NewHttpClient(), LiveStreamRegistry: biz.NewLiveStreamRegistry(), ChannelLimiterManager: orchestrator.NewChannelLimiterManager()})
+	return func(config api.GeminiCacheConfig) *gin.Engine {
+		e := gin.New()
+		e.Use(middleware.WithEntClient(h.db))
+		registerGeminiRoutes(&Server{Engine: e, Config: Config{GeminiExplicitCache: config, LLMRequestTimeout: 5 * time.Second}}, handler, Services{AuthService: auth, SystemService: h.system, RequestService: h.requests})
+		return e
+	}
+}
+
+func TestGeminiHistoryUsage(t *testing.T) {
+	h := newCodexRouteHarness(t)
+	const question = `{"role":"user","parts":[{"text":"next"}]}`
+	const answer = `{"role":"model","parts":[{"text":"ok"}]}`
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cached := 0
+		if calls.Add(1) == 3 {
+			cached = 12
+		}
+		body := fmt.Sprintf(`{"responseId":"fixture","candidates":[{"content":%s,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":15,"cachedContentTokenCount":%d,"candidatesTokenCount":2,"totalTokenCount":17}}`, answer, cached)
+		if strings.HasSuffix(r.URL.Path, ":streamGenerateContent") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: %s\n\n", body)
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, body)
+		}
+	}))
+	defer provider.Close()
+	source := h.db.Channel.Create().SetType(channel.TypeGemini).SetName("gemini").SetBaseURL(provider.URL).
+		SetCredentials(objects.ChannelCredentials{APIKeys: []string{"fixture"}}).SetSupportedModels([]string{"m"}).SetDefaultTestModel("m").SaveX(h.ctx)
+	ch, err := h.channels.GetChannel(h.ctx, source.ID)
+	require.NoError(t, err)
+	h.channels.SetEnabledChannelsForTest([]*biz.Channel{ch})
+	h.registerModels(t, ch, "chat")
+	router := geminiTestRouter(t, h)(api.GeminiCacheConfig{})
+	input := question
+	for _, action := range []string{"streamGenerateContent?alt=sse", "generateContent", "generateContent"} {
+		r := httptest.NewRequest("POST", "/v1beta/models/m:"+action, strings.NewReader(`{"contents":[`+input+`]}`))
+		r.Header.Set("X-Goog-Api-Key", h.key.Key)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		require.Equal(t, 200, w.Code, w.Body.String())
+		input += "," + answer + "," + question
+	}
+	require.EqualValues(t, 3, calls.Load())
+	rows := h.db.RequestExecution.Query().Order(ent.Asc("id")).AllX(h.ctx)
+	require.Len(t, rows, 3)
+	for i, row := range rows {
+		want := "reused"
+		if i == 0 {
+			want = "unidentified"
+		}
+		require.Equal(t, want, biz.RequestChannelSessions(h.ctx, h.db, []int{row.ID})[row.ID])
+	}
+	logs := h.db.UsageLog.Query().Order(ent.Asc("id")).AllX(h.ctx)
+	require.Len(t, logs, 3)
+	require.EqualValues(t, 0, logs[0].PromptCachedTokens)
+	require.EqualValues(t, 0, logs[1].PromptCachedTokens)
+	require.EqualValues(t, 12, logs[2].PromptCachedTokens)
+}
 
 func TestGeminiExplicitCache(t *testing.T) {
 	h := newCodexRouteHarness(t)
@@ -124,16 +192,8 @@ func TestGeminiExplicitCache(t *testing.T) {
 	second := h.db.APIKey.Create().SetKey("ah-second").SetName("second").SetType(apikey.TypeUser).SetProjectID(h.key.ProjectID).SetUserID(h.key.UserID).SaveX(h.ctx)
 	restricted := h.db.APIKey.Create().SetKey("ah-restricted").SetName("restricted").SetProjectID(h.key.ProjectID).SetUserID(h.key.UserID).
 		SetProfiles(&objects.APIKeyProfiles{ActiveProfile: "limited", Profiles: []objects.APIKeyProfile{{Name: "limited", ChannelTags: []string{"excluded-fixture-tag"}}}}).SaveX(h.ctx)
-	auth := biz.NewAuthService(biz.AuthServiceParams{Ent: h.db, SystemService: h.system, APIKeyService: h.keys})
-	h.requests.PayloadService = biz.NewRequestPayloadService(biz.RequestPayloadConfig{Directory: t.TempDir(), MaxInflightBodyMiB: 1})
-	handler := api.NewGeminiHandlers(api.GeminiHandlersParams{ModelService: h.openAI.ModelService, ChannelService: h.channels, DefaultSelector: orchestrator.NewDefaultSelector(h.channels, h.openAI.ModelService, h.system), RequestService: h.requests, SystemService: h.system, UsageLogService: h.usage, PromptService: h.prompts, PromptProtectionRuleService: h.protect, HttpClient: httpclient.NewHttpClient(), LiveStreamRegistry: biz.NewLiveStreamRegistry(), ChannelLimiterManager: orchestrator.NewChannelLimiterManager()})
 	config := api.GeminiCacheConfig{APIKeyIDs: []int{h.key.ID, second.ID, restricted.ID}, ChannelIDs: ids}
-	router := func(config api.GeminiCacheConfig) *gin.Engine {
-		e := gin.New()
-		e.Use(middleware.WithEntClient(h.db))
-		registerGeminiRoutes(&Server{Engine: e, Config: Config{GeminiExplicitCache: config, LLMRequestTimeout: 5 * time.Second}}, handler, Services{AuthService: auth, SystemService: h.system, RequestService: h.requests})
-		return e
-	}
+	router := geminiTestRouter(t, h)
 	engine := router(config)
 	call := func(method, path, key, body string, status int) gjson.Result {
 		t.Helper()

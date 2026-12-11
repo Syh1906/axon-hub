@@ -92,6 +92,8 @@ In the channel create/edit form, click **Add from model list** below supported m
 
 ## Upstream balances and per-key rates
 
+When a New API console and its model endpoint use different addresses, open **Balances and rates → Accounts and authentication** and edit **New API management URL**. Save the console's base URL, including its installation path, before adding an account. All New API account checks, balances and rate lookups on the channel share this address. Model requests use the channel URL. Clear the management URL to restore the default.
+
 Click **Upstream balance** in the channel list, then open **Sync settings**. Existing channels start with queries disabled. The URL, proxy and API keys are reused from channel configuration; supported endpoints are detected automatically.
 
 When identifying a site for the first time, AxonHub uses a source that returns a balance. If several succeed, it prefers New API, then Sub2API, then Billing. Channels with a known source or a linked account keep using that source.

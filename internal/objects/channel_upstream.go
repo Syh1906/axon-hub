@@ -34,6 +34,8 @@ func (m *ChannelCostMode) UnmarshalGQL(value any) error {
 }
 
 type ChannelUpstreamSettings struct {
+	ManagementURLRevision  int             `json:"managementURLRevision,omitempty"`
+	NewAPIManagementURL    string          `json:"newAPIManagementURL,omitempty"`
 	Enabled                bool            `json:"enabled"`
 	RefreshIntervalMinutes int             `json:"refreshIntervalMinutes"`
 	CostMode               ChannelCostMode `json:"costMode"`

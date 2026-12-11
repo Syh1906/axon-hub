@@ -1,8 +1,8 @@
-import { useSystemTime } from '@/hooks/use-system-time';
 import { useState } from 'react';
 import { ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { useSystemTime } from '@/hooks/use-system-time';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -17,17 +17,22 @@ import { useRefreshChannelUpstreams, verifyUpstreamAccount } from '../data/chann
 import type { ChannelUpstreamState, UpstreamAccount } from '../data/schema';
 import { ChannelCredentialActions } from './channel-credential-actions';
 import { useBalanceLabel } from './channel-upstream-cell';
+import { NewAPIManagementAddress } from './new-api-management-address';
 
 function AccountForm({
   state,
   account,
   onSaved,
   onCancel,
+  onEditAddress,
+  editingAddress,
 }: {
   state: ChannelUpstreamState;
   account?: UpstreamAccount;
   onSaved: (ref: string) => void;
   onCancel?: () => void;
+  onEditAddress: () => void;
+  editingAddress: boolean;
 }) {
   const { t } = useTranslation();
   const [name, setName] = useState(account?.name ?? '');
@@ -38,14 +43,24 @@ function AccountForm({
   const [token, setToken] = useState('');
   const [replacing, setReplacing] = useState(!account);
   const [verifying, setVerifying] = useState(false);
+  const [addressNotFound, setAddressNotFound] = useState(false);
   const [container, setContainer] = useState<HTMLFormElement | null>(null);
   const save = useSaveUpstreamAccount(state.channelId);
   const refresh = useRefreshChannelUpstreams();
   const verify = async () => {
     if (!account) return;
     setVerifying(true);
+    setAddressNotFound(false);
     try {
       const result = await verifyUpstreamAccount(state.channelId, account.ref);
+      if (result.errorCode === 'NOT_FOUND') {
+        setAddressNotFound(true);
+        return;
+      }
+      if (result.errorCode === 'UNAUTHORIZED' || result.errorCode === 'ACCOUNT_MISMATCH') {
+        toast.error(t('channels.accounts.invalidCredentials'));
+        return;
+      }
       toast[result.success ? 'success' : 'error'](
         result.success
           ? t('channels.accounts.verified')
@@ -60,6 +75,7 @@ function AccountForm({
   };
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
+    setAddressNotFound(false);
     try {
       const result = await save.mutateAsync({
         ref: account?.ref,
@@ -72,7 +88,8 @@ function AccountForm({
       setReplacing(false);
       save.reset();
       onSaved(account?.ref ?? result.accounts.at(-1)!.ref);
-    } catch {
+    } catch (error) {
+      setAddressNotFound(error instanceof Error && error.message === 'NOT_FOUND');
       save.reset();
     }
   };
@@ -138,7 +155,12 @@ function AccountForm({
           </div>
           {account && (
             <div className='flex flex-wrap gap-2'>
-              <Button type='button' variant='outline' disabled={verifying || save.isPending} onClick={() => void verify()}>
+              <Button
+                type='button'
+                variant='outline'
+                disabled={verifying || save.isPending || editingAddress}
+                onClick={() => void verify()}
+              >
                 {t(verifying ? 'channels.upstream.verifying' : 'channels.accounts.verifyConnection')}
               </Button>
               <Button
@@ -159,13 +181,31 @@ function AccountForm({
           <AlertDescription>{t('channels.accounts.keyAuthHint')}</AlertDescription>
         </Alert>
       )}
+      {addressNotFound && (
+        <Alert variant='destructive'>
+          <AlertDescription>
+            {t('channels.accounts.managementURLNotFound')}
+            <Button
+              type='button'
+              size='sm'
+              variant='link'
+              onClick={() => {
+                setAddressNotFound(false);
+                onEditAddress();
+              }}
+            >
+              {t('channels.accounts.editAddress')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
       <div className='flex justify-end gap-2'>
         {onCancel && (
           <Button type='button' variant='outline' onClick={onCancel}>
             {t('common.buttons.cancel')}
           </Button>
         )}
-        <Button type='submit' disabled={save.isPending || verifying}>
+        <Button type='submit' disabled={save.isPending || verifying || editingAddress}>
           {t('common.buttons.save')}
         </Button>
       </div>
@@ -173,7 +213,7 @@ function AccountForm({
   );
 }
 
-export function ChannelAccountsPanel({ state }: { state: ChannelUpstreamState }) {
+export function ChannelAccountsPanel({ state, modelURL }: { state: ChannelUpstreamState; modelURL: string }) {
   const { format: formatTime } = useSystemTime();
   const { t } = useTranslation();
   const { channelPermissions } = usePermissions();
@@ -181,9 +221,25 @@ export function ChannelAccountsPanel({ state }: { state: ChannelUpstreamState })
   const formatBalance = useBalanceLabel();
   const [expanded, setExpanded] = useState<string | null>(state.accounts[0]?.ref ?? null);
   const [adding, setAdding] = useState(false);
+  const [editingAddress, setEditingAddress] = useState(false);
+  const showAddress =
+    editingAddress ||
+    !!state.settings.newAPIManagementURL ||
+    state.provider === 'UNKNOWN' ||
+    state.provider === 'NEW_API' ||
+    state.accounts.some((account) => account.provider === 'NEW_API');
   const remove = useDeleteUpstreamAccount(state.channelId);
   return (
     <div className='flex flex-col gap-3 pt-2'>
+      {showAddress && (
+        <NewAPIManagementAddress
+          state={state}
+          modelURL={modelURL}
+          canWrite={channelPermissions.canWrite}
+          editing={editingAddress}
+          setEditing={setEditingAddress}
+        />
+      )}
       <div className='flex items-center justify-between gap-2'>
         <p className='text-sm'>
           {t('channels.accounts.summary', { accounts: state.accounts.length, keys: state.keys.length })}
@@ -192,7 +248,7 @@ export function ChannelAccountsPanel({ state }: { state: ChannelUpstreamState })
             ` · ${t(state.balanceSummary.balances.length ? 'channels.accounts.partial' : 'channels.accounts.notProvided')}`}
         </p>
         {channelPermissions.canWrite && (
-          <Button variant='outline' size='sm' onClick={() => setAdding(true)}>
+          <Button variant='outline' size='sm' disabled={editingAddress || adding} onClick={() => setAdding(true)}>
             <Plus />
             {t('channels.accounts.add')}
           </Button>
@@ -202,6 +258,8 @@ export function ChannelAccountsPanel({ state }: { state: ChannelUpstreamState })
         <div className='rounded-lg border p-4'>
           <AccountForm
             state={state}
+            editingAddress={editingAddress}
+            onEditAddress={() => setEditingAddress(true)}
             onSaved={(ref) => {
               setAdding(false);
               setExpanded(ref);
@@ -243,6 +301,8 @@ export function ChannelAccountsPanel({ state }: { state: ChannelUpstreamState })
                   key={account.ref}
                   state={state}
                   account={account}
+                  editingAddress={editingAddress}
+                  onEditAddress={() => setEditingAddress(true)}
                   onSaved={() => toast.success(t('channels.upstream.saved'))}
                 />
               )}

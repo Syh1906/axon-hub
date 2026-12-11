@@ -24,6 +24,12 @@ func executionSelection(ctx context.Context, state *PersistenceState) *objects.R
 	if selection.SessionState == "" {
 		selection.SessionState = "unrecorded"
 	}
+	if turn := geminiTurnFrom(ctx); turn != nil && turn.previousChannel != 0 {
+		selection.GeminiHistoryState = "switched"
+		if channel.ID == turn.previousChannel {
+			selection.GeminiHistoryState = "reused"
+		}
+	}
 	if !channel.SessionReuseEnabled() {
 		selection.SessionState = "disabled"
 	}

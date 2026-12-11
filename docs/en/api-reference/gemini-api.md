@@ -120,6 +120,12 @@ if len(response2.Candidates) > 0 {
 }
 ```
 
+## Channel reuse across turns
+
+For native Gemini requests without a session ID, the gateway can recognize a continuation on the same project, API key and model. Keep the preceding input, system instruction and tools intact and append the complete model reply followed by the new user message. A unique match lets the routing policy prefer the previous channel when it remains eligible. The request log shows **Session unidentified** when there is no unique match.
+
+Each gateway process retains up to 4,096 matches for 30 minutes. Send the same `AH-Trace-Id` across turns to identify a conversation across restarts, replicas or requests larger than 8 MiB. Cached token usage comes from the provider's `usageMetadata.cachedContentTokenCount`. Consecutive requests to the same channel can still report zero.
+
 ## Explicit caching for CodeGateway
 
 Create caches with a single-segment public model ID such as `models/gemini-2.5-flash`. The gateway records the provider's confirmed expiration and positive token count. An existing cache keeps its original enabled address and credential when address priorities change. A definitive missing-resource response from the owner removes the cache from the local listing.

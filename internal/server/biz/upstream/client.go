@@ -25,8 +25,9 @@ const (
 )
 
 type Client struct {
-	http *httpclient.HttpClient
-	base *url.URL
+	http   *httpclient.HttpClient
+	base   *url.URL
+	newAPI *Client
 }
 
 // Session 仅在同一账号的 Key 之间共享站点信息和账号认证。
@@ -75,6 +76,33 @@ func NewClient(client *httpclient.HttpClient, baseURL string) (*Client, error) {
 	return &Client{http: client.WithRejectHTTPSDowngrade(), base: base}, nil
 }
 
+// ParseNewAPIManagementURL preserves the installation path of a self-hosted console.
+func ParseNewAPIManagementURL(value string) (*url.URL, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, nil
+	}
+	base, err := url.Parse(value)
+	if err != nil || (base.Scheme != "https" && base.Scheme != "http") || base.Hostname() == "" ||
+		base.User != nil || strings.ContainsAny(value, "?#") {
+		return nil, &QueryError{Code: "INVALID_MANAGEMENT_URL"}
+	}
+	path := strings.TrimRight(base.EscapedPath(), "/")
+	base.Path, _ = url.PathUnescape(path)
+	base.RawPath = path
+	return base, nil
+}
+
+func (c *Client) WithNewAPIManagementURL(value string) (*Client, error) {
+	base, err := ParseNewAPIManagementURL(value)
+	if err != nil || base == nil {
+		return c, err
+	}
+	client := *c
+	client.newAPI = &Client{http: c.http.WithRejectRedirects(), base: base}
+	return &client, nil
+}
+
 func KeyRef(key string) string {
 	hash := sha256.Sum256([]byte("axonhub:upstream:key:v1:" + key))
 	return hex.EncodeToString(hash[:])
@@ -105,6 +133,9 @@ func (c *Client) get(ctx context.Context, path, key string, accountID int, query
 	defer cancel()
 	endpoint := *c.base
 	endpoint.Path += path
+	if endpoint.RawPath != "" {
+		endpoint.RawPath += path
+	}
 	endpoint.RawQuery = query.Encode()
 	builder := httpclient.NewRequestBuilder().WithMethod(http.MethodGet).WithURL(endpoint.String()).WithHeader("Accept", "application/json")
 	if key != "" {
@@ -155,6 +186,10 @@ func (c *Client) get(ctx context.Context, path, key string, accountID int, query
 
 func (c *Client) NewSession(known objects.UpstreamProvider, credentials *objects.UpstreamAccountCredentials) *Session {
 	session := &Session{Client: c, Provider: known, credentials: credentials}
+	if known == objects.UpstreamProviderNewAPI && c.newAPI != nil {
+		session.Client = c.newAPI
+		return session
+	}
 	if wallet := WalletProvider(c.base.Hostname()); wallet != objects.UpstreamProviderUnknown {
 		session.Provider = wallet
 		return session

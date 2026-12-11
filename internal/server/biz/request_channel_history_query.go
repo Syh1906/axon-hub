@@ -58,6 +58,7 @@ func requestSessionHistoryQuery(q *sql.Selector, ids []int) {
 		Where(sql.And(RequestSessionFinished(current),
 			RequestSessionAttemptMatches(q.C(requestexecution.FieldID), FinalRequestChannelAttempt(q.Dialect(), current, requestexecution.FieldID)))).
 		Select(q.C(requestexecution.FieldID)).
-		AppendSelectExprAs(requestChannelSessionState(window.C("previous_channel"), q.C(requestexecution.FieldChannelID),
-			sql.ColumnsLT(window.C("first_use_id"), current.C(request.FieldID))), "session_state")
+		AppendSelectExprAs(channelSessionForRequest(current, q.C(requestexecution.FieldSelection),
+			requestChannelSessionState(window.C("previous_channel"), q.C(requestexecution.FieldChannelID),
+				sql.ColumnsLT(window.C("first_use_id"), current.C(request.FieldID)))), "session_state")
 }

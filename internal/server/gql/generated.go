@@ -909,6 +909,8 @@ type ComplexityRoot struct {
 	ChannelUpstreamSettings struct {
 		CostMode               func(childComplexity int) int
 		Enabled                func(childComplexity int) int
+		ManagementURLRevision  func(childComplexity int) int
+		NewAPIManagementURL    func(childComplexity int) int
 		RefreshIntervalMinutes func(childComplexity int) int
 	}
 
@@ -1845,6 +1847,7 @@ type ComplexityRoot struct {
 		SaveProxyPreset                       func(childComplexity int, input biz.ProxyPreset) int
 		SaveReplyRules                        func(childComplexity int, channelID *objects.GUID, config objects.JSONRawMessage) int
 		SetChannelKeySessionReuse             func(childComplexity int, channelID objects.GUID, enabled bool) int
+		SetChannelNewAPIManagementURL         func(childComplexity int, channelID objects.GUID, url string) int
 		SetCleanupTaskPaused                  func(childComplexity int, id string, paused bool) int
 		SetPluginKv                           func(childComplexity int, namespace *string, key string, value string, ttlSeconds *int) int
 		SetUpstreamAutomaticCompression       func(childComplexity int, enabled bool) int
@@ -3935,6 +3938,7 @@ type MutationResolver interface {
 	UpdateChannelPriorities(ctx context.Context, channelID objects.GUID, input biz.ChannelPrioritiesInput) (*ent.Channel, error)
 	UpdateChannelTagPriorities(ctx context.Context, tag string, input []*biz.ChannelTagPriorityUpdate) ([]*ent.Channel, error)
 	UpdateChannelCostMultiplier(ctx context.Context, channelID objects.GUID, multiplier decimal.Decimal) ([]*ent.ChannelModelPrice, error)
+	SetChannelNewAPIManagementURL(ctx context.Context, channelID objects.GUID, url string) (*objects.ChannelUpstreamState, error)
 	UpdateChannelUpstream(ctx context.Context, channelID objects.GUID, input objects.UpdateChannelUpstreamInput) (*objects.ChannelUpstreamState, error)
 	VerifyChannelUpstreamAccount(ctx context.Context, channelID objects.GUID, accountToken *string, accountID *int, accountRef *string) (*objects.UpstreamAccountVerification, error)
 	SaveChannelUpstreamAccount(ctx context.Context, channelID objects.GUID, input objects.SaveChannelUpstreamAccountInput) (*objects.ChannelUpstreamState, error)
@@ -7560,6 +7564,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.ChannelUpstreamSettings.Enabled(childComplexity), true
+	case "ChannelUpstreamSettings.managementURLRevision":
+		if e.complexity.ChannelUpstreamSettings.ManagementURLRevision == nil {
+			break
+		}
+
+		return e.complexity.ChannelUpstreamSettings.ManagementURLRevision(childComplexity), true
+	case "ChannelUpstreamSettings.newAPIManagementURL":
+		if e.complexity.ChannelUpstreamSettings.NewAPIManagementURL == nil {
+			break
+		}
+
+		return e.complexity.ChannelUpstreamSettings.NewAPIManagementURL(childComplexity), true
 	case "ChannelUpstreamSettings.refreshIntervalMinutes":
 		if e.complexity.ChannelUpstreamSettings.RefreshIntervalMinutes == nil {
 			break
@@ -11923,6 +11939,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Mutation.SetChannelKeySessionReuse(childComplexity, args["channelId"].(objects.GUID), args["enabled"].(bool)), true
+	case "Mutation.setChannelNewAPIManagementURL":
+		if e.complexity.Mutation.SetChannelNewAPIManagementURL == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_setChannelNewAPIManagementURL_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.complexity.Mutation.SetChannelNewAPIManagementURL(childComplexity, args["channelId"].(objects.GUID), args["url"].(string)), true
 	case "Mutation.setCleanupTaskPaused":
 		if e.complexity.Mutation.SetCleanupTaskPaused == nil {
 			break
@@ -22704,6 +22731,22 @@ func (ec *executionContext) field_Mutation_setChannelKeySessionReuse_args(ctx co
 		return nil, err
 	}
 	args["enabled"] = arg1
+	return args, nil
+}
+
+func (ec *executionContext) field_Mutation_setChannelNewAPIManagementURL_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "channelId", ec.unmarshalNID2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐGUID)
+	if err != nil {
+		return nil, err
+	}
+	args["channelId"] = arg0
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "url", ec.unmarshalNString2string)
+	if err != nil {
+		return nil, err
+	}
+	args["url"] = arg1
 	return args, nil
 }
 
@@ -40040,6 +40083,10 @@ func (ec *executionContext) fieldContext_ChannelSettings_upstream(_ context.Cont
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "managementURLRevision":
+				return ec.fieldContext_ChannelUpstreamSettings_managementURLRevision(ctx, field)
+			case "newAPIManagementURL":
+				return ec.fieldContext_ChannelUpstreamSettings_newAPIManagementURL(ctx, field)
 			case "enabled":
 				return ec.fieldContext_ChannelUpstreamSettings_enabled(ctx, field)
 			case "refreshIntervalMinutes":
@@ -43352,6 +43399,64 @@ func (ec *executionContext) fieldContext_ChannelUpstreamKeyState_applied(_ conte
 	return fc, nil
 }
 
+func (ec *executionContext) _ChannelUpstreamSettings_managementURLRevision(ctx context.Context, field graphql.CollectedField, obj *objects.ChannelUpstreamSettings) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelUpstreamSettings_managementURLRevision,
+		func(ctx context.Context) (any, error) {
+			return obj.ManagementURLRevision, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelUpstreamSettings_managementURLRevision(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelUpstreamSettings",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelUpstreamSettings_newAPIManagementURL(ctx context.Context, field graphql.CollectedField, obj *objects.ChannelUpstreamSettings) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelUpstreamSettings_newAPIManagementURL,
+		func(ctx context.Context) (any, error) {
+			return obj.NewAPIManagementURL, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelUpstreamSettings_newAPIManagementURL(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelUpstreamSettings",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _ChannelUpstreamSettings_enabled(ctx context.Context, field graphql.CollectedField, obj *objects.ChannelUpstreamSettings) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -43521,6 +43626,10 @@ func (ec *executionContext) fieldContext_ChannelUpstreamState_settings(_ context
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "managementURLRevision":
+				return ec.fieldContext_ChannelUpstreamSettings_managementURLRevision(ctx, field)
+			case "newAPIManagementURL":
+				return ec.fieldContext_ChannelUpstreamSettings_newAPIManagementURL(ctx, field)
 			case "enabled":
 				return ec.fieldContext_ChannelUpstreamSettings_enabled(ctx, field)
 			case "refreshIntervalMinutes":
@@ -66995,6 +67104,67 @@ func (ec *executionContext) fieldContext_Mutation_updateChannelCostMultiplier(ct
 	}()
 	ctx = graphql.WithFieldContext(ctx, fc)
 	if fc.Args, err = ec.field_Mutation_updateChannelCostMultiplier_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Mutation_setChannelNewAPIManagementURL(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Mutation_setChannelNewAPIManagementURL,
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.resolvers.Mutation().SetChannelNewAPIManagementURL(ctx, fc.Args["channelId"].(objects.GUID), fc.Args["url"].(string))
+		},
+		nil,
+		ec.marshalNChannelUpstreamState2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐChannelUpstreamState,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Mutation_setChannelNewAPIManagementURL(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Mutation",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "enabledCredentialCount":
+				return ec.fieldContext_ChannelUpstreamState_enabledCredentialCount(ctx, field)
+			case "channelId":
+				return ec.fieldContext_ChannelUpstreamState_channelId(ctx, field)
+			case "settings":
+				return ec.fieldContext_ChannelUpstreamState_settings(ctx, field)
+			case "manualMultiplier":
+				return ec.fieldContext_ChannelUpstreamState_manualMultiplier(ctx, field)
+			case "provider":
+				return ec.fieldContext_ChannelUpstreamState_provider(ctx, field)
+			case "accounts":
+				return ec.fieldContext_ChannelUpstreamState_accounts(ctx, field)
+			case "balanceSummary":
+				return ec.fieldContext_ChannelUpstreamState_balanceSummary(ctx, field)
+			case "keySessionReuse":
+				return ec.fieldContext_ChannelUpstreamState_keySessionReuse(ctx, field)
+			case "keys":
+				return ec.fieldContext_ChannelUpstreamState_keys(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type ChannelUpstreamState", field.Name)
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_setChannelNewAPIManagementURL_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
 		ec.Error(ctx, err)
 		return fc, err
 	}
@@ -150674,6 +150844,16 @@ func (ec *executionContext) _ChannelUpstreamSettings(ctx context.Context, sel as
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("ChannelUpstreamSettings")
+		case "managementURLRevision":
+			out.Values[i] = ec._ChannelUpstreamSettings_managementURLRevision(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "newAPIManagementURL":
+			out.Values[i] = ec._ChannelUpstreamSettings_newAPIManagementURL(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "enabled":
 			out.Values[i] = ec._ChannelUpstreamSettings_enabled(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -157560,6 +157740,13 @@ func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet)
 		case "updateChannelCostMultiplier":
 			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
 				return ec._Mutation_updateChannelCostMultiplier(ctx, field)
+			})
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "setChannelNewAPIManagementURL":
+			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
+				return ec._Mutation_setChannelNewAPIManagementURL(ctx, field)
 			})
 			if out.Values[i] == graphql.Null {
 				out.Invalids++

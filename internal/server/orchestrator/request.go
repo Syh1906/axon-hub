@@ -257,6 +257,9 @@ func (m *persistRequestMiddleware) OnInboundRawResponse(ctx context.Context, htt
 	}
 
 	err := state.RequestService.UpdateRequestFinalized(persistCtx, state.Request, request.StatusCompleted, llmResp.ID, respBody, metrics)
+	if turn := geminiTurnFrom(ctx); err == nil && turn != nil && state.RequestExec != nil {
+		turn.remember(state.RequestExec.ChannelID, respBody)
+	}
 	if err != nil {
 		log.Warn(persistCtx, "Failed to update request status to completed", log.Cause(err))
 	}

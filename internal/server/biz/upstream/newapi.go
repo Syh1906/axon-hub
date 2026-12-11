@@ -126,7 +126,7 @@ func (s *Session) parseNewAPIAccount(response map[string]any, token string, acco
 }
 
 func (c *Client) VerifyAccount(ctx context.Context, token string, accountID int, key string) *objects.UpstreamAccountVerification {
-	session := &Session{Client: c}
+	session := c.NewSession(objects.UpstreamProviderNewAPI, nil)
 	response, err := session.readNewAPIAccount(ctx, token, accountID, key)
 	var account *NewAPIAccount
 	if err == nil {

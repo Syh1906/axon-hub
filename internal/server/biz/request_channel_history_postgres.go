@@ -59,7 +59,7 @@ func requestSessionHistoryPostgresQuery(q *sql.Selector) {
 	previousChannelID := previous.C("previous_channel")
 	state := dialect.SelectExpr(requestChannelSessionState(previousChannelID, channel,
 		sql.And(sql.NotNull(previousChannelID), sql.Exists(usedBefore)))).From(previous)
-	q.Select(q.C(requestexecution.FieldID)).AppendSelectExprAs(sql.ExprFunc(func(b *sql.Builder) {
+	q.Select(q.C(requestexecution.FieldID)).AppendSelectExprAs(channelSessionForRequest(current, q.C(requestexecution.FieldSelection), sql.ExprFunc(func(b *sql.Builder) {
 		b.Wrap(func(b *sql.Builder) { b.Join(state) })
-	}), "session_state")
+	})), "session_state")
 }

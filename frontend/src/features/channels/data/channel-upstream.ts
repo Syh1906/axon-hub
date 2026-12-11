@@ -23,7 +23,7 @@ const balanceFields = 'kind amount used limit unlimited currency unit accountRef
 export const upstreamStateFields = `channelId provider manualMultiplier keySessionReuse
   accounts { ref name provider accountId hasToken verifiedAt keyCount complete updatedAt balanceErrorCode autoCreated balances { ${balanceFields} } balance { ${balanceFields} } }
   balanceSummary { accountCount knownAccountCount unassignedKeyCount complete balances { ${balanceFields} } }
-  settings { enabled costMode refreshIntervalMinutes }
+  settings { enabled costMode refreshIntervalMinutes newAPIManagementURL managementURLRevision }
   keys { keyRef label remark accountRef priority disabled upstreamMultiplier applied { value source provider observedAt }
     snapshot { provider balanceState rateState balanceErrorCode rateErrorCode balanceUpdatedAt balanceCheckedAt rateCheckedAt nextBalanceCheckAt nextRateCheckAt
       balances { ${balanceFields} } account { accountId updatedAt balance { ${balanceFields} }
@@ -103,9 +103,9 @@ export function useRefreshChannelUpstreams() {
         };
       });
     },
-    onSuccess: async ({ channels, failed, refreshed, issues }, variables) => {
-      if (variables.reuseSnapshot && !refreshed && !failed) return;
-      await publishUpstreamStates(queryClient, channels);
+    onSuccess: async ({ channels, failed, refreshed, issues, superseded }, variables) => {
+      if (variables.reuseSnapshot && !refreshed && !failed && !superseded?.size) return;
+      if (!(await publishUpstreamStates(queryClient, channels, { superseded }))) return;
       if (failed && !variables.silent) {
         toast.warning(t('channels.upstream.incomplete', {
           items: issues.map((issue) => t(`channels.upstream.issue.${issue}`)).join(t('channels.upstream.issueSeparator')),

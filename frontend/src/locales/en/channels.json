@@ -1,4 +1,13 @@
 {
+  "channels.accounts.invalidCredentials": "Account verification failed. Check the account ID and account access token.",
+  "channels.accounts.managementURL": "New API management URL",
+  "channels.accounts.managementURLDefault": "Channel URL · {{url}}",
+  "channels.accounts.managementURLHint": "All New API accounts on this channel share this URL. Account tokens and API keys are sent here for balance and rate queries. Leave blank to use the channel URL.",
+  "channels.accounts.modelRequestURL": "Model request URL · {{url}}",
+  "channels.accounts.editAddress": "Edit address",
+  "channels.accounts.saveAddress": "Save address",
+  "channels.accounts.invalidManagementURL": "Enter an HTTP or HTTPS address without credentials, a query or a fragment.",
+  "channels.accounts.managementURLNotFound": "The account endpoint was not found at the current management URL.",
   "channels.requestSettings.requestTier": "Request tier (Responses)",
   "channels.requestSettings.forceTier": "Force a tier",
   "channels.requestSettings.legacyTier": "This channel uses legacy pass-through. Saving applies the selected tier policy after any request body overrides.",

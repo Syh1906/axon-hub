@@ -520,6 +520,9 @@ func (ts *InboundPersistentStream) _persistResponse(ctx context.Context, respons
 		log.Warn(ctx, "Failed to update finalized request", log.Cause(err), log.Any("status", status))
 	}
 	if status == request.StatusCompleted {
+		if turn := geminiTurnFrom(ctx); err == nil && turn != nil && ts.requestExec != nil {
+			turn.remember(ts.requestExec.ChannelID, responseBody)
+		}
 		publishRequestCompleted(ctx, ts.state, meta.Usage, true, metrics)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,12 +19,110 @@ import (
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/channelupstreamstatus"
 	"github.com/looplj/axonhub/internal/ent/enttest"
-	"github.com/looplj/axonhub/internal/ent/hook"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/biz/upstream"
 	"github.com/looplj/axonhub/internal/server/middleware"
 )
+
+func TestUpstreamRefreshDiscardsReplacedManagementAddress(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	newProvider := func(balance int, wait bool) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/status":
+				if wait {
+					close(started)
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				fmt.Fprint(w, `{"success":true,"data":{"quota_per_unit":1,"quota_display_type":"USD"}}`)
+			case "/api/usage/token/":
+				fmt.Fprintf(w, `{"success":true,"data":{"object":"token_usage","total_available":%d,"total_granted":%d,"total_used":0}}`, balance, balance)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+	}
+	oldAddress, newAddress := newProvider(10, true), newProvider(20, false)
+	defer oldAddress.Close()
+	defer newAddress.Close()
+	db := enttest.NewEntClient(t, "sqlite3", "file:refresh-management-address?mode=memory&cache=shared&_fk=0")
+	defer db.Close()
+	ctx := authz.WithTestBypass(context.Background())
+	const key = "fixture-management-key"
+	ch := db.Channel.Create().SetName("management-address").SetType("gemini").SetBaseURL(oldAddress.URL).
+		SetCredentials(objects.ChannelCredentials{APIKeys: []string{key}}).SetSupportedModels([]string{"model"}).SetDefaultTestModel("model").
+		SetSettings(&objects.ChannelSettings{Upstream: &objects.ChannelUpstreamSettings{NewAPIManagementURL: oldAddress.URL}}).SaveX(ctx)
+	oldWorker, newWorker := biz.NewChannelServiceForTest(db), biz.NewChannelServiceForTest(db)
+	defer oldWorker.Stop()
+	defer newWorker.Stop()
+	defer unblock()
+	h := NewGraphqlHandlers(Dependencies{Ent: db, ChannelService: oldWorker})
+	gql := client.New(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.Graphql.ServeHTTP(w, r.WithContext(authz.WithTestBypass(r.Context())))
+	}))
+	var response struct {
+		RefreshChannelUpstreams struct {
+			Refreshed, Skipped, Failed int
+			Channels                   []struct {
+				Settings struct {
+					NewAPIManagementURL   string
+					ManagementURLRevision int
+				}
+				Keys []struct {
+					Snapshot struct{ Balances []struct{ Amount float64 } }
+				}
+			}
+		}
+	}
+	keyRef := upstream.KeyRef(key)
+	id := fmt.Sprintf("gid://axonhub/Channel/%d", ch.ID)
+	done := make(chan error, 1)
+	go func() {
+		done <- gql.Post(`mutation($id: ID!, $key: String!) {
+			refreshChannelUpstreams(channelIds: [$id], keyRef: $key, force: true, includeDisabled: true) {
+				refreshed skipped failed channels { settings { newAPIManagementURL managementURLRevision } keys { snapshot { balances { amount } } } }
+			}
+		}`, &response, client.Var("id", id), client.Var("key", keyRef))
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("refresh ended before contacting the old address: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("refresh did not contact the old address")
+	}
+	var saved struct {
+		SetChannelNewAPIManagementURL struct {
+			Settings struct{ ManagementURLRevision int }
+		}
+	}
+	require.NoError(t, gql.Post(`mutation($id: ID!, $url: String!) {
+		setChannelNewAPIManagementURL(channelId: $id, url: $url) { settings { managementURLRevision } }
+	}`, &saved, client.Var("id", id), client.Var("url", newAddress.URL)))
+	require.Equal(t, 1, saved.SetChannelNewAPIManagementURL.Settings.ManagementURLRevision)
+	fresh, err := newWorker.RefreshChannelUpstreams(ctx, []int{ch.ID}, true, true, &keyRef, false)
+	require.NoError(t, err)
+	require.Equal(t, "20", fresh.Channels[0].Keys[0].Snapshot.Balances[0].Amount.String())
+	unblock()
+	require.NoError(t, <-done)
+	result := response.RefreshChannelUpstreams
+	require.Equal(t, 1, result.Skipped)
+	require.Zero(t, result.Refreshed)
+	require.Zero(t, result.Failed)
+	require.Equal(t, newAddress.URL, result.Channels[0].Settings.NewAPIManagementURL)
+	require.Equal(t, 1, result.Channels[0].Settings.ManagementURLRevision)
+	require.Equal(t, 20.0, result.Channels[0].Keys[0].Snapshot.Balances[0].Amount)
+	stored, err := newWorker.ChannelUpstreamStates(ctx, []int{ch.ID})
+	require.NoError(t, err)
+	require.Equal(t, "20", stored[0].Keys[0].Snapshot.Balances[0].Amount.String())
+}
 
 func TestUpstreamRefreshGraphQLCommitsEachKeyOutsideRequestTransaction(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,15 +147,15 @@ func TestUpstreamRefreshGraphQLCommitsEachKeyOutsideRequestTransaction(t *testin
 	keys := []string{"fixture-first", "fixture-slow", "fixture-last"}
 	ch := db.Channel.Create().SetName("refresh").SetType("openai").SetBaseURL(server.URL).
 		SetCredentials(objects.ChannelCredentials{APIKeys: keys}).SetSupportedModels([]string{"model"}).SetDefaultTestModel("model").SaveX(ctx)
-	var transactionalWrites atomic.Int32
-	db.ChannelUpstreamStatus.Use(func(next ent.Mutator) ent.Mutator {
-		return hook.ChannelUpstreamStatusFunc(func(ctx context.Context, m *ent.ChannelUpstreamStatusMutation) (ent.Value, error) {
+	var transactionalReads atomic.Int32
+	db.ChannelUpstreamStatus.Intercept(ent.InterceptFunc(func(next ent.Querier) ent.Querier {
+		return ent.QuerierFunc(func(ctx context.Context, query ent.Query) (ent.Value, error) {
 			if ent.TxFromContext(ctx) != nil {
-				transactionalWrites.Add(1)
+				transactionalReads.Add(1)
 			}
-			return next.Mutate(ctx, m)
+			return next.Query(ctx, query)
 		})
-	})
+	}))
 	svc := biz.NewChannelServiceForTest(db)
 	defer svc.Stop()
 	handler := NewGraphqlHandlers(Dependencies{Ent: db, ChannelService: svc})
@@ -82,7 +181,7 @@ func TestUpstreamRefreshGraphQLCommitsEachKeyOutsideRequestTransaction(t *testin
 			require.Zero(t, response.RefreshChannelUpstreams.Failed)
 		}
 	}
-	require.Zero(t, transactionalWrites.Load(), "external requests must not share the GraphQL transaction")
+	require.Zero(t, transactionalReads.Load(), "读取刷新前后的状态均应在请求级事务之外")
 	rows := db.ChannelUpstreamStatus.Query().Order(ent.Asc(channelupstreamstatus.FieldID)).AllX(ctx)
 	require.Len(t, rows, 3)
 	require.Equal(t, objects.UpstreamQuerySuccess, rows[0].Snapshot.RateState)

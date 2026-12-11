@@ -654,6 +654,7 @@ var pluginMutationFieldSnapshot = []string{
 	"saveProxyPreset",
 	"saveReplyRules",
 	"setChannelKeySessionReuse",
+	"setChannelNewAPIManagementURL",
 	"setCleanupTaskPaused",
 	"setPluginKV",
 	"setUpstreamAutomaticCompression",

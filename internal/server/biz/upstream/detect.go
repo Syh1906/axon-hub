@@ -22,7 +22,10 @@ func (s *Session) detectAndQuery(parent context.Context, key string, balanceDue 
 		snapshot *objects.UpstreamKeySnapshot
 		err      error
 	}
-	providers := [...]objects.UpstreamProvider{objects.UpstreamProviderNewAPI, objects.UpstreamProviderSub2API, objects.UpstreamProviderBilling}
+	providers := []objects.UpstreamProvider{objects.UpstreamProviderNewAPI, objects.UpstreamProviderSub2API, objects.UpstreamProviderBilling}
+	if s.Client.newAPI != nil {
+		providers = providers[:1]
+	}
 	results := make(chan candidate, len(providers))
 	start := func(index int) {
 		trial := s.Client.NewSession(providers[index], s.credentials)
@@ -42,7 +45,7 @@ func (s *Session) detectAndQuery(parent context.Context, key string, balanceDue 
 	const stagger = 250 * time.Millisecond
 	timer := time.NewTimer(stagger)
 	defer timer.Stop()
-	var finished [len(providers)]bool
+	finished := make([]bool, len(providers))
 	var best, recognized *candidate
 	start(0)
 	for next, pending := 1, 1; pending > 0; {

@@ -70,7 +70,7 @@ export function ChannelsUpstreamDialog({ channel, onClose }: { channel: Channel;
               <ChannelUpstreamSettingsForm channel={channel} state={state} onClose={onClose} />
             </TabsContent>
             <TabsContent value='accounts' className='min-h-0 overflow-y-auto'>
-              <ChannelAccountsPanel state={state} />
+              <ChannelAccountsPanel state={state} modelURL={channel.baseURL} />
               <DialogFooter className='bg-background sticky bottom-0 py-3'>
                 <Button variant='outline' onClick={onClose}>
                   {t('common.buttons.close')}

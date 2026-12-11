@@ -4,11 +4,28 @@ import (
 	"context"
 
 	"entgo.io/ent/dialect/sql"
+	"entgo.io/ent/dialect/sql/sqljson"
 
 	"github.com/looplj/axonhub/internal/ent"
+	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/ent/requestexecution"
 	"github.com/looplj/axonhub/internal/log"
+	"github.com/looplj/axonhub/llm"
 )
+
+// Gemini requests without a trace can only identify a previous channel from
+// the history match recorded when the gateway routed that specific turn.
+func channelSessionForRequest(current *sql.SelectTable, selection string, traced sql.Querier) sql.Querier {
+	return sql.ExprFunc(func(b *sql.Builder) {
+		b.WriteString("CASE WHEN ").Join(sql.And(
+			sql.EQ(current.C(request.FieldFormat), string(llm.APIFormatGeminiContents)),
+			sql.Or(sql.IsNull(current.C(request.FieldTraceID)), sql.EQ(current.C(request.FieldTraceID), 0)),
+			sql.Or(sql.IsNull(current.C(request.FieldRoutingThreadID)), sql.EQ(current.C(request.FieldRoutingThreadID), 0)),
+		)).WriteString(" THEN COALESCE(").
+			Join(sqljson.ValuePath(selection, sqljson.Path("gemini_history_state"), sqljson.Unquote(true))).
+			WriteString(", 'unidentified') ELSE ").Join(traced).WriteString(" END")
+	})
+}
 
 // Each finished request contributes its last dispatched attempt, even if it failed.
 func RequestChannelSessions(ctx context.Context, client *ent.Client, ids []int) map[int]string {

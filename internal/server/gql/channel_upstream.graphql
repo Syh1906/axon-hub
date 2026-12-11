@@ -36,6 +36,8 @@ enum CostMultiplierSource {
 }
 
 type ChannelUpstreamSettings {
+  managementURLRevision: Int!
+  newAPIManagementURL: String!
   enabled: Boolean!
   refreshIntervalMinutes: Int!
   costMode: ChannelCostMode!
@@ -157,6 +159,7 @@ extend type Query {
 }
 
 extend type Mutation {
+  setChannelNewAPIManagementURL(channelId: ID!, url: String!): ChannelUpstreamState!
   updateChannelUpstream(channelId: ID!, input: UpdateChannelUpstreamInput!): ChannelUpstreamState!
   verifyChannelUpstreamAccount(channelId: ID!, accountToken: String, accountId: Int, accountRef: String): UpstreamAccountVerification!
   saveChannelUpstreamAccount(channelId: ID!, input: SaveChannelUpstreamAccountInput!): ChannelUpstreamState!

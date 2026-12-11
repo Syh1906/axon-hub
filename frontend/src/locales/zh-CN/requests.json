@@ -1,4 +1,6 @@
 {
+  "requests.diagnostics.sessions.unidentified": "未识别会话",
+  "requests.diagnostics.sessions.switched": "已切换渠道",
   "requests.control.interrupt.label": "中断请求",
   "requests.control.interrupt.title": "中断请求 #{{id}}？",
   "requests.control.interrupt.description": "网关将停止转发这条请求，也不会再重试。同一会话的其他请求可以继续。",

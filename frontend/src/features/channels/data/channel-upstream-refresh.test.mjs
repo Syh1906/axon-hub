@@ -35,6 +35,16 @@ const key = (id, extra = {}) => ({
 });
 const channel = (id, keys = [key('a'), key('b')]) => ({ channelId: id, settings: { enabled: true }, keys });
 
+function managementState(id, url, revision, amount) {
+  const state = channel(id);
+  const balances = amount == null ? [] : [{ kind: 'KEY', amount, unlimited: false, currency: 'USD', unit: 'USD', accountRef: '' }];
+  return {
+    ...state,
+    settings: { ...state.settings, newAPIManagementURL: url, managementURLRevision: revision },
+    keys: state.keys.map((key) => ({ ...key, snapshot: { ...key.snapshot, balances } })),
+  };
+}
+
 test('渠道余额只刷新已启用且已关联账号的 Key', async () => {
   const linked = key('active', { accountRef: 'wallet' });
   const excluded = [
@@ -129,6 +139,45 @@ test('an older in-flight read cannot replace the completed refresh', async () =>
   await reading;
   assert.equal(client.getQueryData(queryKey)[0].version, 'fresh');
   client.clear();
+});
+
+test('管理地址改回原值后，迟到的刷新不能回填旧余额，同批的其他渠道仍可更新', async () => {
+  const client = new QueryClient();
+  const single = ['channel-upstream', ['a']];
+  const page = ['channel-upstream', ['a', 'b']];
+  const old = managementState('a', 'https://a.test', 1, 10);
+  const current = managementState('a', 'https://a.test', 3, 20);
+  const other = managementState('b', '', 0, 30);
+  try {
+    client.setQueryData(single, [old]);
+    client.setQueryData(page, [old, channel('b')]);
+    await publishUpstreamStates(client, [current]);
+    await publishUpstreamStates(client, [old, other]);
+    assert.deepEqual(client.getQueryData(single), [current]);
+    assert.deepEqual(client.getQueryData(page), [current, other]);
+  } finally {
+    client.clear();
+  }
+});
+
+test('保存回包晚到时保留同版本余额，并把仍在旧地址的列表同步到新版本', async () => {
+  for (const options of [{ savedAddress: true }, { superseded: new Set(['a']) }]) {
+    const client = new QueryClient();
+    const single = ['channel-upstream', ['a']];
+    const page = ['channel-upstream', ['a', 'b']];
+    const old = managementState('a', '', 0, 10);
+    const saved = managementState('a', 'https://new.test', 1, null);
+    const fresh = managementState('a', 'https://new.test', 1, 20);
+    try {
+      client.setQueryData(single, [fresh]);
+      client.setQueryData(page, [old, channel('b')]);
+      await publishUpstreamStates(client, [saved], options);
+      assert.deepEqual(client.getQueryData(single), [fresh]);
+      assert.deepEqual(client.getQueryData(page), [fresh, channel('b')]);
+    } finally {
+      client.clear();
+    }
+  }
 });
 
 test('refresh serializes keys within a channel, limits channels to three, and continues after a failed key', async () => {
@@ -276,6 +325,34 @@ function loadRefreshMutation(client, { graphqlRequest, refreshChannelTodayUsage,
   }, exports);
   return exports.useRefreshChannelUpstreams();
 }
+
+test('旧刷新被跳过后只补上尚未收到的新地址，并保留已经刷出的新余额', async () => {
+  const old = managementState('a', '', 0, 10);
+  const changed = managementState('a', 'https://new.test', 1, null);
+  const fresh = managementState('a', 'https://new.test', 1, 20);
+  const queryKey = ['channel-upstream', ['a']];
+  for (const newerBalanceArrived of [false, true]) {
+    const client = new QueryClient();
+    let requests = 0;
+    const mutation = loadRefreshMutation(client, {
+      graphqlRequest: async () => {
+        requests++;
+        return { refreshChannelUpstreams: { channels: [changed], refreshed: 0, skipped: 1, failed: 0 } };
+      },
+    });
+    try {
+      client.setQueryData(queryKey, [old]);
+      const options = { channelIds: ['a'], reuseSnapshot: true, silent: true };
+      const result = await mutation.mutationFn(options);
+      if (newerBalanceArrived) await publishUpstreamStates(client, [fresh]);
+      await mutation.onSuccess(result, options);
+      assert.equal(requests, 1);
+      assert.deepEqual(client.getQueryData(queryKey), [newerBalanceArrived ? fresh : changed]);
+    } finally {
+      client.clear();
+    }
+  }
+});
 
 test('the actual refresh hook reads new keys for manual work and reuses snapshots only when explicitly requested', async () => {
   const client = new QueryClient();

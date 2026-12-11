@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"entgo.io/ent/dialect"
+	"entgo.io/ent/dialect/sql"
 	"github.com/samber/lo"
 
 	"github.com/looplj/axonhub/internal/authz"
@@ -68,6 +70,7 @@ func (svc *ChannelService) refreshChannelUpstream(ctx context.Context, id int, f
 	}
 	sessions := make(map[string]*upstream.Session)
 	refreshed := false
+	var latestChannel *ent.Channel
 	for _, item := range state.Keys {
 		if (keyRef != "" && item.KeyRef != keyRef) || (item.Disabled && keyRef == "") {
 			continue
@@ -116,23 +119,57 @@ func (svc *ChannelService) refreshChannelUpstream(ctx context.Context, id int, f
 		}
 		snapshot := session.Query(queryCtx, keys[item.KeyRef], item.Snapshot, balanceDue, rateDue, time.Duration(state.Settings.RefreshIntervalMinutes)*time.Minute)
 		cancel()
-		ch, err = svc.ensureDefaultUpstreamAccount(ctx, ch, snapshot, item.KeyRef)
+		var saved bool
+		latestChannel, saved, err = svc.saveCurrentUpstreamSnapshot(ctx, ch, item.KeyRef, snapshot)
 		if err != nil {
-			return nil, refreshed, fmt.Errorf("initialize default upstream account: %w", err)
+			return nil, refreshed, err
 		}
-		if err := svc.entFromContext(ctx).ChannelUpstreamStatus.Create().SetChannelID(ch.ID).SetKeyFingerprint(item.KeyRef).
-			SetConfigFingerprint(upstreamConfigFingerprint(ch, item.KeyRef)).SetSnapshot(snapshot).
-			OnConflictColumns(channelupstreamstatus.FieldChannelID, channelupstreamstatus.FieldKeyFingerprint).
-			UpdateNewValues().Exec(ctx); err != nil {
-			return nil, refreshed, fmt.Errorf("save upstream snapshot: %w", err)
+		if latestChannel.Settings.UpstreamSettings().ManagementURLRevision != state.Settings.ManagementURLRevision {
+			refreshed = false
+			break
 		}
-		refreshed = true
+		refreshed = refreshed || saved
 	}
-	if !refreshed {
+	if latestChannel == nil {
 		return state, false, nil
 	}
-	state, err = svc.upstreamState(ctx, ch)
+	state, err = svc.upstreamState(ctx, latestChannel)
 	return state, refreshed, err
+}
+
+func (svc *ChannelService) saveCurrentUpstreamSnapshot(ctx context.Context, queried *ent.Channel, keyRef string, snapshot *objects.UpstreamKeySnapshot) (*ent.Channel, bool, error) {
+	var current *ent.Channel
+	var saved bool
+	// 上游返回后才锁定渠道，使地址修改和快照写入按数据库中的提交顺序生效。
+	err := svc.RunInTransaction(ctx, func(ctx context.Context) error {
+		db := svc.entFromContext(ctx)
+		query := db.Channel.Query().Where(channel.IDEQ(queried.ID))
+		if db.Driver().Dialect() != dialect.SQLite {
+			query.Unique(false).Modify(func(q *sql.Selector) { q.ForUpdate() })
+		}
+		var err error
+		current, err = authz.RunWithScopeDecision(ctx, scopes.ScopeWriteChannels, query.Only)
+		if err != nil {
+			return err
+		}
+		if upstreamConfigFingerprint(current, keyRef) != upstreamConfigFingerprint(queried, keyRef) {
+			return nil
+		}
+		current, err = svc.ensureDefaultUpstreamAccount(ctx, current, snapshot, keyRef)
+		if err != nil {
+			return fmt.Errorf("initialize default upstream account: %w", err)
+		}
+		err = db.ChannelUpstreamStatus.Create().SetChannelID(current.ID).SetKeyFingerprint(keyRef).
+			SetConfigFingerprint(upstreamConfigFingerprint(current, keyRef)).SetSnapshot(snapshot).
+			OnConflictColumns(channelupstreamstatus.FieldChannelID, channelupstreamstatus.FieldKeyFingerprint).
+			UpdateNewValues().Exec(ctx)
+		if err != nil {
+			return fmt.Errorf("save upstream snapshot: %w", err)
+		}
+		saved = true
+		return nil
+	})
+	return current, saved, err
 }
 
 func (svc *ChannelService) RefreshChannelUpstreams(ctx context.Context, ids []int, force, includeDisabled bool, keyRef *string, assignedOnly bool) (*objects.RefreshChannelUpstreamsResult, error) {

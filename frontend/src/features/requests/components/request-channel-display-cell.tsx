@@ -1,4 +1,4 @@
-import { CirclePlus, Link2, RotateCcw } from 'lucide-react';
+import { ArrowRightLeft, CircleHelp, CirclePlus, Link2, RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -38,6 +38,8 @@ export function RequestChannelDisplayCell({
           aria-label={onOpen ? t('requests.diagnostics.openRouting', { name }) : `${t('requests.columns.channel')}: ${name}`}
         >
           <span className='flex w-full items-center gap-1.5'>
+            {state === 'unidentified' && <CircleHelp aria-label={sessionLabel} className='text-muted-foreground size-4 shrink-0' />}
+            {state === 'switched' && <ArrowRightLeft aria-label={sessionLabel} className='text-muted-foreground size-4 shrink-0' />}
             {state === 'new' && <CirclePlus className='size-4 shrink-0 text-emerald-600 dark:text-emerald-400' />}
             {state === 'reused' && <Link2 className='size-4 shrink-0 text-violet-600 dark:text-violet-400' />}
             {state === 'returned' && <RotateCcw className='text-primary size-4 shrink-0' />}

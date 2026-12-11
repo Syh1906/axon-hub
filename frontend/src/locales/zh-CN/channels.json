@@ -1,4 +1,13 @@
 {
+  "channels.accounts.invalidCredentials": "账号验证失败，请核对账号 ID 和账号访问令牌。",
+  "channels.accounts.managementURL": "New API 管理地址",
+  "channels.accounts.managementURLDefault": "使用渠道地址 · {{url}}",
+  "channels.accounts.managementURLHint": "此渠道的所有 New API 账号共用。查询余额和倍率时，账号令牌和 API Key 会发往此地址。留空时使用渠道地址。",
+  "channels.accounts.modelRequestURL": "模型请求地址 · {{url}}",
+  "channels.accounts.editAddress": "修改地址",
+  "channels.accounts.saveAddress": "保存地址",
+  "channels.accounts.invalidManagementURL": "请输入 HTTP 或 HTTPS 地址，去掉用户名、密码、查询参数和片段。",
+  "channels.accounts.managementURLNotFound": "当前管理地址未找到 New API 账号接口。",
   "channels.requestSettings.requestTier": "请求档位（Responses）",
   "channels.requestSettings.forceTier": "强制指定档位",
   "channels.requestSettings.legacyTier": "当前沿用旧「不覆写」设置，保存后将按这里选择的档位处理，并优先于通用请求体覆写。",

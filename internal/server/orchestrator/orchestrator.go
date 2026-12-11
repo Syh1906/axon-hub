@@ -89,6 +89,7 @@ func NewChatCompletionOrchestrator(
 	sessions.save = requestService.SaveResponsesContext
 	sessions.known = requestService.HasCompletedResponsesOrigin
 	return &ChatCompletionOrchestrator{
+		geminiHistory:      new(geminiHistory),
 		firstContentRoutes: new(firstContentRoutes),
 		compactionCooldown: new(compactionCooldown),
 		Inbound:            inbound,
@@ -125,6 +126,7 @@ func NewChatCompletionOrchestrator(
 }
 
 type ChatCompletionOrchestrator struct {
+	geminiHistory      *geminiHistory
 	compactionCooldown *compactionCooldown
 	firstContentRoutes *firstContentRoutes
 	Inbound            transformer.Inbound
@@ -300,6 +302,11 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 		Proxy:                 processor.proxy,
 		CurrentCandidateIndex: 0,
 		EventBus:              processor.EventBus,
+	}
+	if processor.geminiHistory != nil && contexts.StreamFormat(ctx) == llm.APIFormatGeminiContents && currentWSProbe(ctx) == nil {
+		if turn := processor.geminiHistory.begin(ctx, request); turn != nil {
+			ctx = context.WithValue(ctx, geminiTurnKey{}, turn)
+		}
 	}
 	if state.routeHistory != nil && processor.RequestService != nil && !state.titleTask && currentWSProbe(ctx) == nil {
 		ctx = context.WithValue(ctx, firstContentStateKey{}, state)

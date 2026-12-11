@@ -61,6 +61,12 @@ func (s *LoadBalancedSelector) healthGateSessionDecision(ctx context.Context, mo
 		return d, true
 	}
 	d.threadID, d.traceID = contexts.RoutingSessionIDs(ctx)
+	if d.threadID == 0 && d.traceID == 0 {
+		if turn := geminiTurnFrom(ctx); turn != nil && turn.previousChannel != 0 {
+			d.owner.ChannelID, d.found = turn.previousChannel, true
+			return d, false
+		}
+	}
 	provider, ok := s.previousChannelProvider.(healthGateSessionOwnerProvider)
 	if !ok || provider == nil {
 		return d, s.previousChannelProvider == nil

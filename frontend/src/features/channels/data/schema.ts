@@ -51,7 +51,13 @@ export const channelUpstreamStateSchema = z.object({
   }),
   keySessionReuse: z.boolean(),
   manualMultiplier: decimal,
-  settings: z.object({ enabled: z.boolean(), costMode: z.enum(['MANUAL', 'UPSTREAM']), refreshIntervalMinutes: z.number() }),
+  settings: z.object({
+    enabled: z.boolean(),
+    costMode: z.enum(['MANUAL', 'UPSTREAM']),
+    refreshIntervalMinutes: z.number(),
+    newAPIManagementURL: z.string().default(''),
+    managementURLRevision: z.number().int().nonnegative().default(0),
+  }),
   keys: z.array(
     z.object({
       keyRef: z.string(),
@@ -91,7 +97,7 @@ export const channelUpstreamStateSchema = z.object({
 export type ChannelUpstreamState = z.infer<typeof channelUpstreamStateSchema>;
 export type UpstreamKey = ChannelUpstreamState['keys'][number];
 export type UpstreamBalance = z.infer<typeof balanceSchema>;
-export type UpstreamInput = ChannelUpstreamState['settings'] & {
+export type UpstreamInput = Pick<ChannelUpstreamState['settings'], 'enabled' | 'refreshIntervalMinutes' | 'costMode'> & {
   manualMultiplier: string;
 };
 

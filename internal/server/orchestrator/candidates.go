@@ -903,6 +903,14 @@ func (s *LoadBalancedSelector) selectTraceStickyCandidate(ctx context.Context, c
 	}
 	state := "new"
 	threadID, traceID := contexts.RoutingSessionIDs(ctx)
+	if threadID == 0 && traceID == 0 {
+		if turn := geminiTurnFrom(ctx); turn != nil && turn.previousChannel != 0 {
+			if selected, remaining := extractStickyCandidate(candidates, turn.previousChannel); selected != nil {
+				return selected, remaining, "reused"
+			}
+			return nil, candidates, "switched"
+		}
+	}
 	if traceID != 0 {
 		id, err := s.previousChannelProvider.GetPreviousChannelID(ctx, traceID)
 		if err != nil {

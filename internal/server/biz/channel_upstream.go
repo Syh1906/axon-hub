@@ -32,13 +32,16 @@ func upstreamConfigFingerprint(ch *ent.Channel, keyRef string) string {
 	if account != nil {
 		token, accountID, provider = account.AccountToken, account.AccountID, account.Provider
 	}
+	config := ch.Settings.UpstreamSettings()
 	data, _ := json.Marshal(struct {
-		BaseURL    string
-		AccountRef string
-		Token      string
-		AccountID  int
-		Provider   objects.UpstreamProvider
-	}{ch.BaseURL, accountRef, token, accountID, provider})
+		BaseURL               string
+		AccountRef            string
+		Token                 string
+		AccountID             int
+		Provider              objects.UpstreamProvider
+		NewAPIManagementURL   string `json:",omitempty"`
+		ManagementURLRevision int    `json:",omitempty"`
+	}{ch.BaseURL, accountRef, token, accountID, provider, config.NewAPIManagementURL, config.ManagementURLRevision})
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
 }
@@ -210,7 +213,54 @@ func (svc *ChannelService) upstreamClient(ch *ent.Channel) (*upstream.Client, er
 	if ch.Settings != nil && ch.Settings.Proxy != nil {
 		client = client.WithProxy(ch.Settings.Proxy)
 	}
-	return upstream.NewClient(client, ch.BaseURL)
+	base, err := upstream.NewClient(client, ch.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	return base.WithNewAPIManagementURL(ch.Settings.UpstreamSettings().NewAPIManagementURL)
+}
+
+func (svc *ChannelService) SetChannelNewAPIManagementURL(ctx context.Context, id int, value string) (*objects.ChannelUpstreamState, error) {
+	ch, err := svc.upstreamChannel(ctx, id, scopes.ScopeWriteChannels)
+	if err != nil {
+		return nil, err
+	}
+	base, err := upstream.ParseNewAPIManagementURL(value)
+	if err != nil {
+		return nil, err
+	}
+	address := ""
+	if base != nil {
+		address = base.String()
+	}
+	config := ch.Settings.UpstreamSettings()
+	if address == config.NewAPIManagementURL {
+		return svc.upstreamState(ctx, ch)
+	}
+	settings := objects.ChannelSettings{}
+	if ch.Settings != nil {
+		settings = *ch.Settings
+	}
+	config.NewAPIManagementURL = address
+	config.ManagementURLRevision++
+	settings.Upstream = &config
+	update := svc.entFromContext(ctx).Channel.UpdateOneID(id).Where(channel.UpdatedAtEQ(ch.UpdatedAt)).SetSettings(&settings)
+	if ch.UpstreamCredentials != nil {
+		credentials := *ch.UpstreamCredentials
+		credentials.Accounts = slices.Clone(credentials.Accounts)
+		for i := range credentials.Accounts {
+			if credentials.Accounts[i].Provider == objects.UpstreamProviderNewAPI {
+				credentials.Accounts[i].VerifiedAt = nil
+			}
+		}
+		update.SetUpstreamCredentials(&credentials)
+	}
+	stored, err := update.Save(ctx)
+	if err != nil {
+		return nil, err
+	}
+	svc.reloadChannelsAfterCommit(ctx)
+	return svc.upstreamState(ctx, stored)
 }
 
 func (svc *ChannelService) VerifyChannelUpstreamAccount(ctx context.Context, id int, token *string, accountID *int, accountRef *string) (*objects.UpstreamAccountVerification, error) {
@@ -247,7 +297,17 @@ func (svc *ChannelService) VerifyChannelUpstreamAccount(ctx context.Context, id 
 	}
 	queryCtx, cancel := upstreamQueryContext(ctx)
 	defer cancel()
-	return client.VerifyAccount(queryCtx, credential.AccountToken, credential.AccountID, key), nil
+	result := client.VerifyAccount(queryCtx, credential.AccountToken, credential.AccountID, key)
+	if result.Success && accountRef != nil && token == nil && accountID == nil && credential.VerifiedAt == nil {
+		credentials := *ch.UpstreamCredentials
+		credentials.Accounts = slices.Clone(credentials.Accounts)
+		credentials.Account(*accountRef).VerifiedAt = lo.ToPtr(time.Now().UTC())
+		if err := svc.entFromContext(ctx).Channel.UpdateOneID(id).Where(channel.UpdatedAtEQ(ch.UpdatedAt)).SetUpstreamCredentials(&credentials).Exec(ctx); err != nil {
+			return nil, err
+		}
+		svc.reloadChannelsAfterCommit(ctx)
+	}
+	return result, nil
 }
 
 func (svc *ChannelService) UpdateChannelUpstream(ctx context.Context, id int, input objects.UpdateChannelUpstreamInput) (*objects.ChannelUpstreamState, error) {
@@ -280,7 +340,11 @@ func (svc *ChannelService) UpdateChannelUpstream(ctx context.Context, id int, in
 		if ch.Settings != nil {
 			settings = *ch.Settings
 		}
-		settings.Upstream = &objects.ChannelUpstreamSettings{Enabled: input.Enabled, RefreshIntervalMinutes: input.RefreshIntervalMinutes, CostMode: input.CostMode}
+		config := settings.UpstreamSettings()
+		config.Enabled = input.Enabled
+		config.RefreshIntervalMinutes = input.RefreshIntervalMinutes
+		config.CostMode = input.CostMode
+		settings.Upstream = &config
 		settings.ModelPriceMultiplier = lo.ToPtr(input.ManualMultiplier)
 		mutation := svc.entFromContext(ctx).Channel.UpdateOneID(id).Where(channel.UpdatedAtEQ(ch.UpdatedAt)).SetSettings(&settings)
 		result, err = mutation.Save(ctx)

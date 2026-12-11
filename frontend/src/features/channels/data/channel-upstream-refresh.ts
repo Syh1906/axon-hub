@@ -12,32 +12,89 @@ export function hasUsableUpstreamRate(key: UpstreamKey, now = Date.now()) {
   );
 }
 
-export async function publishUpstreamStates(client: QueryClient, channels: ChannelUpstreamState[]) {
+export async function publishUpstreamStates(
+  client: QueryClient,
+  channels: ChannelUpstreamState[],
+  options: { savedAddress?: boolean; superseded?: ReadonlySet<string> } = {}
+) {
   const states = new Map(channels.map((state) => [state.channelId, state]));
   const filters = {
     queryKey: ['channel-upstream'],
     predicate: (query: { queryKey: readonly unknown[] }) => (query.queryKey[1] as string[]).some((id) => states.has(id)),
   };
-  const queries = client.getQueryCache().findAll(filters);
+  // 保存或跳过刷新只确认地址，同版本下页面可能已读到更新的余额。
+  const keepKnownRevision = (id: string) => options.savedAddress || options.superseded?.has(id);
+  const matchingQueries = client.getQueryCache().findAll(filters);
+  const reconcileCachedRevisions = (queries: typeof matchingQueries) => {
+    const observedAt = new Map<string, number>();
+    for (const query of queries) {
+      for (const cached of (query.state.data as ChannelUpstreamState[] | undefined) ?? []) {
+        const incoming = states.get(cached.channelId);
+        if (!incoming) continue;
+        const cachedRevision = cached.settings.managementURLRevision ?? 0;
+        const incomingRevision = incoming.settings.managementURLRevision ?? 0;
+        if (cachedRevision > incomingRevision) {
+          states.delete(cached.channelId);
+        } else if (
+          cachedRevision === incomingRevision && keepKnownRevision(cached.channelId) &&
+          query.state.dataUpdatedAt >= (observedAt.get(cached.channelId) ?? 0)
+        ) {
+          states.set(cached.channelId, cached);
+          observedAt.set(cached.channelId, query.state.dataUpdatedAt);
+        }
+      }
+    }
+  };
+  reconcileCachedRevisions(matchingQueries);
+  if (!states.size) return false;
+  const rowToPublish = (incoming: ChannelUpstreamState, previous?: ChannelUpstreamState) =>
+    previous && keepKnownRevision(incoming.channelId) && previous.settings.managementURLRevision === incoming.settings.managementURLRevision
+      ? previous : incoming;
+  const queries = matchingQueries.filter((query) => {
+    const ids = query.queryKey[1] as string[];
+    if (!options.savedAddress && !options.superseded?.size) return ids.some((id) => states.has(id));
+    const rows = new Map(((query.state.data as ChannelUpstreamState[] | undefined) ?? []).map((row) => [row.channelId, row]));
+    return ids.some((id) => {
+      const incoming = states.get(id);
+      return incoming && rowToPublish(incoming, rows.get(id)) !== rows.get(id);
+    });
+  });
   const incomplete = new Set(queries.filter((query) =>
     query.state.isInvalidated || query.state.status !== 'success' || query.state.fetchStatus !== 'idle'
   ).map((query) => query.queryHash));
-  await client.cancelQueries(filters);
+  const updating = new Set(queries.map((query) => query.queryHash));
+  await client.cancelQueries({ queryKey: filters.queryKey, predicate: (query) => updating.has(query.queryHash) });
+  reconcileCachedRevisions(client.getQueryCache().findAll(filters));
+  if (!states.size) return false;
+  if (options.savedAddress) {
+    for (const state of states.values()) {
+      const key = ['channel-upstream', [state.channelId]];
+      if (!client.getQueryData(key)) client.setQueryData(key, [state]);
+    }
+  }
   for (const query of queries) {
     const ids = query.queryKey[1] as string[];
+    if (!ids.some((id) => states.has(id))) continue;
     if (ids.every((id) => states.has(id))) {
-      client.setQueryData(query.queryKey, ids.map((id) => states.get(id)!));
+      client.setQueryData<ChannelUpstreamState[]>(query.queryKey, (old) => {
+        const rows = new Map(old?.map((row) => [row.channelId, row]));
+        return ids.map((id) => rowToPublish(states.get(id)!, rows.get(id)));
+      });
       incomplete.delete(query.queryHash);
       continue;
     }
     client.setQueryData<ChannelUpstreamState[]>(query.queryKey, (old) => {
       if (!old || old.length !== ids.length) incomplete.add(query.queryHash);
-      return old?.map((row) => states.get(row.channelId) ?? row);
+      return old?.map((row) => {
+        const incoming = states.get(row.channelId);
+        return incoming ? rowToPublish(incoming, row) : row;
+      });
     }, { updatedAt: query.state.dataUpdatedAt });
   }
   if (incomplete.size) {
     await client.invalidateQueries({ queryKey: filters.queryKey, predicate: (query) => incomplete.has(query.queryHash) });
   }
+  return true;
 }
 
 export type UpstreamRefreshOptions = {
@@ -89,6 +146,7 @@ export async function refreshUpstreamChannels(
 ) {
   const issues = new Set<'balance' | 'account' | 'rate' | 'request'>();
   const result: RefreshResult = { channels: [], refreshed: 0, skipped: 0, failed: 0 };
+  const superseded = new Set<string>();
   const requested = new Set(options.channelIds);
   const targets = states.filter((state) => requested.has(state.channelId));
   let next = 0;
@@ -117,6 +175,12 @@ export async function refreshUpstreamChannels(
           try {
             const response = await refreshKey(state.channelId, key.keyRef);
             latest = response.channels[0];
+            if (latest.settings.managementURLRevision !== state.settings.managementURLRevision && response.skipped > 0) {
+              superseded.add(state.channelId);
+              refreshed = false;
+              failed = false;
+              break;
+            }
             refreshed ||= response.refreshed > 0;
             if (response.failed > 0) {
               failed = true;
@@ -149,7 +213,7 @@ export async function refreshUpstreamChannels(
   };
   await Promise.all(Array.from({ length: Math.min(3, targets.length) }, worker));
   if (result.failed && !issues.size) issues.add('request');
-  return { ...result, issues: [...issues].sort() };
+  return { ...result, superseded, issues: [...issues].sort() };
 }
 
 export function isBalanceOnlyProvider(provider: string) {

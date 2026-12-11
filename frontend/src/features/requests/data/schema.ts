@@ -16,8 +16,8 @@ export type RequestSource = z.infer<typeof requestSourceSchema>;
 export const requestExecutionStatusSchema = z.enum(['pending', 'processing', 'completed', 'failed', 'canceled']);
 export type RequestExecutionStatus = z.infer<typeof requestExecutionStatusSchema>;
 
-export function isRequestChannelSessionState(state: string | undefined): state is 'new' | 'reused' | 'returned' {
-  return state === 'new' || state === 'reused' || state === 'returned';
+export function isRequestChannelSessionState(state: string | undefined): state is 'new' | 'reused' | 'returned' | 'switched' | 'unidentified' {
+  return state === 'new' || state === 'reused' || state === 'returned' || state === 'switched' || state === 'unidentified';
 }
 
 export const executionSelectionSchema = z.object({
