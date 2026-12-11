@@ -70,7 +70,7 @@ func TestGeminiHistoryUsage(t *testing.T) {
 	router := geminiTestRouter(t, h)(api.GeminiCacheConfig{})
 	input := question
 	for _, action := range []string{"streamGenerateContent?alt=sse", "generateContent", "generateContent"} {
-		r := httptest.NewRequest("POST", "/v1beta/models/m:"+action, strings.NewReader(`{"contents":[`+input+`]}`))
+		r := httptest.NewRequest(http.MethodPost, "/v1beta/models/m:"+action, strings.NewReader(`{"contents":[`+input+`]}`))
 		r.Header.Set("X-Goog-Api-Key", h.key.Key)
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
