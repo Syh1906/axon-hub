@@ -194,8 +194,11 @@ func TestBudgetQuoteOutputLimitSources(t *testing.T) {
 		{"final output override", 128000, llm.Request{MaxTokens: lo.ToPtr(int64(4096))}, `{"max_output_tokens":32000}`, "0.03200000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			snap := &objects.RequestCostSnapshot{ModelPrice: &objects.ModelPrice{Items: []objects.ModelPriceItem{output}},
-				ModelOutputLimit: tc.modelLimit, Applied: objects.AppliedCostMultiplier{Value: decimal.NewFromInt(1)}}
+			snap := &objects.RequestCostSnapshot{
+				ModelPrice:       &objects.ModelPrice{Items: []objects.ModelPriceItem{output}},
+				ModelOutputLimit: tc.modelLimit,
+				Applied:          objects.AppliedCostMultiplier{Value: decimal.NewFromInt(1)},
+			}
 			quote, err := (&BudgetService{}).Estimate(t.Context(), &ent.RequestExecution{CostSnapshot: snap}, &tc.req, &httpclient.Request{Body: []byte(tc.body)}, 0)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, quote.String())

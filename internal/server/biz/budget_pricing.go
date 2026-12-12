@@ -40,6 +40,7 @@ func (c *budgetRequestControls) decode(body []byte, format string) error {
 	}
 	var payload struct {
 		geminiRequest
+
 		Request *geminiRequest `json:"request"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {

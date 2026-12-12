@@ -1,5 +1,9 @@
 # Fork 维护台账
 
+## rc1-fork.40 Go 安全更新
+
+[分支安全检查](https://github.com/Syh1906/axon-hub/actions/runs/48948085064)报告了 Go 标准库和网络依赖的安全问题。根模块、构建镜像、辅助工具和安全检查统一使用 [Go 1.27.5](https://go.dev/doc/devel/release#go1.27.5)，独立 llm 模块最低版本为 1.26.12。根模块、llm 与 schema 工具同步 [golang.org/x/net 0.64.0](https://pkg.go.dev/vuln/GO-2026-7052) 及其要求的依赖。同步上游时核对上述版本和两个模块的安全检查结果。
+
 ## rc1-fork.38 全历史用量和消耗累计
 
 项目用量与管理排行榜的「全部」可分别切换到后台已发布的完整榜单，默认沿用日期汇总。维护重点是补账与移组后的历史归属、累计保留、入账开销，以及翻页和导出在回退时的版本一致性。[统计维护记录](fork-maintenance-consumption.md#rc1-fork38-全历史用量和消耗累计)
