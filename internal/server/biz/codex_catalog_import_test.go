@@ -241,7 +241,7 @@ func TestOfficialCodexProfileMergesOnlyDeclaredRouteCapabilities(t *testing.T) {
 
 func TestImportedCatalogUsesModelPageAndAllVisibleRoutes(t *testing.T) {
 	const slug = "test-model"
-	profile := reasoningProfileFixture(t, slug, "low", "high")
+	profile := reasoningProfileFixture(t, slug, "low", "high", "persistent")
 	profile["input_modalities"] = []any{"text", "image", "audio"}
 	profile["supports_search_tool"] = true
 	profile["max_context_window"] = float64(96000)

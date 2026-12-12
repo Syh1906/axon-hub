@@ -203,7 +203,7 @@ func (d *codexDefinition) catalogModel(ctx context.Context, m ModelFacade, chann
 			return nil, err
 		}
 	}
-	if page := codexModelPageFields(canonical, m.ConfiguredModel); len(page) > 0 {
+	if page := codexModelPageFields(m.ConfiguredModel); len(page) > 0 {
 		canonical = maps.Clone(canonical)
 		maps.Copy(canonical, page)
 		for field := range explicit {

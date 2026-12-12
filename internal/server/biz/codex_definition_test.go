@@ -361,6 +361,8 @@ func TestCodexDefinitionLimitsAndNestedKnownFields(t *testing.T) {
 		{"model_specialty": 42}, {"auto_review_model_override": 42},
 		{"model_messages": map[string]any{"instructions_template": "fixture", "permissions": map[string]any{"read_only": 42}}},
 		{"model_messages": map[string]any{"instructions_template": "fixture", "token_budget": map[string]any{}}},
+		{"model_messages": map[string]any{"persistent_turn_budget": map[string]any{"instructions": "", "deadline_template": ""}}},
+		{"model_messages": map[string]any{"persistent_turn_budget": map[string]any{"instructions": "", "deadline_template": "", "budget_seconds": 1, "refresh_interval_seconds": -1}}},
 		{"model_messages": map[string]any{"instructions_template": "fixture", "tools": map[string]any{"history": map[string]any{"read_item": map[string]any{"description": 42}}}}},
 	} {
 		b, _ := json.Marshal(good)

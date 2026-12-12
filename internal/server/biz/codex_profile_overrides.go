@@ -89,7 +89,7 @@ func mergeCodexProfileObject(target, patch map[string]any) {
 
 // Return only declarations explicitly supplied by the outer model form.
 // In particular a blank field must not lock the corresponding catalog value.
-func codexModelPageFields(profile map[string]any, model *ent.Model) map[string]any {
+func codexModelPageFields(model *ent.Model) map[string]any {
 	fields := make(map[string]any)
 	card := model.ModelCard
 	if card != nil {
@@ -105,7 +105,6 @@ func codexModelPageFields(profile map[string]any, model *ent.Model) map[string]a
 			}
 			fields["input_modalities"] = inputs
 		}
-		applyCodexCardReasoning(fields, profile, card)
 		if card.Limit.Context > 0 {
 			fields["max_context_window"] = float64(card.Limit.Context)
 		}
@@ -142,11 +141,11 @@ func fixedCodexModelFields(saved, defaults, overrides map[string]any) (map[strin
 	return result, explicit, nil
 }
 
-func applyCodexCardReasoning(fields, base map[string]any, card *objects.ModelCard) {
+func applyCodexCardReasoning(result, base map[string]any, card *objects.ModelCard) {
 	if card.Reasoning.SupportDeclared && !card.Reasoning.Supported {
-		fields["supported_reasoning_levels"] = []any{}
-		fields["default_reasoning_level"] = nil
-		fields["supports_reasoning_effort_updates"] = false
+		result["supported_reasoning_levels"] = []any{}
+		result["default_reasoning_level"] = nil
+		result["supports_reasoning_effort_updates"] = false
 		return
 	}
 	if len(card.ReasoningEfforts) == 0 {
@@ -175,7 +174,19 @@ func applyCodexCardReasoning(fields, base map[string]any, card *objects.ModelCar
 	if byEffort["ultra"] != nil && !slices.Contains(card.ReasoningEfforts, "ultra") && slices.Contains(card.ReasoningEfforts, underlying) {
 		choices = append(choices, byEffort["ultra"])
 	}
-	fields["supported_reasoning_levels"] = choices
+	// 持续模式由 Codex 发送 disabled 和任务指令。普通推理档位不决定它是否可用。
+	if byEffort["persistent"] != nil && !slices.Contains(card.ReasoningEfforts, "persistent") {
+		available, _ := result["supported_reasoning_levels"].([]any)
+		for _, item := range available {
+			level, _ := item.(map[string]any)
+			if level["effort"] == "persistent" {
+				choices = append(choices, item)
+				break
+			}
+		}
+	}
+	result["supported_reasoning_levels"] = choices
+	result["default_reasoning_level"] = base["default_reasoning_level"]
 }
 
 func finalizeCodexModelFields(result, profile, explicit map[string]any, card *objects.ModelCard) map[string]any {
@@ -232,6 +243,9 @@ func finalizeCodexModelFields(result, profile, explicit map[string]any, card *ob
 	}
 	resolveCodexTierDefault(result, profile)
 	constrainCodexReasoningProfile(result, profile)
+	if card != nil {
+		applyCodexCardReasoning(result, profile, card)
+	}
 	clearUnavailableCodexDefaults(result)
 	if _, forceDefault := explicit["context_window"]; forceDefault {
 		if _, forceMax := explicit["max_context_window"]; !forceMax {

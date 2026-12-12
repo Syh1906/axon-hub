@@ -1,9 +1,8 @@
 package biz
 
-// Message-only wire projection of OpenAI Codex rust-v0.166.0:
-// codex-rs/protocol/src/openai_models.rs and its memento_v2,
-// incremental_tools and guardian_v2 modules. Unknown JSON fields are ignored
-// here and preserved in the original catalog map; this is not an output DTO.
+// 模型消息按 Codex rust-v0.166.0 的 codex-rs/protocol/src/openai_models.rs
+// 及其子模块校验，持续任务的时间配置按 rust-v0.177.1 校验。
+// 发布目录时使用原始字段，保留新客户端的扩展信息。
 
 import (
 	"encoding/json"
@@ -67,6 +66,7 @@ func (v *codexWireClassifierMode) UnmarshalJSON(data []byte) error {
 }
 
 type codexWireModelMessages struct {
+	PersistentTurnBudget   *codexWirePersistentTurnBudget      `json:"persistent_turn_budget"`
 	ContentFilterGuidance  *codexWireString                    `json:"content_filter_guidance"`
 	PersistentInstructions *codexWireString                    `json:"persistent_instructions"`
 	Tools                  *codexWireToolMessages              `json:"tools"`
@@ -79,6 +79,13 @@ type codexWireModelMessages struct {
 	TokenBudget            *codexWireModelTokenBudgetConfig    `json:"token_budget"`
 	GuardianV2             *codexWireGuardianV2ModelConfig     `json:"guardian_v2"`
 	ConfirmationPolicies   *codexWireConfirmationPolicies      `json:"confirmation_policies"`
+}
+
+type codexWirePersistentTurnBudget struct {
+	Instructions           *codexWireString `json:"instructions"`
+	DeadlineTemplate       *codexWireString `json:"deadline_template"`
+	BudgetSeconds          *uint32          `json:"budget_seconds"`
+	RefreshIntervalSeconds *uint32          `json:"refresh_interval_seconds"`
 }
 
 type codexWireToolMessages struct {

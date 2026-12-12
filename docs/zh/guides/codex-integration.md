@@ -162,6 +162,12 @@ AxonHub 的模型配置文件支持将请求模型映射到具体提供商模型
 
 本机以 Codex `0.166.0-alpha.6` 模拟请求时，选择 Ultra 会使用该模型的 `multi_agent_reasoning_effort` 发送请求。模型页未明确设置相关档位时，若路线 `limits` 移除了 Ultra 所用的实际档位，目录也会移除 Ultra。模型页明确设置档位时，先按模型页优先级合并，再检查 Ultra 所需的档位是否仍然可用。目录只发布模型资料中已声明且映射明确的 Ultra。这些规则同时适用于自动目录和手动定义。实际推理仍使用所选渠道的参数配置。升级客户端时应复核 Ultra 的映射。
 
+**持续模式（Persistent）** 可以和 Fast 同时使用。所选 Codex 资料在 `supported_reasoning_levels` 中声明 `persistent` 时，模型页勾选普通推理档位会保留这个选项。例如，使用本仓库的 GPT-6.3 Astra 目录时，只勾选 `high` 也可以选择“持续”。如果明确关闭推理、从手动覆盖列表中移除 `persistent`，或合并后的路线限制排除了它，客户端就看不到这个选项。旧的固定定义若没有该选项，需要更新定义或改为继承包含该选项的目录。
+
+[Codex 0.177.1 的持续模式请求](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/tests/suite/remote_models.rs#L641-L754) 使用 `reasoning.effort=disabled`，并可附带持续任务指令。若渠道按推理档位筛选或改写请求，请检查它如何处理 `disabled`。持续模式没有独立计费档，速度档位 `service_tier` 仍按原有渠道和计费配置处理。
+
+目录保留 `model_messages.persistent_instructions` 与可选的 `model_messages.persistent_turn_budget`。提供时间配置时，需包含 `instructions`、`deadline_template` 和 `budget_seconds`，可选填 `refresh_interval_seconds`。
+
 声明 `freeform` 补丁工具或 `code_mode_only` 的目录只使用支持 Responses 的可见路线，包含渠道的逐型号协议设置。实际请求携带 Responses 自定义工具或其调用历史时，也排除不能承载它的候选，防止转换时删除工具。普通无此类工具的请求沿用现有协议选择。
 
 自动结果不写入 `settings.codexCatalog`，因此新增关联、调整 Key 和客户端版本无需重新导入。有效的手动覆盖优先，清除覆盖即可恢复自动同步。在自动模式下，关联渠道及官方发布快照都没有可用完整定义时才省略该型号；全部缺失时返回 503。第三方模型仍可使用渠道资料、继承覆盖或固定完整定义。

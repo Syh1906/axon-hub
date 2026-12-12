@@ -2,6 +2,7 @@ package biz
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/looplj/axonhub/internal/contexts"
@@ -164,6 +165,70 @@ func TestCodexCatalogReasoningProfileAcrossSources(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, minimal["supported_reasoning_levels"], catalog[target]["supported_reasoning_levels"])
 			require.Equal(t, "none", catalog[target]["default_reasoning_level"])
+		})
+	}
+}
+
+func TestCodexPersistentWithModelCard(t *testing.T) {
+	const slug = "test-model"
+	profile := reasoningProfileFixture(t, slug, "medium", "xhigh", "ultra", "persistent")
+	profile["multi_agent_reasoning_effort"] = "xhigh"
+	profile["default_reasoning_level"] = "persistent"
+	profile["model_messages"] = map[string]any{
+		"persistent_instructions": "Continue the task.",
+		"persistent_turn_budget": map[string]any{
+			"instructions": "Check the deadline.", "deadline_template": "{{ deadline }}",
+			"budget_seconds": float64(86400), "refresh_interval_seconds": float64(43200),
+		},
+	}
+	levels := profile["supported_reasoning_levels"].([]any)
+	ch := &ent.Channel{ID: 1, Type: channel.TypeOpenaiResponses}
+	m := ModelFacade{ID: slug, TargetID: slug, ConfiguredModel: &ent.Model{}, Connections: []*ModelChannelConnection{
+		{Channel: ch, Models: []ChannelModelEntry{{ActualModel: slug}}},
+	}}
+	for _, source := range []string{"official_snapshot", importedCatalogKind} {
+		t.Run(source, func(t *testing.T) {
+			entry := codexModelProfile{
+				SourceKind: source, SourceModelID: slug, Model: profile, CatalogDefaults: codexRouteCapabilities(profile),
+			}
+			if source == importedCatalogKind {
+				entry.SourceSHA256 = strings.Repeat("a", 64)
+			} else {
+				entry.SnapshotVersion = "0.177.1"
+			}
+			d := codexDefinition{
+				ClientVersion: "0.177.1", Model: profile, SourceKind: source,
+				Models: map[string]codexModelProfile{slug: entry},
+			}
+			check := func(want []any, defaultEffort any) {
+				t.Helper()
+				raw, err := json.Marshal(d)
+				require.NoError(t, err)
+				saved, err := decodeCodexDefinition(raw)
+				require.NoError(t, err)
+				got, err := saved.catalogModel(t.Context(), m, catalogTestChannels(m), true)
+				require.NoError(t, err)
+				require.Equal(t, want, got["supported_reasoning_levels"])
+				require.Equal(t, defaultEffort, got["default_reasoning_level"])
+				require.Equal(t, profile["model_messages"], got["model_messages"])
+			}
+			card := &objects.ModelCard{ReasoningEfforts: []string{"medium", "xhigh"}}
+			m.ConfiguredModel.ModelCard = card
+			check(levels, "persistent")
+			card.ReasoningEfforts = []string{"medium"}
+			check([]any{levels[0], levels[3]}, "persistent")
+			d.Routes = []codexDefinitionRoute{{ChannelID: 1, ModelID: slug, Limits: map[string]any{
+				"supported_reasoning_levels": levels[:1],
+			}}}
+			check(levels[:1], nil)
+			d.Routes = nil
+			entry.Overrides = map[string]any{"supported_reasoning_levels": levels[:1]}
+			d.Models[slug] = entry
+			check(levels[:1], nil)
+			entry.Overrides = nil
+			d.Models[slug] = entry
+			card.Reasoning = objects.ModelCardReasoning{SupportDeclared: true}
+			check([]any{}, nil)
 		})
 	}
 }

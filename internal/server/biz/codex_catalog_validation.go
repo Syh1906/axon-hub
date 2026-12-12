@@ -121,6 +121,11 @@ func validateCodexWireModel(m map[string]any) error {
 		return fmt.Errorf("invalid Codex default_verbosity")
 	}
 	if known.Messages != nil {
+		if budget := known.Messages.PersistentTurnBudget; budget != nil {
+			if budget.Instructions == nil || budget.DeadlineTemplate == nil || budget.BudgetSeconds == nil {
+				return fmt.Errorf("incomplete Codex persistent_turn_budget")
+			}
+		}
 		if budget := known.Messages.TokenBudget; budget != nil {
 			if budget.ReminderThresholdTokens == nil || budget.ReminderMessageTemplate == nil || budget.GuidanceMessage == nil || budget.AutoCompactFallbackPrompt == nil || budget.AutoCompactFallbackBufferTokens == nil {
 				return fmt.Errorf("incomplete Codex model token budget")
