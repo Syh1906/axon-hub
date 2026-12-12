@@ -61,8 +61,6 @@ func Fits(limit, settled, reserved, estimate Amount) bool {
 	if limit == 0 {
 		return true
 	}
-	if settled >= limit || reserved >= limit-settled {
-		return false
-	}
-	return estimate <= limit-settled-reserved
+	available := Usage{Settled: settled, Reserved: reserved}.Available(limit)
+	return available > 0 && estimate <= available
 }

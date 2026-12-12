@@ -69,7 +69,7 @@ func TestServiceTierItemsBudgetUsesFinalOutputAndVariantPrices(t *testing.T) {
 	snap := &objects.RequestCostSnapshot{ModelPrice: &price, ModelOutputLimit: 1000000, Applied: objects.AppliedCostMultiplier{Value: decimal.NewFromInt(1)}, ServiceTier: &objects.ServiceTierEvidence{Settings: objects.ServiceTierSettings{Enabled: true, Basis: objects.ServiceTierBasisClient}, Client: "fast"}}
 	estimate, err := (&BudgetService{}).Estimate(context.Background(), &ent.RequestExecution{CostSnapshot: snap}, &llm.Request{}, nil, 0)
 	require.NoError(t, err)
-	require.Equal(t, int64(2500000000), int64(estimate))
+	require.Equal(t, "0.20480000", estimate.String())
 	price.Items = []objects.ModelPriceItem{{ItemCode: objects.PriceItemCodeWriteCachedTokens, Pricing: objects.Pricing{Mode: objects.PricingModeUsagePerUnit, UsagePerUnit: lo.ToPtr(decimal.NewFromInt(2))}, PromptWriteCacheVariants: []objects.PromptWriteCacheVariant{{VariantCode: objects.PromptWriteCacheVariantCode1Hour, Pricing: objects.Pricing{Mode: objects.PricingModeUsagePerUnit, UsagePerUnit: lo.ToPtr(decimal.NewFromInt(4))}}}}}
 	price.ServiceTiers.Fast = &objects.ServiceTierPrice{Source: objects.ServiceTierPriceCustom, Multiplier: lo.ToPtr(decimal.NewFromInt(1)), Items: []objects.ServiceTierItemRule{
 		{ItemCode: objects.PriceItemCodeWriteCachedTokens, VariantCode: objects.PromptWriteCacheVariantCode5Min, Method: objects.ServiceTierItemMultiplier, Value: lo.ToPtr(decimal.NewFromInt(10))},

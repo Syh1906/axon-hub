@@ -21,7 +21,7 @@ func TestEveryConfiguredWindowAndGroupRemainConstraints(t *testing.T) {
 	require.Nil(t, blocked)
 	blocked, err = Check(now, "group", group, groupUsage, 40)
 	require.NoError(t, err)
-	require.Equal(t, &Blocked{Scope: "group", Period: Daily, Reason: "insufficient_budget"}, blocked)
+	require.Equal(t, &Blocked{Scope: "group", Period: Daily, Reason: "insufficient_budget", Available: 30}, blocked)
 	keyUsage[Monthly] = Usage{Settled: 400}
 	blocked, err = Check(now, "key", key, keyUsage, 1)
 	require.NoError(t, err)

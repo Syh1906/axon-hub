@@ -146,7 +146,8 @@ func TestGroupWindowGrant(t *testing.T) {
 			require.True(t, until.Equal(*empty.NextGrantExpiry))
 			post(3, "40")
 			require.Equal(t, "60.00000000", weekly(load()).Available)
-			require.Error(t, f.service.Reserve(f.ctx, f.key.ProjectID, f.key.ID, 4, 4, budgetAmount(t, "61"), nil))
+			err = f.service.Reserve(f.ctx, f.key.ProjectID, f.key.ID, 4, 4, budgetAmount(t, "61"), nil)
+			require.ErrorContains(t, err, "estimated cost 61.00000000 exceeds available budget 60.00000000")
 			summary, err := f.admin.groupBudgetViews(f.ctx, f.key.ProjectID, []int{f.group.ID}, time.Now().UTC())
 			require.NoError(t, err)
 			require.Equal(t, w.Limit, weekly(summary[f.group.ID]).Limit)
@@ -200,6 +201,9 @@ func TestBudgetAtomicAdmissionAndIdempotentSettlement(t *testing.T) {
 	var denied *BudgetDenied
 	require.ErrorAs(t, err, &denied)
 	require.Equal(t, "group", denied.Scope)
+	require.True(t, denied.CandidateOnly)
+	require.ErrorContains(t, err, "estimated cost 3.00000000 exceeds available budget 2.00000000")
+	require.ErrorContains(t, err, "3.00000000 reserved")
 	require.Equal(t, 1, f.db.BudgetCharge.Query().CountX(f.ctx))
 	for _, a := range f.db.BudgetAccount.Query().AllX(f.ctx) {
 		require.Equal(t, int64(estimate), a.Reserved)
@@ -355,6 +359,8 @@ func TestBudgetConcurrentSharedAdmission(t *testing.T) {
 	for err := range failures {
 		require.NoError(t, err)
 	}
+	err := f.service.Reserve(f.ctx, f.key.ProjectID, f.key.ID, 101, 101, budgetAmount(t, "1"), nil)
+	require.ErrorContains(t, err, "no budget currently available (10.00000000 reserved)")
 	view, err := f.admin.Budget(f.ctx, "group", f.group.ID)
 	require.NoError(t, err)
 	for _, w := range view.Windows {

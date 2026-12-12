@@ -10,6 +10,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/budgetaccount"
 	"github.com/looplj/axonhub/internal/objects"
+	"github.com/looplj/axonhub/internal/pkg/budget"
 	"github.com/looplj/axonhub/internal/pkg/requestpayload"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
@@ -120,6 +121,109 @@ func TestBudgetQuoteScreenshotHistoryFitsRemainingDailyBudget(t *testing.T) {
 	for _, window := range view.Windows {
 		require.Equal(t, "26.38554124", window.Settled)
 	}
+}
+
+func TestBudgetQuoteWithImplicitOutputFitsRemainingGroupBudget(t *testing.T) {
+	f := newBudgetFixture(t)
+	var rules []*BudgetRuleInput
+	for _, rule := range initialBudgetRules() {
+		limit := "0"
+		if rule.Period == budget.Daily {
+			limit = "35"
+		}
+		rules = append(rules, &BudgetRuleInput{Period: rule.Period, Mode: rule.Mode, Limit: limit})
+	}
+	_, err := f.admin.SaveBudget(f.ctx, "group", f.group.ID, BudgetSettingsInput{Rules: rules, Timezone: "UTC", OperationID: "daily"})
+	require.NoError(t, err)
+	spent := budgetAmount(t, "28.04257024")
+	require.NoError(t, f.service.Reserve(f.ctx, f.key.ProjectID, f.key.ID, 1, 1, spent, nil))
+	_, _, err = f.service.Settle(f.ctx, 1, &spent, nil)
+	require.NoError(t, err)
+
+	input := createPriceItem(objects.PricingModeUsagePerUnit, 8)
+	write := createPriceItem(objects.PricingModeUsagePerUnit, 10)
+	write.ItemCode = objects.PriceItemCodeWriteCachedTokens
+	output := createPriceItem(objects.PricingModeUsagePerUnit, 40)
+	output.ItemCode = objects.PriceItemCodeCompletion
+	snap := &objects.RequestCostSnapshot{
+		ModelPrice:       &objects.ModelPrice{Items: []objects.ModelPriceItem{input, write, output}},
+		ModelOutputLimit: 128000, Applied: objects.AppliedCostMultiplier{Value: decimal.NewFromInt(1)},
+	}
+	exec := &ent.RequestExecution{CostSnapshot: snap}
+	req := &llm.Request{}
+	body := `{"input":"` + strings.Repeat("x", 564640) + `"}`
+	raw := &httpclient.Request{Body: []byte(body)}
+	quote, err := f.service.Estimate(f.ctx, exec, req, raw, 0)
+	require.NoError(t, err)
+	require.NoError(t, f.service.Reserve(f.ctx, f.key.ProjectID, f.key.ID, 2, 2, quote, nil))
+	// 输入按 188218 个 Token 的最高候选单价预留，输出按 8192 个预留。
+	require.Equal(t, "2.20986000", quote.String())
+	require.Equal(t, body, string(raw.Body))
+	require.Nil(t, req.MaxTokens)
+	require.Nil(t, req.MaxCompletionTokens)
+	require.EqualValues(t, 128000, snap.ModelOutputLimit)
+
+	// 实际费用超过预留时仍须全额结算，达到日限额后阻止后续请求。
+	actual := budgetAmount(t, "7.1")
+	_, _, err = f.service.Settle(f.ctx, 2, &actual, nil)
+	require.NoError(t, err)
+	account := f.db.BudgetAccount.Query().Where(budgetaccount.OwnerKindEQ(budgetaccount.OwnerKindGroup)).OnlyX(f.ctx)
+	require.Zero(t, account.Reserved)
+	require.Equal(t, "35.14257024", account.State.Counters[budget.Daily].Amount.String())
+	err = f.service.Reserve(f.ctx, f.key.ProjectID, f.key.ID, 3, 3, quote, nil)
+	var denied *BudgetDenied
+	require.ErrorAs(t, err, &denied)
+	require.False(t, denied.CandidateOnly)
+	require.Equal(t, budget.Daily, denied.Period)
+	require.EqualError(t, err, "group budget: insufficient_budget (daily)")
+}
+
+func TestBudgetQuoteOutputLimitSources(t *testing.T) {
+	output := createPriceItem(objects.PricingModeUsagePerUnit, 1)
+	output.ItemCode = objects.PriceItemCodeCompletion
+	for _, tc := range []struct {
+		name       string
+		modelLimit int64
+		req        llm.Request
+		body       string
+		want       string
+	}{
+		{"small model", 2048, llm.Request{}, "{}", "0.00204800"},
+		{"large model", 128000, llm.Request{}, "{}", "0.00819200"},
+		{"explicit completion limit", 128000, llm.Request{MaxCompletionTokens: lo.ToPtr(int64(64000))}, "{}", "0.06400000"},
+		{"final output override", 128000, llm.Request{MaxTokens: lo.ToPtr(int64(4096))}, `{"max_output_tokens":32000}`, "0.03200000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := &objects.RequestCostSnapshot{ModelPrice: &objects.ModelPrice{Items: []objects.ModelPriceItem{output}},
+				ModelOutputLimit: tc.modelLimit, Applied: objects.AppliedCostMultiplier{Value: decimal.NewFromInt(1)}}
+			quote, err := (&BudgetService{}).Estimate(t.Context(), &ent.RequestExecution{CostSnapshot: snap}, &tc.req, &httpclient.Request{Body: []byte(tc.body)}, 0)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, quote.String())
+		})
+	}
+}
+
+func TestBudgetQuoteGeminiOutputOverride(t *testing.T) {
+	output := createPriceItem(objects.PricingModeUsagePerUnit, 1)
+	output.ItemCode = objects.PriceItemCodeCompletion
+	exec := &ent.RequestExecution{
+		Format: string(llm.APIFormatGeminiContents),
+		CostSnapshot: &objects.RequestCostSnapshot{
+			ModelPrice:       &objects.ModelPrice{Items: []objects.ModelPriceItem{output}},
+			ModelOutputLimit: 128000, Applied: objects.AppliedCostMultiplier{Value: decimal.NewFromInt(1)},
+		},
+	}
+	service := &BudgetService{}
+	raw := &httpclient.Request{Body: []byte(`{"generationConfig":{"maxOutputTokens":32000}}`)}
+	quote, err := service.Estimate(t.Context(), exec, &llm.Request{}, raw, 0)
+	require.NoError(t, err)
+	require.Equal(t, "0.03200000", quote.String())
+
+	req := &llm.Request{MaxTokens: lo.ToPtr(int64(4096))}
+	raw.Body = []byte(`{"request":{"generationConfig":{"maxOutputTokens":16000}}}`)
+	quote, err = service.Estimate(t.Context(), exec, req, raw, 0)
+	require.NoError(t, err)
+	require.Equal(t, "0.01600000", quote.String())
 }
 
 func TestBudgetQuoteKeepsFinalTextAndOutputLimits(t *testing.T) {

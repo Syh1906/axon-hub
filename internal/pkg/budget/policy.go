@@ -57,10 +57,19 @@ type Usage struct {
 	Reserved Amount
 }
 
+// Available 返回有限额度扣除结算与暂占后的余额。无限额窗口没有可展示的余额。
+func (u Usage) Available(limit Amount) Amount {
+	if u.Settled >= limit || u.Reserved >= limit-u.Settled {
+		return 0
+	}
+	return limit - u.Settled - u.Reserved
+}
+
 type Blocked struct {
-	Scope  string
-	Period Period
-	Reason string
+	Scope     string
+	Period    Period
+	Reason    string
+	Available Amount
 }
 
 // Check evaluates a consistent snapshot supplied by a database transaction.
@@ -88,7 +97,7 @@ func Check(now time.Time, scope string, policy Policy, usage map[Period]Usage, e
 			return nil, err
 		}
 		if !Fits(limit, used.Settled, used.Reserved, estimate) {
-			return &Blocked{Scope: scope, Period: rule.Period, Reason: "insufficient_budget"}, nil
+			return &Blocked{Scope: scope, Period: rule.Period, Reason: "insufficient_budget", Available: used.Available(limit)}, nil
 		}
 	}
 	return nil, nil

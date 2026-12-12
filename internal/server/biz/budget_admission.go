@@ -31,10 +31,22 @@ type BudgetDenied struct {
 	Period        budget.Period
 	Reason        string
 	CandidateOnly bool
+	estimate      budget.Amount
+	available     budget.Amount
+	reserved      budget.Amount
 }
 
 func (e *BudgetDenied) Error() string {
-	return fmt.Sprintf("%s budget: %s (%s)", e.Scope, e.Reason, e.Period)
+	message := fmt.Sprintf("%s budget: %s (%s)", e.Scope, e.Reason, e.Period)
+	if e.Reason == "insufficient_budget" {
+		if e.CandidateOnly {
+			return fmt.Sprintf("%s, estimated cost %s exceeds available budget %s (%s reserved)", message, e.estimate, e.available, e.reserved)
+		}
+		if e.reserved > 0 {
+			return fmt.Sprintf("%s, no budget currently available (%s reserved)", message, e.reserved)
+		}
+	}
+	return message
 }
 func (e *BudgetDenied) Unwrap() error {
 	status := http.StatusTooManyRequests
@@ -188,7 +200,7 @@ func checkBudgetAccounts(ctx context.Context, db *ent.Client, accounts []*ent.Bu
 			return false, err
 		}
 		if blocked != nil {
-			return false, &BudgetDenied{Scope: blocked.Scope, Period: blocked.Period, Reason: blocked.Reason}
+			return false, &BudgetDenied{Scope: blocked.Scope, Period: blocked.Period, Reason: blocked.Reason, reserved: usage[blocked.Period].Reserved}
 		}
 	}
 	for _, account := range accounts {
@@ -203,7 +215,10 @@ func checkBudgetAccounts(ctx context.Context, db *ent.Client, accounts []*ent.Bu
 			return false, err
 		}
 		if blocked != nil {
-			return false, &BudgetDenied{Scope: blocked.Scope, Period: blocked.Period, Reason: blocked.Reason, CandidateOnly: true}
+			return false, &BudgetDenied{
+				Scope: blocked.Scope, Period: blocked.Period, Reason: blocked.Reason, CandidateOnly: true,
+				estimate: estimate, available: blocked.Available, reserved: usages[account.ID][blocked.Period].Reserved,
+			}
 		}
 	}
 	return active, nil

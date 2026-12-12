@@ -70,9 +70,8 @@ func TestModelPriceFallbackFeedsRequestAndKeyUsage(t *testing.T) {
 	require.Equal(t, "0.66000000", settled.String())
 	quote, err := service.BudgetService.Estimate(ctx, &ent.RequestExecution{CostSnapshot: &restored}, &llm.Request{}, nil, 1000000)
 	require.NoError(t, err)
-	// Reserve the 1M input once at max(2, 0.2), plus the model's 100K output
-	// limit at 10, then apply 0.25: (2 + 1) * 0.25 = 0.75.
-	require.Equal(t, "0.75000000", quote.String(), "model output limit and mutually exclusive input/cache pricing feed the estimate")
+	// 100 万输入按较高单价 2 计算，8192 个输出按单价 10 计算，最后乘以 0.25。
+	require.Equal(t, "0.52048000", quote.String())
 
 	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	req := f.request(at, f.key.ID, f.project.ID, request.SourceAPI, request.StatusCompleted, "gpt-6-astra")
@@ -173,7 +172,7 @@ func TestAssociationPriceFollowsEachExecution(t *testing.T) {
 		require.NoError(t, err)
 		quote, err := service.BudgetService.Estimate(ctx, &ent.RequestExecution{CostSnapshot: snap, ModelID: "gpt-6.1-terra", Selection: routed}, &llm.Request{}, nil, 1000)
 		require.NoError(t, err)
-		require.Equal(t, "0.30000000", quote.String())
+		require.Equal(t, "0.08192000", quote.String())
 	}
 	ch.cachedModelPrices = nil
 	target.Update().SetStatus(model.StatusDisabled).SaveX(ctx)

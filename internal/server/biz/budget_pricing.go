@@ -17,6 +17,41 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+// 仅用于未指定输出上限时的临时预留，不限制实际生成长度。
+const defaultBudgetOutputTokens int64 = 8192
+
+// 只解析计费所需的标量，避免复制正文中的大图。
+type budgetRequestControls struct {
+	N                   json.RawMessage `json:"n"`
+	MaxTokens           json.RawMessage `json:"max_tokens"`
+	MaxOutputTokens     json.RawMessage `json:"max_output_tokens"`
+	MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
+}
+
+func (c *budgetRequestControls) decode(body []byte, format string) error {
+	if format != string(llm.APIFormatGeminiContents) {
+		return json.Unmarshal(body, c)
+	}
+	// Antigravity 将 Gemini 请求放在 request 字段内。
+	type geminiRequest struct {
+		GenerationConfig struct {
+			MaxOutputTokens json.RawMessage `json:"maxOutputTokens"`
+		} `json:"generationConfig"`
+	}
+	var payload struct {
+		geminiRequest
+		Request *geminiRequest `json:"request"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return err
+	}
+	c.MaxOutputTokens = payload.GenerationConfig.MaxOutputTokens
+	if payload.Request != nil {
+		c.MaxOutputTokens = payload.Request.GenerationConfig.MaxOutputTokens
+	}
+	return nil
+}
+
 // Estimate uses the selected attempt's immutable price and multiplier snapshot.
 // It is an estimate, not a provider-token upper bound. Actual costs are never capped.
 func (s *BudgetService) Estimate(ctx context.Context, execution *ent.RequestExecution, req *llm.Request, raw *httpclient.Request, promptTokens int64) (budget.Amount, error) {
@@ -44,15 +79,8 @@ func (s *BudgetService) Estimate(ctx context.Context, execution *ent.RequestExec
 		if len(raw.JSONBody) > 0 {
 			body = raw.JSONBody
 		}
-		// Keep only the scalar controls; copying every field also copies large
-		// inline images merely to read an output limit.
-		var fields struct {
-			N                   json.RawMessage `json:"n"`
-			MaxTokens           json.RawMessage `json:"max_tokens"`
-			MaxOutputTokens     json.RawMessage `json:"max_output_tokens"`
-			MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
-		}
-		if json.Unmarshal(body, &fields) == nil {
+		var fields budgetRequestControls
+		if fields.decode(body, execution.Format) == nil {
 			if len(fields.N) > 0 && req.Image != nil {
 				if json.Unmarshal(fields.N, &imageCount) != nil || imageCount <= 0 {
 					return 0, fmt.Errorf("invalid image output count")
@@ -107,10 +135,8 @@ func (s *BudgetService) Estimate(ctx context.Context, execution *ent.RequestExec
 			needsOutput = needsOutput || (!snap.Applied.Value.IsZero() && budgetPricingPositive(resolved))
 		}
 	}
-	if needsOutput && output == 0 {
-		output = snap.ModelOutputLimit
-	}
-	if needsOutput && output == 0 {
+	modelLimit := snap.ModelOutputLimit
+	if needsOutput && output == 0 && modelLimit == 0 {
 		card, err := authz.RunAsHost(ctx, s.db, "budget-output-limit", func(ctx context.Context) (*ent.Model, error) {
 			if execution.Selection != nil && execution.Selection.UseActualModelPrice {
 				matches, err := matchModelStandardPrices(ctx, s.db, []string{execution.ModelID}, model.StatusEnabled)
@@ -127,7 +153,10 @@ func (s *BudgetService) Estimate(ctx context.Context, execution *ent.RequestExec
 		if card == nil || card.ModelCard == nil || card.ModelCard.Limit.Output <= 0 {
 			return 0, fmt.Errorf("an output limit is required for budget estimation")
 		}
-		output = int64(card.ModelCard.Limit.Output)
+		modelLimit = int64(card.ModelCard.Limit.Output)
+	}
+	if needsOutput && output == 0 {
+		output = min(modelLimit, defaultBudgetOutputTokens)
 	}
 	estimatedUsage.CompletionTokens = output
 	estimatedUsage.TotalTokens = promptTokens + output

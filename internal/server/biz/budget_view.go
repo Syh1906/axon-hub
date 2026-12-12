@@ -88,16 +88,12 @@ func buildBudgetViewWithUsage(ctx context.Context, db *ent.Client, account *ent.
 			return nil, err
 		}
 		u := usage[rule.Period]
-		available := budget.Amount(0)
 		grant := state.Policy.ActiveGrant(rule, now)
 		limit, err := rule.Limit.Add(grant.Amount)
 		if err != nil {
 			return nil, err
 		}
-		if limit > u.Settled && limit-u.Settled > u.Reserved {
-			available = limit - u.Settled - u.Reserved
-		}
-		item := &BudgetWindowView{Period: rule.Period, Mode: rule.Mode, Minute: rule.Minute, Limit: rule.Limit.String(), Settled: u.Settled.String(), Reserved: u.Reserved.String(), Available: available.String(),
+		item := &BudgetWindowView{Period: rule.Period, Mode: rule.Mode, Minute: rule.Minute, Limit: rule.Limit.String(), Settled: u.Settled.String(), Reserved: u.Reserved.String(), Available: u.Available(limit).String(),
 			WindowStart: w.Start, WindowEnd: w.End, ResetAt: clock.ResetAt, CanResetCycle: rule.CanRestartCycle(), Timezone: loc.String()}
 		item.TemporaryAmount = grant.Amount.String()
 		if grant.Amount > 0 {
