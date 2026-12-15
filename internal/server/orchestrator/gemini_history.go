@@ -68,15 +68,19 @@ func (h *geminiHistory) begin(ctx context.Context, req *httpclient.Request) *gem
 	if !ok || model == "" || (action != "generateContent" && action != "streamGenerateContent") {
 		return nil
 	}
-	// Keep byte-exact input history. Only the replayed model message needs
-	// canonical object keys because the client reserializes the server's reply.
-	envelope := make(map[string]json.RawMessage)
+	// 历史输入按原始字节匹配，客户端重新序列化的上一轮回复单独比较。
+	envelope := make(map[string]any)
 	var list gjson.Result
 	gjson.ParseBytes(req.Body).ForEach(func(k, v gjson.Result) bool {
-		if k.Str == "contents" {
+		switch {
+		case k.Str == "contents":
 			list = v
-		} else {
-			envelope[k.Str] = req.Body[v.Index : v.Index+len(v.Raw)]
+		case k.Str == "generationConfig" && v.IsObject():
+			if config := geminiHistoryGenerationConfig(v); len(config) > 0 {
+				envelope[k.Str] = config
+			}
+		default:
+			envelope[k.Str] = json.RawMessage(req.Body[v.Index : v.Index+len(v.Raw)])
 		}
 		return true
 	})
@@ -119,6 +123,18 @@ func (h *geminiHistory) begin(ctx context.Context, req *httpclient.Request) *gem
 	hash.Write(req.Body[offset : last.Index+len(last.Raw)])
 	hash.Sum(turn.key.input[:0])
 	return turn
+}
+
+// 客户端可能逐轮调整输出上限。只在匹配历史时忽略它，转发时仍使用原请求。
+func geminiHistoryGenerationConfig(config gjson.Result) map[string]json.RawMessage {
+	fields := make(map[string]json.RawMessage)
+	config.ForEach(func(k, v gjson.Result) bool {
+		if k.Str != "maxOutputTokens" {
+			fields[k.Str] = json.RawMessage(v.Raw)
+		}
+		return true
+	})
+	return fields
 }
 
 func geminiReplyDigest(content []byte) ([sha256.Size]byte, bool) {

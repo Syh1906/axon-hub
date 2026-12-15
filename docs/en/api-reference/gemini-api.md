@@ -124,6 +124,8 @@ if len(response2.Candidates) > 0 {
 
 For native Gemini requests without a session ID, the gateway can recognize a continuation on the same project, API key and model. Keep the preceding input, system instruction and tools intact and append the complete model reply followed by the new user message. A unique match lets the routing policy prefer the previous channel when it remains eligible. The request log shows **Session unidentified** when there is no unique match.
 
+You can change or omit `generationConfig.maxOutputTokens` on each turn. The gateway ignores this field when matching history and preserves the current turn's output limit when forwarding the request. Keep other generation settings, such as `temperature`, unchanged.
+
 Each gateway process retains up to 4,096 matches for 30 minutes. Send the same `AH-Trace-Id` across turns to identify a conversation across restarts, replicas or requests larger than 8 MiB. Cached token usage comes from the provider's `usageMetadata.cachedContentTokenCount`. Consecutive requests to the same channel can still report zero.
 
 ## Explicit caching for CodeGateway

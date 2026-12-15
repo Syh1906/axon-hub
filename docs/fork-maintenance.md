@@ -881,6 +881,7 @@ fork 改动，由用户决定。
 ### Gemini 连续历史的渠道复用
 
 - `fork.39` 支持未带会话编号的 Gemini 生成请求按项目、调用 Key、模型和完整历史匹配前一轮，复用现有候选渠道选择。同步上游时核对流式和非流式回复、请求日志的未识别状态及上游实际缓存用量。[Gemini API](zh/api-reference/gemini-api.md)
+- `fork.42` 修复输出上限变化导致的会话识别失败。同步上游时运行 `TestGeminiHistoryVariableOutputLimit`，确认增删或调整 `generationConfig.maxOutputTokens` 不影响连续历史匹配，其他生成参数仍参与比较，原请求体保持不变。
 
 ### 上游余额与按 Key 同步成本倍率
 
