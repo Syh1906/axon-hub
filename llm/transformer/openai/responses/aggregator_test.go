@@ -1,18 +1,200 @@
 package responses
 
 import (
+	"bytes"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/internal/pkg/xtest"
+	"github.com/looplj/axonhub/llm/streams"
 )
+
+func BenchmarkResponsesToolStream(b *testing.B) {
+	events := toolStreamEvents()
+	in, out := NewInboundTransformer(), new(OutboundTransformer)
+	b.ReportAllocs()
+	for b.Loop() {
+		unified, err := out.TransformStream(b.Context(), nil, streams.SliceStream(events))
+		if err != nil {
+			b.Fatal(err)
+		}
+		wire, err := in.TransformStream(b.Context(), unified)
+		if err != nil {
+			b.Fatal(err)
+		}
+		var last *httpclient.StreamEvent
+		for wire.Next() {
+			last = wire.Current()
+		}
+		if err = wire.Err(); err != nil || last == nil || len(last.Data) < 1024*256 {
+			b.Fatalf("incomplete tool stream: %v", err)
+		}
+		if err = wire.Close(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func toolStreamEvents() []*httpclient.StreamEvent {
+	events := []*httpclient.StreamEvent{{Data: []byte(`{"type":"response.output_item.added","output_index":0,"item":{"type":"custom_tool_call","name":"apply","id":"t","call_id":"edit","input":""}}`)}}
+	delta := []byte(`{"type":"response.custom_tool_call_input.delta","output_index":0,"item_id":"t","delta":"` + strings.Repeat("a", 256) + `"}`)
+	for range 1024 {
+		events = append(events, &httpclient.StreamEvent{Data: delta})
+	}
+	events = append(events, &httpclient.StreamEvent{Data: []byte(`{"type":"response.completed","response":{"status":"completed","output":[]}}`)})
+	return events
+}
+
+// Keep the same parser and events on both paths to isolate the cost of
+// retaining a private copy of every event until the terminal arrives.
+func BenchmarkResponsesEventBuffer(b *testing.B) {
+	events := toolStreamEvents()
+	for _, mode := range []string{"buffered", "incremental"} {
+		b.Run(mode, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				source := streams.SliceStream(events)
+				var body []byte
+				var err error
+				if mode == "buffered" {
+					chunks := make([]*httpclient.StreamEvent, 0, 16)
+					for source.Next() {
+						ev := *source.Current()
+						ev.Data = bytes.Clone(ev.Data)
+						chunks = append(chunks, &ev)
+					}
+					body, _, err = AggregateStreamChunks(b.Context(), chunks)
+				} else {
+					body, err = AggregateStream(b.Context(), source)
+				}
+				if err != nil || len(body) < 1024*256 {
+					b.Fatalf("unexpected result: %d bytes, %v", len(body), err)
+				}
+			}
+		})
+	}
+}
+
+func TestNativeToolAggregation(t *testing.T) {
+	const search = `{"type":"tool_search_call","id":"ts","call_id":"find","execution":"client","arguments":{"query":"mail"},"status":"completed"}`
+	const custom = `{"type":"custom_tool_call","id":"ct","call_id":"edit","namespace":"editor","name":"apply","input":"patch\\n","encrypted_content":"blob","status":"completed"}`
+	const opaque = `{"type":"future_call","id":"z","payload":{"n":1234567890123456789}}`
+	for _, tt := range []struct {
+		name     string
+		events   []string
+		terminal string
+		want     string
+	}{
+		{"terminal", nil, "[" + search + "," + custom + "," + opaque + "]", "[" + search + "," + custom + "," + opaque + "]"},
+		{"different indexes", []string{
+			`{"type":"response.output_item.done","output_index":1,"item":` + custom + `}`,
+		}, "[" + search + "]", "[" + search + "," + custom + "]"},
+		{"done", []string{
+			`{"type":"response.output_item.done","output_index":1,"item":` + custom + `}`,
+			`{"type":"response.output_item.done","output_index":0,"item":` + search + `}`,
+			`{"type":"response.output_item.done","output_index":0,"item":` + search + `}`,
+		}, `[{"type":"tool_search_call","id":"ts","status":"completed"}]`, "[" + search + "," + custom + "]"},
+		{"delta", []string{
+			`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"f","call_id":"c","name":"read","namespace":"fs","arguments":"","encrypted_content":"blob","encrypted_function_args":[]}}`,
+			`{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{"}`,
+			`{"type":"response.function_call_arguments.delta","item_id":"f","delta":"}"}`,
+		}, "[]", `[{"type":"function_call","id":"f","call_id":"c","name":"read","namespace":"fs","arguments":"{}","status":"completed","encrypted_content":"blob","encrypted_function_args":[]}]`},
+		{"explicit null", []string{
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"f","call_id":"c","name":"read","arguments":"{}","encrypted_function_args":["a"]}}`,
+		}, `[{"id":"f","type":"function_call","encrypted_function_args":null}]`, `[{"id":"f","type":"function_call","call_id":"c","name":"read","arguments":"{}","encrypted_function_args":null}]`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			agg := NewStreamAggregation()
+			for _, ev := range tt.events {
+				agg.Add(t.Context(), &httpclient.StreamEvent{Data: []byte(ev)})
+			}
+			agg.Add(t.Context(), &httpclient.StreamEvent{Data: []byte(`{"type":"response.completed","response":{"id":"r","status":"completed","output":` + tt.terminal + `}}`)})
+			body, meta, err := agg.Result()
+			require.NoError(t, err)
+			require.True(t, meta.Completed)
+			var resp struct {
+				Output json.RawMessage `json:"output"`
+			}
+			require.NoError(t, json.Unmarshal(body, &resp))
+			require.JSONEq(t, tt.want, string(resp.Output))
+		})
+	}
+}
+
+func TestHistoryOutputTextAndCallDeltas(t *testing.T) {
+	var proof HistoryOutput
+	retain := func(int) bool { return true }
+	proof.Observe("response.output_item.added", []byte(`{"output_index":0,"item":{"id":"m","type":"message","role":"assistant","status":"in_progress","content":[]}}`), retain)
+	proof.Observe("response.output_text.delta", []byte(`{"output_index":0,"item_id":"m","delta":"hello"}`), retain)
+	proof.Observe("response.output_item.added", []byte(`{"output_index":1,"item":{"id":"f","type":"function_call","name":"read","call_id":"c","arguments":"","encrypted_function_args":[]}}`), retain)
+	proof.Observe("response.function_call_arguments.delta", []byte(`{"output_index":1,"item_id":"f","delta":"{}"}`), retain)
+	result, ok := proof.Complete([]byte(`{"status":"completed","output":[]}`))
+	require.True(t, ok)
+	require.JSONEq(t, `{"status":"completed","output":[{"type":"message","id":"m","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hello"}]},{"id":"f","type":"function_call","name":"read","call_id":"c","arguments":"{}","encrypted_function_args":[]}]}`, string(result))
+}
+
+func TestNativeToolHistoryOmittedFields(t *testing.T) {
+	const added = `{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"f","name":"read","call_id":"c","arguments":"","encrypted_function_args":[]}}`
+	const delta = `{"type":"response.function_call_arguments.delta","item_id":"f","output_index":0,"delta":"{}"}`
+	const done = `{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"f","status":"completed"}}`
+	const want = `{"type":"function_call","id":"f","name":"read","call_id":"c","arguments":"{}","encrypted_function_args":[],"status":"completed"}`
+	var proof HistoryOutput
+	for _, event := range []string{added, delta, done, done} {
+		proof.Observe(gjson.Get(event, "type").String(), []byte(event), func(int) bool { return true })
+	}
+	repaired, ok := proof.Complete([]byte(`{"status":"completed","output":[]}`))
+	require.True(t, ok)
+	require.JSONEq(t, want, gjson.GetBytes(repaired, "output.0").Raw)
+	var digest HistoryOutput
+	digest.Observe("response.output_item.added", []byte(added), nil)
+	require.False(t, digest.Covers(gjson.Parse(`[{"id":"f","type":"function_call","call_id":"c","name":"read","arguments":"{}"}]`)))
+	require.True(t, digest.Covers(gjson.Parse("["+want+"]")))
+}
+
+func TestSparseTerminalKeepsEarlierMessage(t *testing.T) {
+	const message = `{"id":"m","type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}`
+	const call = `{"id":"f","type":"function_call","name":"read","call_id":"c","arguments":"{}"}`
+	var h HistoryOutput
+	for i, raw := range []string{message, call} {
+		h.Observe("response.output_item.done", []byte(`{"output_index":`+strconv.Itoa(i)+`,"item":`+raw+`}`), func(int) bool { return true })
+	}
+	body, ok := h.Complete([]byte(`{"output":[` + call + `]}`))
+	require.True(t, ok)
+	require.JSONEq(t, `{"output":[`+message+","+call+`]}`, string(body))
+}
+
+func TestNativeToolIncompleteReconstruction(t *testing.T) {
+	for _, evt := range []string{
+		`{"type":"response.output_item.added","output_index":0,"item":{"type":"custom_tool_call","id":"f","call_id":"c","name":"apply"}}`,
+		`{"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","id":"f","call_id":"c","name":"read","arguments":"{}"}}`,
+	} {
+		_, _, err := AggregateStreamChunks(t.Context(), []*httpclient.StreamEvent{
+			{Data: []byte(evt)}, {Data: []byte(`{"type":"response.completed","response":{"status":"completed","output":[]}}`)},
+		})
+		require.ErrorIs(t, err, httpclient.ErrRequestMayHaveExecuted)
+	}
+	for _, extra := range []string{
+		`{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"f","call_id":"c","name":"read"}}`,
+		`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"f","delta":"{"}`,
+		`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"another","delta":"{}"}`,
+	} {
+		_, _, err := AggregateStreamChunks(t.Context(), []*httpclient.StreamEvent{
+			{Data: []byte(`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","name":"read","id":"f","call_id":"c","arguments":""}}`)},
+			{Data: []byte(extra)},
+			{Data: []byte(`{"type":"response.completed","response":{"id":"r","status":"completed","output":[]}}`)},
+		})
+		require.ErrorIs(t, err, httpclient.ErrRequestMayHaveExecuted)
+	}
+}
 
 func TestAggregateStreamChunks(t *testing.T) {
 	tests := []struct {

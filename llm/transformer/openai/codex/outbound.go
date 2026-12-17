@@ -513,28 +513,7 @@ func (e *codexExecutor) doStreamAndAggregate(ctx context.Context, request *httpc
 		_ = stream.Close()
 	}()
 
-	var chunks []*httpclient.StreamEvent
-	for stream.Next() {
-		ev := stream.Current()
-		if ev == nil {
-			continue
-		}
-
-		chunks = append(chunks, &httpclient.StreamEvent{
-			Type:        ev.Type,
-			LastEventID: ev.LastEventID,
-			Data:        append([]byte(nil), ev.Data...),
-		})
-	}
-
-	if err := stream.Err(); err != nil {
-		return nil, err
-	}
-	if err := responses.TopLevelWebSocketError(chunks); err != nil {
-		return nil, err
-	}
-
-	body, _, err := e.transformer.AggregateStreamChunks(ctx, request, chunks)
+	body, err := responses.AggregateStream(ctx, stream)
 	if err != nil {
 		return nil, err
 	}
@@ -566,15 +545,9 @@ func (e *codexExecutor) doOnceAndDispatch(ctx context.Context, request *httpclie
 		return response, nil
 	}
 
-	chunks, err := decodeSSEChunks(ctx, response.Body)
-	if err != nil {
-		return nil, err
-	}
-	if err := responses.TopLevelWebSocketError(chunks); err != nil {
-		return nil, err
-	}
-
-	body, _, err := e.transformer.AggregateStreamChunks(ctx, request, chunks)
+	stream := httpclient.NewDefaultSSEDecoder(ctx, io.NopCloser(bytes.NewReader(response.Body)))
+	defer stream.Close()
+	body, err := responses.AggregateStream(ctx, stream)
 	if err != nil {
 		return nil, err
 	}
@@ -602,32 +575,6 @@ func isJSONResponse(response *httpclient.Response) bool {
 	mediaType = strings.ToLower(mediaType)
 
 	return mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
-}
-
-func decodeSSEChunks(ctx context.Context, body []byte) ([]*httpclient.StreamEvent, error) {
-	stream := httpclient.NewDefaultSSEDecoder(ctx, io.NopCloser(bytes.NewReader(body)))
-	defer func() {
-		_ = stream.Close()
-	}()
-
-	chunks := make([]*httpclient.StreamEvent, 0)
-	for stream.Next() {
-		ev := stream.Current()
-		if ev == nil {
-			continue
-		}
-
-		chunks = append(chunks, &httpclient.StreamEvent{
-			Type:        ev.Type,
-			LastEventID: ev.LastEventID,
-			Data:        append([]byte(nil), ev.Data...),
-		})
-	}
-	if err := stream.Err(); err != nil {
-		return nil, err
-	}
-
-	return chunks, nil
 }
 
 func (e *codexExecutor) DoStream(ctx context.Context, request *httpclient.Request) (streams.Stream[*httpclient.StreamEvent], error) {

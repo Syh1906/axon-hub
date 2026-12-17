@@ -22,6 +22,7 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
+	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
 	"github.com/looplj/axonhub/llm/streams"
@@ -105,45 +106,10 @@ func (e *WebSocketExecutor) Do(ctx context.Context, request *httpclient.Request)
 	}
 	defer func() { _ = stream.Close() }()
 
-	chunks := make([]*httpclient.StreamEvent, 0, 16)
-	var billingTier string
-	for stream.Next() {
-		ev := stream.Current()
-		if ev == nil {
-			continue
-		}
-		if isTerminalWebSocketEvent(ev.Type) && request.Headers.Get(httpclient.AcceptBillingTierHeader) == "1" {
-			tier := gjson.GetBytes(ev.Data, "response."+httpclient.BillingTierField)
-			if tier.Type == gjson.String {
-				billingTier = tier.Str
-			}
-		}
-		chunks = append(chunks, &httpclient.StreamEvent{
-			Type:        ev.Type,
-			LastEventID: ev.LastEventID,
-			Data:        append([]byte(nil), ev.Data...),
-		})
-	}
-	if err := stream.Err(); err != nil {
-		return nil, err
-	}
-	if err := TopLevelWebSocketError(chunks); err != nil {
-		return nil, err
-	}
-
-	body, _, err := AggregateStreamChunks(ctx, chunks)
+	body, err := aggregateStream(ctx, stream, request.Headers.Get(httpclient.AcceptBillingTierHeader) == "1")
 	if err != nil {
 		return nil, err
 	}
-	// Aggregation reconstructs standard Responses fields. Preserve the negotiated
-	// terminal receipt for the caller that settles this non-streaming attempt.
-	if billingTier != "" {
-		body, err = sjson.SetBytes(body, httpclient.BillingTierField, billingTier)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	// Response-level terminal events (response.failed, response.cancelled,
 	// response.incomplete) are valid Responses API payloads, not transport
 	// failures. Keep them as HTTP 200 response objects so callers can inspect
@@ -157,6 +123,59 @@ func (e *WebSocketExecutor) Do(ctx context.Context, request *httpclient.Request)
 		Body:    body,
 		Request: request,
 	}, nil
+}
+
+// AggregateStream consumes each event before the decoder can reuse its buffer.
+// The caller owns the stream and its transport headers.
+func AggregateStream(ctx context.Context, stream streams.Stream[*httpclient.StreamEvent]) ([]byte, error) {
+	return aggregateStream(ctx, stream, false)
+}
+
+func aggregateStream(ctx context.Context, stream streams.Stream[*httpclient.StreamEvent], acceptTier bool) ([]byte, error) {
+	agg := NewStreamAggregation()
+	var billingTier string
+	var protocolErr error
+	for stream.Next() {
+		ev := stream.Current()
+		if ev == nil || protocolErr != nil {
+			continue
+		}
+		if ev.Type == string(StreamEventTypeError) {
+			protocolErr = TopLevelWebSocketError([]*httpclient.StreamEvent{ev})
+			continue
+		}
+		if acceptTier && isTerminalWebSocketEvent(ev.Type) {
+			tier := gjson.GetBytes(ev.Data, "response."+httpclient.BillingTierField)
+			if tier.Type == gjson.String {
+				billingTier = tier.Str
+			}
+		}
+		agg.Add(ctx, ev)
+	}
+	if err := stream.Err(); err != nil {
+		return nil, err
+	}
+	if protocolErr != nil {
+		return nil, protocolErr
+	}
+	if !agg.terminalSeen {
+		return nil, fmt.Errorf("%w: %w", httpclient.ErrRequestMayHaveExecuted, ErrStreamIncomplete)
+	}
+	body, meta, err := agg.Result()
+	if err != nil && meta.AccountingEvidence == llm.AccountingEvidenceExplicitFinal {
+		receipt := &AggregationError{cause: err, FinalUsage: meta.Usage, PeerBillingTier: billingTier}
+		if agg.serviceTier != nil {
+			receipt.ServiceTier = *agg.serviceTier
+		}
+		return nil, receipt
+	}
+	if attempt := shared.GetResponsesAttempt(ctx); attempt != nil && agg.conflict {
+		attempt.MarkHistoryConflict()
+	}
+	if err == nil && billingTier != "" {
+		return sjson.SetBytes(body, httpclient.BillingTierField, billingTier)
+	}
+	return body, err
 }
 
 // TopLevelWebSocketError returns an error when collected WebSocket stream events contain a top-level protocol error.

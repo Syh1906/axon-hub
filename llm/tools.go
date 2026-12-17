@@ -9,6 +9,7 @@ import (
 
 // Tool represents a function tool.
 type Tool struct {
+	DeferLoading *bool `json:"defer_loading,omitempty"`
 	// Type is the type of the tool.
 	// Any of "function", "image_generation", "web_search", or "google" (for Google-specific tools).
 	Type string `json:"type"`
@@ -76,7 +77,8 @@ type FunctionCall struct {
 
 // ToolCall represents a tool call in the response.
 type ToolCall struct {
-	ID string `json:"id,omitempty"`
+	Responses *ResponsesToolCall `json:"responses,omitempty"`
+	ID        string             `json:"id,omitempty"`
 
 	// The type of the tool. Currently, only `function` is supported.
 	Type string `json:"type,omitempty"`
@@ -98,15 +100,27 @@ type ToolCall struct {
 	TransformerMetadata map[string]any `json:"transformer_metadata,omitempty"`
 }
 
+// ResponsesToolCall keeps the output item identity separate from the call ID.
+type ResponsesToolCall struct {
+	// Position among items represented by the common response, before native-only items are inserted.
+	Position         *int    `json:"position,omitempty"`
+	Status           *string `json:"status,omitempty"`
+	ItemID           string  `json:"id,omitempty"`
+	Namespace        string  `json:"namespace,omitempty"`
+	EncryptedContent *string `json:"encrypted_content,omitempty"`
+}
+
 // ToolFunction references a function by name.
 type ToolFunction struct {
-	Name string `json:"name"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
 }
 
 // ToolOption represents a specific tool within a multi-tool choice.
 type ToolOption struct {
-	Type string `json:"type"`
-	Name string `json:"name"`
+	Namespace string `json:"namespace,omitempty"`
+	Type      string `json:"type"`
+	Name      string `json:"name"`
 }
 
 // ToolChoice represents the tool choice parameter for function calling.

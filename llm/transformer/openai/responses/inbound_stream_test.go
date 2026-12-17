@@ -444,7 +444,7 @@ func TestReasoningDeltasStreamBeforeInterleavedItemsFinish(t *testing.T) {
 	}
 	require.NoError(t, stream.Err())
 	require.Equal(t, []string{"rs_a:one", "rs_b:two", "rs_a: more"}, deltas)
-	require.Equal(t, []string{"rs_b", "rs_a", "call_1"}, doneIDs)
+	require.Equal(t, []string{"rs_b", "rs_a", "fc_1"}, doneIDs)
 	last := events[len(events)-1]
 	require.Equal(t, StreamEventTypeResponseCompleted, last.Type)
 	output := last.Response.Output
@@ -520,7 +520,8 @@ func TestReasoningAddedOrderAndLateSignaturesAfterText(t *testing.T) {
 	output := last.Response.Output
 	require.Len(t, output, 4)
 	requireStreamOutputIndexes(t, events, output)
-	require.Equal(t, []string{"rs_a", "rs_b", "call_1", output[3].ID}, added)
+	require.Equal(t, []string{"rs_a", "rs_b", "fc_1", output[3].ID}, added)
+	require.Equal(t, "call_1", output[2].CallID)
 	require.Equal(t, "gAAAA_A", lo.FromPtr(output[0].EncryptedContent))
 	require.Equal(t, "gAAAA_B", lo.FromPtr(output[1].EncryptedContent))
 	require.Equal(t, "two", output[1].Summary[0].Text)

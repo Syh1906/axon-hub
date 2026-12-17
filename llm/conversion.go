@@ -1,13 +1,30 @@
 package llm
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
+	"time"
 )
 
 func isResponsesAPI(format APIFormat) bool {
 	return format == APIFormatOpenAIResponse || format == APIFormatOpenAIResponseWebSocket || format == APIFormatOpenAIResponseCompact
 }
+
+func responsesToolModel(model string) bool {
+	model = strings.ToLower(strings.TrimSpace(model))
+	switch model {
+	case "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra":
+		return true
+	}
+	if date, ok := strings.CutPrefix(model, "gpt-6.3-astra-"); ok {
+		_, err := time.Parse(time.DateOnly, date)
+		return err == nil
+	}
+	return false
+}
+
+const EncryptedFunctionArgsMetadataKey = "openai_responses_encrypted_function_args"
 
 // ResponsesOnlyFeature identifies native data with no implemented equivalent
 // in another protocol. Known function namespaces and web-search history retain
@@ -16,25 +33,48 @@ func ResponsesOnlyFeature(req *Request) string {
 	if req == nil {
 		return ""
 	}
+	toolModel := responsesToolModel(req.Model)
 	for _, tool := range req.Tools {
+		if tool.DeferLoading != nil {
+			return "tools[].defer_loading"
+		}
 		if tool.Type == ToolTypeResponsesCustomTool || tool.ResponseCustomTool != nil {
 			return "custom tool"
 		}
 	}
+	if toolModel && len(req.Tools) > 0 {
+		return "tools"
+	}
 	for _, message := range req.Messages {
+		if message.ResponsesToolSearch != nil {
+			return message.ResponsesToolSearch.Type
+		}
 		if message.ResponsesToolOutput != nil && message.ResponsesToolOutput.Type == "custom_tool_call_output" {
 			return "custom tool output"
 		}
 		for _, call := range message.ToolCalls {
+			if call.Responses != nil && call.Responses.EncryptedContent != nil {
+				return "input[].encrypted_content"
+			}
+			if _, ok := call.TransformerMetadata[EncryptedFunctionArgsMetadataKey]; ok {
+				return "input[].encrypted_function_args"
+			}
 			if call.Type == ToolTypeResponsesCustomTool || call.ResponseCustomToolCall != nil {
 				return "custom tool history"
 			}
+		}
+		if toolModel && (len(message.ToolCalls) > 0 || message.Role == "tool" || message.ToolCallID != nil) {
+			return "tool history"
 		}
 	}
 	if req.ProviderExtensions == nil || req.ProviderExtensions.OpenAIResponses == nil || req.ProviderExtensions.OpenAIResponses.Request == nil {
 		return ""
 	}
 	ext := req.ProviderExtensions.OpenAIResponses.Request
+	// RawFields holds the validated array, including its brackets.
+	if raw := ext.RawFields["additional_tools"]; len(raw) > 1 && len(bytes.TrimSpace(raw[1:len(raw)-1])) > 0 {
+		return "additional_tools"
+	}
 	// These fields refer to server-managed history, prompt resources, or
 	// processing controls; another protocol cannot reproduce them from messages.
 	for _, key := range []string{"conversation", "context_management", "prompt", "moderation"} {
@@ -45,11 +85,15 @@ func ResponsesOnlyFeature(req *Request) string {
 	for _, tool := range ext.RawTools {
 		if tool.Type == "namespace" {
 			var namespace struct {
-				Tools []struct {
+				DeferLoading *bool `json:"defer_loading"`
+				Tools        []struct {
 					Type string `json:"type"`
 				} `json:"tools"`
 			}
 			if json.Unmarshal(tool.Raw, &namespace) == nil {
+				if namespace.DeferLoading != nil {
+					return "tools[].defer_loading"
+				}
 				allFunctions := true
 				for _, sub := range namespace.Tools {
 					if sub.Type != "function" {
@@ -97,12 +141,35 @@ func AnthropicNativeToolFeature(req *Request) string {
 	return ""
 }
 
+func HasAllowedTools(req *Request) bool {
+	return req.ToolChoice != nil && req.ToolChoice.NamedToolChoice != nil && req.ToolChoice.NamedToolChoice.Type == "allowed_tools"
+}
+
+// Gemini 的 ANY 模式可限制函数名，AUTO 模式会丢弃该限制。
+func supportsAllowedTools(choice *ToolChoice, target APIFormat) bool {
+	if isResponsesAPI(target) || target == APIFormatOpenAIChatCompletion {
+		return true
+	}
+	if target != APIFormatGeminiContents || choice.ToolChoice == nil || *choice.ToolChoice != "required" || len(choice.Tools) == 0 {
+		return false
+	}
+	for _, option := range choice.Tools {
+		if option.Type != ToolTypeFunction || option.Name == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // UnsupportedRequestFeature returns the first feature that would be silently
 // lost by the implemented target converter. It is shared by routing and the
 // final conversion boundary; ordinary text/function requests are unaffected.
 func UnsupportedRequestFeature(req *Request, target APIFormat) string {
 	if req == nil || (req.RequestType != "" && req.RequestType != RequestTypeChat && req.RequestType != RequestTypeCompact) {
 		return ""
+	}
+	if HasAllowedTools(req) && !supportsAllowedTools(req.ToolChoice, target) {
+		return "allowed_tools"
 	}
 	if HasStopSequences(req) && isResponsesAPI(target) {
 		return "stop"
@@ -162,7 +229,7 @@ func HasConversionRequirements(req *Request) bool {
 	if req == nil {
 		return false
 	}
-	if HasStopSequences(req) || RequiresLogprobs(req) {
+	if HasStopSequences(req) || RequiresLogprobs(req) || HasAllowedTools(req) {
 		return true
 	}
 	if ResponsesOnlyFeature(req) != "" {

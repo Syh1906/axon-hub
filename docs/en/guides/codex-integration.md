@@ -363,6 +363,16 @@ An explicit `upstream_stream_read_error` without an available HTTP error status 
 
 When an upstream 429 includes `Retry-After`, AxonHub records a channel cooldown using the existing parsing rules and checks it before each send. Requests blocked by the cooldown do not reach that channel or consume RPM. Ordinary requests and complete-history continuations can use existing eligible candidates; unresolved upstream response IDs cannot switch known sources. With no available candidate, the client receives 429 and the remaining `Retry-After` and decides when to retry. A 429 without that header does not imply a cooldown. Initial rate limits and provider stream interruptions can still occur. This local refusal does not extend the cooldown, charge actual usage or trigger credential disabling, and retains the gateway's cooldown message. Actual upstream 429 errors continue to use configured hidden or custom messages.
 
+### Native tools and routing
+
+Tool search, deferred loading, custom tools, and encrypted tool arguments require an eligible Responses endpoint. This also applies to ordinary functions and tool history when the channel maps the request to `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.3-astra`, or a dated `gpt-6.3-astra-YYYY-MM-DD` snapshot. Routing for text-only requests stays the same.
+
+If the matching model associations offer only Chat endpoints, AxonHub rejects these tool requests before dispatch. For `no_compatible_endpoint`, check the mapped model, the Responses endpoints, the disabled endpoint list, and the conversion policy. WebSocket is optional.
+
+Channel restrictions on web search and image generation also apply to `additional_tools` at the top level and inside `input`. To restrict which tools may run, use `allowed_tools` in `tool_choice`. AxonHub excludes endpoints that cannot preserve the restriction.
+
+An item's `id` identifies the item itself. The `call_id` pairs the call with its result. For client-side search, return the same `call_id` and preserve the `status` and the array of tool definitions in `tool_search_output`. Server-side search can have a null `call_id`. When item events conflict with the final result or a tool call is still marked incomplete, AxonHub skips automatic history reconstruction from that data. Supply the full history to continue.
+
 ### Cross-Thread Delivery and Tool Outputs
 
 Codex can represent a task delivered by another thread as a standalone tool output with `id`, `namespace`, `name`, and `output`. If the receiving thread did not make the corresponding tool call, the output has no `call_id`. The output item's own `id` must not substitute for a call ID.

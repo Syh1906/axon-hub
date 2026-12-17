@@ -110,6 +110,10 @@ func convertInputFromMessages(msgs []llm.Message, transformOptions llm.Transform
 	toolResultItemTypeByCallID := map[string]string{}
 
 	for _, msg := range msgs {
+		if search := msg.ResponsesToolSearch; search != nil {
+			items = append(items, Item{Type: search.Type, Raw: search.Raw})
+			continue
+		}
 		switch msg.Role {
 		case "user", "developer":
 			items = append(items, convertUserMessage(msg))
@@ -290,23 +294,11 @@ func convertAssistantMessage(msg llm.Message) []Item {
 		if tc.Function.Name == "web_search" && tc.TransformerMetadata["anthropic_type"] == "server_tool_use" {
 			continue
 		}
-		if tc.ResponseCustomToolCall != nil {
-			toolCallItems = append(toolCallItems, Item{
-				Type:   "custom_tool_call",
-				CallID: tc.ResponseCustomToolCall.CallID,
-				Name:   tc.ResponseCustomToolCall.Name,
-				Input:  lo.ToPtr(tc.ResponseCustomToolCall.Input),
-			})
-		} else {
-			toolCallItems = append(toolCallItems, Item{
-				Type:                  "function_call",
-				CallID:                tc.ID,
-				Name:                  localFunctionName(tc.Function.Namespace, tc.Function.Name),
-				Namespace:             tc.Function.Namespace,
-				Arguments:             tc.Function.Arguments,
-				EncryptedFunctionArgs: encryptedFunctionArgs(tc),
-			})
+		item := toolCallItem(tc)
+		if tc.ResponseCustomToolCall == nil {
+			item.Name = localFunctionName(item.Namespace, item.Name)
 		}
+		toolCallItems = append(toolCallItems, item)
 	}
 
 	var contentItems []Item
@@ -375,6 +367,10 @@ func convertToolMessageWithType(msg llm.Message, pairedType string) Item {
 						Type: "input_text",
 						Text: p.Text,
 					})
+				}
+			case "document":
+				if p.Document != nil {
+					output.Items = append(output.Items, responseInputFile(p.Document))
 				}
 			case "image_url":
 				// Tool results can carry images (Codex's view_image, MCP screenshot
@@ -476,6 +472,7 @@ func convertCustomToTool(src llm.Tool) Tool {
 	tool := Tool{
 		Type: "custom",
 	}
+	tool.DeferLoading = src.DeferLoading
 	if src.ResponseCustomTool != nil {
 		tool.Name = src.ResponseCustomTool.Name
 
@@ -493,9 +490,9 @@ func convertCustomToTool(src llm.Tool) Tool {
 }
 
 // convertFunctionToTool converts an llm.Tool function to Responses API Tool format.
-func convertFunctionToTool(src llm.Tool) Tool {
+func convertFunctionToTool(src llm.Tool, native bool) Tool {
 	tool := Tool{
-		Type:        "function",
+		Type: "function", DeferLoading: src.DeferLoading,
 		Name:        localFunctionName(src.Function.Namespace, src.Function.Name),
 		Description: src.Function.Description,
 		Strict:      src.Function.Strict,
@@ -505,6 +502,10 @@ func convertFunctionToTool(src llm.Tool) Tool {
 	if len(src.Function.Parameters) > 0 {
 		var params map[string]any
 		if err := json.Unmarshal(src.Function.Parameters, &params); err == nil {
+			if native {
+				tool.Parameters = params
+				return tool
+			}
 			// Handle nil map panic - initialize if nil
 			if params == nil {
 				params = map[string]any{}
@@ -589,13 +590,14 @@ func convertToolChoice(src *llm.ToolChoice, tools []llm.Tool) *ToolChoice {
 		// Specific tool choice
 		result.Type = &src.NamedToolChoice.Type
 		if src.NamedToolChoice.Function.Name != "" {
-			name := src.NamedToolChoice.Function.Name
+			result.Namespace = src.NamedToolChoice.Function.Namespace
+			name := localFunctionName(result.Namespace, src.NamedToolChoice.Function.Name)
 			result.Name = &name
 		}
 	}
 
 	for _, opt := range src.Tools {
-		result.Tools = append(result.Tools, ToolOption{Type: opt.Type, Name: opt.Name})
+		result.Tools = append(result.Tools, ToolOption{Type: opt.Type, Name: localFunctionName(opt.Namespace, opt.Name), Namespace: opt.Namespace})
 	}
 
 	return result
@@ -808,32 +810,10 @@ func convertOutputToMessage(output []Item, transformerMetadata map[string]any) l
 			}
 		case "output_text":
 			annotations = appendOutputText(&textContent, &visibleTextRuneCount, annotations, outputItem)
-		case "function_call":
-			toolCalls = append(toolCalls, llm.ToolCall{
-				ID:                  outputItem.CallID,
-				Type:                "function",
-				TransformerMetadata: encryptedFunctionArgsMetadata(outputItem.EncryptedFunctionArgs),
-				Function: llm.FunctionCall{
-					Name:      flatFunctionName(outputItem.Namespace, outputItem.Name),
-					Namespace: outputItem.Namespace,
-					Arguments: outputItem.Arguments,
-				},
-			})
-		case "custom_tool_call":
-			inputStr := ""
-			if outputItem.Input != nil {
-				inputStr = *outputItem.Input
-			}
-
-			toolCalls = append(toolCalls, llm.ToolCall{
-				ID:   outputItem.CallID,
-				Type: llm.ToolTypeResponsesCustomTool,
-				ResponseCustomToolCall: &llm.ResponseCustomToolCall{
-					CallID: outputItem.CallID,
-					Name:   outputItem.Name,
-					Input:  inputStr,
-				},
-			})
+		case "function_call", "custom_tool_call":
+			call := toolCallFromItem(&outputItem)
+			call.Function.Name = flatFunctionName(call.Function.Namespace, call.Function.Name)
+			toolCalls = append(toolCalls, call)
 		case "reasoning":
 			reasoningItem := reasoningFromItem(outputItem)
 			reasoningContent.WriteString(reasoningItem.Content)

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/samber/lo"
+	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
@@ -65,13 +66,14 @@ type outboundStreamState struct {
 	usage              *llm.Usage
 	created            int64
 
-	// Content accumulation
-	textContent strings.Builder
+	textEmitted bool
 
 	// Tool call tracking
-	toolCalls     map[string]*llm.ToolCall // callID -> tool call
-	itemToCallID  map[string]string        // item.id -> call_id mapping
-	toolCallIndex map[string]int           // callID -> index in the output
+	outputKinds    map[int]string
+	searchCalls    map[int]llm.ResponsesOutputItem
+	toolCalls      map[string]*streamToolCall // callID -> tool call
+	itemToCallID   map[string]string          // item.id -> call_id mapping
+	outputToCallID map[int]string             // Responses output_index -> call_id
 
 	// Reasoning signature tracking
 	pendingReasoningEncryptedContent map[string]*string
@@ -85,6 +87,148 @@ type outboundStreamState struct {
 }
 
 const responsesOpenReasoningIDsKey = "openai_responses_open_reasoning_ids"
+
+func (s *outboundStreamState) toolID(event *StreamEvent) string {
+	call := event.CallID
+	if id := lo.FromPtr(event.ItemID); id != "" {
+		mapped := s.itemToCallID[id]
+		if mapped == "" {
+			mapped = id
+		}
+		if call != "" && mapped != call {
+			return ""
+		}
+		call = mapped
+	}
+	if !event.MissingOutputIndex {
+		byIndex := s.outputToCallID[event.OutputIndex]
+		if call == "" {
+			return byIndex
+		}
+		if byIndex != "" && byIndex != call {
+			return ""
+		}
+	}
+	if call != "" {
+		return call
+	}
+	if len(s.toolCalls) == 1 {
+		for id := range s.toolCalls {
+			return id
+		}
+	}
+	return ""
+}
+
+// 工具调用的顺序由上游输出位置决定。分片和完成事件可以交错到达。
+func (s *outboundStreamState) observePosition(event *StreamEvent) error {
+	index := event.OutputIndex
+	var kind string
+	switch event.Type {
+	case StreamEventTypeOutputItemAdded, StreamEventTypeOutputItemDone:
+		if event.Item == nil || event.MissingOutputIndex {
+			return nil
+		}
+		kind = event.Item.Type
+	case StreamEventTypeOutputTextDelta:
+		kind = "message"
+	case StreamEventTypeReasoningSummaryTextDelta, StreamEventTypeReasoningTextDelta:
+		kind = "reasoning"
+	default:
+		return nil
+	}
+	if index < 0 || index >= 1024 {
+		return fmt.Errorf("%w: invalid Responses output index %d", httpclient.ErrRequestMayHaveExecuted, index)
+	}
+	if s.outputKinds == nil {
+		s.outputKinds = make(map[int]string)
+	}
+	if prev := s.outputKinds[index]; prev != "" && prev != kind && (nativeCall(prev) || nativeCall(kind)) {
+		return fmt.Errorf("%w: conflicting Responses output[%d] types", httpclient.ErrRequestMayHaveExecuted, index)
+	}
+	s.outputKinds[index] = kind
+	if kind == "function_call" || kind == "custom_tool_call" {
+		item := event.Item
+		known := s.outputToCallID[index]
+		if item.CallID == "" {
+			item.CallID = known
+		}
+		if known != "" && known != item.CallID || item.ID != "" && s.itemToCallID[item.ID] != "" && s.itemToCallID[item.ID] != item.CallID {
+			return fmt.Errorf("%w: conflicting call at Responses output[%d]", httpclient.ErrRequestMayHaveExecuted, index)
+		}
+		if prev := s.toolCalls[item.CallID]; prev != nil && prev.Responses != nil {
+			details := prev.Responses
+			if details.Position != nil && *details.Position != index || details.ItemID != "" && item.ID != "" && details.ItemID != item.ID {
+				return fmt.Errorf("%w: conflicting item at Responses output[%d]", httpclient.ErrRequestMayHaveExecuted, index)
+			}
+		}
+	}
+	return nil
+}
+
+func streamCallFromItem(event *StreamEvent, index int) llm.ToolCall {
+	call := toolCallFromItem(event.Item)
+	call.Index = index
+	if !event.MissingOutputIndex {
+		if call.Responses == nil {
+			call.Responses = &llm.ResponsesToolCall{}
+		}
+		call.Responses.Position = lo.ToPtr(event.OutputIndex)
+	}
+	return call
+}
+
+func (s *outboundStreamState) alignTerminalTools(response *Response) error {
+	if len(s.toolCalls) == 0 && len(s.searchCalls) == 0 {
+		return nil
+	}
+	var items []Item
+	if response != nil {
+		items = response.Output
+	}
+	count := len(items)
+	for i, kind := range s.outputKinds {
+		if nativeCall(kind) {
+			count = max(count, i+1)
+		}
+	}
+	if count == len(items) {
+		return nil
+	}
+	if len(items) > 0 {
+		positions := make(map[string]int)
+		for _, call := range s.toolCalls {
+			if call.Responses != nil && call.Responses.Position != nil && call.Responses.ItemID != "" {
+				positions[call.Responses.ItemID] = *call.Responses.Position
+			}
+		}
+		for i, search := range s.searchCalls {
+			if id := gjson.GetBytes(search.Raw, "id").String(); id != "" {
+				positions[id] = i
+			}
+		}
+		var ok bool
+		items, ok = alignSparseOutput(items, count, positions, func(item Item) string { return item.ID })
+		if !ok {
+			return fmt.Errorf("%w: inconsistent Responses item order", httpclient.ErrRequestMayHaveExecuted)
+		}
+		response.Output = items
+	}
+	for i := 0; i < count; i++ {
+		if s.outputKinds[i] == "" && (i >= len(items) || items[i].Type == "") {
+			return fmt.Errorf("%w: missing Responses output[%d]", httpclient.ErrRequestMayHaveExecuted, i)
+		}
+	}
+	return nil
+}
+
+func (s *outboundStreamState) inputCall(event *StreamEvent, custom bool) (*streamToolCall, error) {
+	call := s.toolCalls[s.toolID(event)]
+	if call == nil || custom != (call.ResponseCustomToolCall != nil) {
+		return nil, fmt.Errorf("%w: inconsistent Responses tool input at index %d", httpclient.ErrRequestMayHaveExecuted, event.OutputIndex)
+	}
+	return call, nil
+}
 
 func (s *outboundStreamState) startReasoning(id string, encrypted *string) {
 	if _, exists := s.pendingReasoningEncryptedContent[id]; !exists {
@@ -129,9 +273,9 @@ func newResponsesOutboundStream(stream streams.Stream[*httpclient.StreamEvent]) 
 	return &responsesOutboundStream{
 		stream: stream,
 		state: &outboundStreamState{
-			toolCalls:                        make(map[string]*llm.ToolCall),
+			toolCalls:                        make(map[string]*streamToolCall),
 			itemToCallID:                     make(map[string]string),
-			toolCallIndex:                    make(map[string]int),
+			outputToCallID:                   make(map[int]string),
 			pendingReasoningEncryptedContent: make(map[string]*string),
 			transformerMetadata:              make(map[string]any),
 		},
@@ -139,7 +283,7 @@ func newResponsesOutboundStream(stream streams.Stream[*httpclient.StreamEvent]) 
 }
 
 func (s *responsesOutboundStream) enqueue(resp *llm.Response) {
-	if responseHasMeaningfulContent(resp) {
+	if resp.HasResponsesClientCall() || responseHasMeaningfulContent(resp) {
 		s.contentCommitted = true
 	}
 	s.eventQueue = append(s.eventQueue, resp)
@@ -250,6 +394,9 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 		streamEvent.Type = StreamEventTypeResponseMetadata
 	}
 
+	if err := s.state.observePosition(&streamEvent); err != nil {
+		return err
+	}
 	if slog.Default().Enabled(context.Background(), slog.LevelDebug) {
 		slog.DebugContext(context.Background(), "received response stream event", slog.Any("event", streamEvent))
 	}
@@ -369,129 +516,60 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 			appendResponseWebSearchCallMetadata(s.state.transformerMetadata, *item)
 			resp.TransformerMetadata = map[string]any{responsesWebSearchCallsTransformerMetadataKey: s.state.transformerMetadata[responsesWebSearchCallsTransformerMetadataKey]}
 
-		case "function_call":
-			// Initialize tool call tracking
-			toolCallIdx := len(s.state.toolCalls)
-			s.state.toolCalls[item.CallID] = &llm.ToolCall{
-				ID:                  item.CallID,
-				Type:                "function",
-				TransformerMetadata: encryptedFunctionArgsMetadata(item.EncryptedFunctionArgs),
-				Function: llm.FunctionCall{
-					Name:      item.Name,
-					Namespace: item.Namespace,
-					Arguments: "",
-				},
+		case "function_call", "custom_tool_call":
+			call := streamCallFromItem(&streamEvent, len(s.state.toolCalls))
+			start := call
+			if call.ResponseCustomToolCall != nil {
+				custom := *call.ResponseCustomToolCall
+				start.ResponseCustomToolCall = &custom
 			}
-			// Map item.id to call_id for later lookup
+			stored := &streamToolCall{ToolCall: call, hasInput: item.Input != nil}
+			if item.Input != nil {
+				stored.input.WriteString(*item.Input)
+			} else {
+				stored.input.WriteString(item.Arguments)
+			}
+			s.state.toolCalls[item.CallID] = stored
 			s.state.itemToCallID[item.ID] = item.CallID
-			s.state.toolCallIndex[item.CallID] = toolCallIdx
-
-			resp.Choices = []llm.Choice{
-				{
-					Index: 0,
-					Delta: &llm.Message{
-						ToolCalls: []llm.ToolCall{
-							{
-								ID:                  item.CallID,
-								Type:                "function",
-								Index:               toolCallIdx,
-								TransformerMetadata: encryptedFunctionArgsMetadata(item.EncryptedFunctionArgs),
-								Function: llm.FunctionCall{
-									Name:      item.Name,
-									Namespace: item.Namespace,
-								},
-							},
-						},
-					},
-				},
-			}
-
-		case "custom_tool_call":
-			// Custom tool call - initialize tracking, input will be streamed via delta events
-			toolCallIdx := len(s.state.toolCalls)
-			s.state.toolCalls[item.CallID] = &llm.ToolCall{
-				ID:   item.CallID,
-				Type: llm.ToolTypeResponsesCustomTool,
-				ResponseCustomToolCall: &llm.ResponseCustomToolCall{
-					CallID: item.CallID,
-					Name:   item.Name,
-					Input:  "",
-				},
-			}
-			s.state.itemToCallID[item.ID] = item.CallID
-			s.state.toolCallIndex[item.CallID] = toolCallIdx
-
-			resp.Choices = []llm.Choice{
-				{
-					Index: 0,
-					Delta: &llm.Message{
-						ToolCalls: []llm.ToolCall{
-							{
-								ID:    item.CallID,
-								Type:  llm.ToolTypeResponsesCustomTool,
-								Index: toolCallIdx,
-								ResponseCustomToolCall: &llm.ResponseCustomToolCall{
-									CallID: item.CallID,
-									Name:   item.Name,
-								},
-							},
-						},
-					},
-				},
-			}
-
+			s.state.outputToCallID[streamEvent.OutputIndex] = item.CallID
+			resp.Choices = []llm.Choice{{Index: 0, Delta: &llm.Message{ToolCalls: []llm.ToolCall{start}}}}
 		default:
-			// For other item types (e.g., message), skip - no meaningful content to emit
-			return nil // Intentionally skip this event
-		}
-
-	case StreamEventTypeFunctionCallArgumentsDelta:
-		// Function call arguments delta
-		if streamEvent.ItemID != nil {
-			// Look up call_id from item_id mapping
-			callID, ok := s.state.itemToCallID[*streamEvent.ItemID]
-			if !ok {
-				// Fallback: item_id might be the call_id itself
-				callID = *streamEvent.ItemID
+			if !opaqueOutput(item.Type) {
+				return nil
 			}
-
-			if tc, ok := s.state.toolCalls[callID]; ok {
-				tc.Function.Arguments += streamEvent.Delta
-				toolCallIdx := s.state.toolCallIndex[callID]
-
-				resp.Choices = []llm.Choice{
-					{
-						Index: 0,
-						Delta: &llm.Message{
-							ToolCalls: []llm.ToolCall{
-								{
-									Index: toolCallIdx,
-									Function: llm.FunctionCall{
-										Arguments: streamEvent.Delta,
-									},
-								},
-							},
-						},
-					},
+			native := nativeOutputItem(streamEvent.OutputIndex, *item, streamEvent.Type)
+			if item.Type == "tool_search_call" {
+				native, _, err = s.state.observeSearch(streamEvent.OutputIndex, *item, streamEvent.Type, streamEvent.MissingOutputIndex)
+				if err != nil {
+					return err
 				}
 			}
+			resp.ResponsesOutput = []llm.ResponsesOutputItem{native}
 		}
+
+	case StreamEventTypeFunctionCallArgumentsDelta, StreamEventTypeCustomToolCallInputDelta:
+		custom := streamEvent.Type == StreamEventTypeCustomToolCallInputDelta
+		tc, err := s.state.inputCall(&streamEvent, custom)
+		if err != nil {
+			return err
+		}
+		callID := tc.ID
+		tc.appendInput(streamEvent.Delta)
+		delta := llm.ToolCall{Index: tc.Index}
+		if custom {
+			delta.Type = llm.ToolTypeResponsesCustomTool
+			delta.ResponseCustomToolCall = &llm.ResponseCustomToolCall{CallID: callID, Name: tc.ResponseCustomToolCall.Name, Input: streamEvent.Delta}
+		} else {
+			delta.Function.Arguments = streamEvent.Delta
+		}
+		resp.Choices = []llm.Choice{{Index: 0, Delta: &llm.Message{ToolCalls: []llm.ToolCall{delta}}}}
 
 	case StreamEventTypeFunctionCallArgumentsDone:
-		callID := streamEvent.CallID
-		if callID == "" && streamEvent.ItemID != nil {
-			callID = s.state.itemToCallID[*streamEvent.ItemID]
-			if callID == "" {
-				// Fallback: item_id might be the call_id itself.
-				callID = *streamEvent.ItemID
-			}
+		tc, err := s.state.inputCall(&streamEvent, false)
+		if err != nil {
+			return err
 		}
-
-		tc, ok := s.state.toolCalls[callID]
-		if !ok {
-			return nil // Intentionally skip an unknown tool call.
-		}
-
+		callID := tc.ID
 		nameChanged := streamEvent.Name != "" && streamEvent.Name != tc.Function.Name
 		if nameChanged {
 			tc.Function.Name = streamEvent.Name
@@ -518,50 +596,16 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 		}
 		resp.Choices = []llm.Choice{{Index: 0, Delta: &llm.Message{ToolCalls: []llm.ToolCall{*delta}}}}
 
-	case StreamEventTypeCustomToolCallInputDelta:
-		// Custom tool call input delta - accumulate and emit as tool call delta
-		if streamEvent.ItemID != nil {
-			callID, ok := s.state.itemToCallID[*streamEvent.ItemID]
-			if !ok {
-				callID = *streamEvent.ItemID
-			}
-
-			if tc, ok := s.state.toolCalls[callID]; ok {
-				tc.ResponseCustomToolCall.Input += streamEvent.Delta
-				toolCallIdx := s.state.toolCallIndex[callID]
-
-				resp.Choices = []llm.Choice{
-					{
-						Index: 0,
-						Delta: &llm.Message{
-							ToolCalls: []llm.ToolCall{
-								{
-									Index: toolCallIdx,
-									Type:  llm.ToolTypeResponsesCustomTool,
-									ResponseCustomToolCall: &llm.ResponseCustomToolCall{
-										CallID: callID,
-										Name:   tc.ResponseCustomToolCall.Name,
-										Input:  streamEvent.Delta,
-									},
-								},
-							},
-						},
-					},
-				}
-			}
-		}
-
 	case StreamEventTypeCustomToolCallInputDone:
-		if streamEvent.ItemID == nil {
-			return nil // Intentionally skip an unassociated final input.
+		tc, err := s.state.inputCall(&streamEvent, true)
+		if err != nil {
+			return err
 		}
-
-		callID, ok := s.state.itemToCallID[*streamEvent.ItemID]
-		if !ok {
-			callID = *streamEvent.ItemID
+		if streamEvent.MissingInput {
+			return nil
 		}
-
-		emitted, err := s.reconcileCustomToolCallInput(resp, callID, streamEvent.Input)
+		tc.hasInput = true
+		emitted, err := s.reconcileCustomToolCallInput(resp, tc.ID, streamEvent.Input)
 		if err != nil {
 			return err
 		}
@@ -575,7 +619,7 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 
 	case StreamEventTypeOutputTextDelta:
 		// Text content delta
-		s.state.textContent.WriteString(streamEvent.Delta)
+		s.state.textEmitted = true
 
 		resp.Choices = []llm.Choice{
 			{
@@ -622,6 +666,18 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 		if streamEvent.Item == nil {
 			return nil // Intentionally skip this event
 		}
+		if streamEvent.Item.Type == "tool_search_call" {
+			native, emit, err := s.state.observeSearch(streamEvent.OutputIndex, *streamEvent.Item, streamEvent.Type, streamEvent.MissingOutputIndex)
+			if err != nil || !emit {
+				return err
+			}
+			resp.ResponsesOutput = []llm.ResponsesOutputItem{native}
+			break
+		}
+		if opaqueOutput(streamEvent.Item.Type) {
+			resp.ResponsesOutput = []llm.ResponsesOutputItem{nativeOutputItem(streamEvent.OutputIndex, *streamEvent.Item, streamEvent.Type)}
+			break
+		}
 		if streamEvent.Item.Type == "function_call" || streamEvent.Item.Type == "custom_tool_call" {
 			callID := streamEvent.Item.CallID
 			if callID == "" {
@@ -629,17 +685,32 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 			}
 			stored := s.state.toolCalls[callID]
 			if stored == nil {
+				if streamEvent.Item.Status != nil && *streamEvent.Item.Status != "completed" {
+					return nil
+				}
+				call := streamCallFromItem(&streamEvent, len(s.state.toolCalls))
+				s.state.toolCalls[call.ID] = &streamToolCall{ToolCall: call, hasInput: streamEvent.Item.Input != nil}
+				s.state.itemToCallID[streamEvent.Item.ID] = call.ID
+				s.state.outputToCallID[streamEvent.OutputIndex] = call.ID
+				resp.Choices = []llm.Choice{{Delta: &llm.Message{ToolCalls: []llm.ToolCall{call}}}}
+				break
+			}
+			if streamEvent.Item.Input != nil {
+				stored.hasInput = true
+			}
+			mergeCallDetails(&stored.ToolCall, callDetails(streamEvent.Item))
+			if streamEvent.Item.Type == "function_call" {
+				retainEncryptedFunctionArgs(&stored.ToolCall, streamEvent.Item.EncryptedFunctionArgs)
+			}
+			if streamEvent.Item.Status != nil && *streamEvent.Item.Status != "completed" {
 				return nil
 			}
-			if streamEvent.Item.Type == "function_call" {
-				retainEncryptedFunctionArgs(stored, streamEvent.Item.EncryptedFunctionArgs)
-			}
-			if lo.FromPtr(streamEvent.Item.Status) != "completed" {
+			if streamEvent.Item.Status == nil && streamEvent.Item.Arguments == "" && streamEvent.Item.Input == nil {
 				// The Responses protocol permits item.done without status. Keep
 				// its final metadata while leaving completion to the terminal event.
-				if lo.FromPtr(streamEvent.Item.Status) == "" && streamEvent.Item.Type == "function_call" && streamEvent.Item.EncryptedFunctionArgs != nil {
+				if streamEvent.Item.EncryptedFunctionArgs != nil || streamEvent.Item.EncryptedContent != nil {
 					resp.Choices = []llm.Choice{{Index: 0, Delta: &llm.Message{ToolCalls: []llm.ToolCall{{
-						Index: s.state.toolCallIndex[callID], TransformerMetadata: encryptedFunctionArgsMetadata(streamEvent.Item.EncryptedFunctionArgs),
+						Index: stored.Index, Responses: stored.Responses, TransformerMetadata: encryptedFunctionArgsMetadata(streamEvent.Item.EncryptedFunctionArgs),
 					}}}}}
 					break
 				}
@@ -677,10 +748,18 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 					delta.Function.Namespace = ""
 				}
 			}
+			if streamEvent.Item.Status == nil || !stored.valid() {
+				resp.Choices = []llm.Choice{{Delta: &llm.Message{ToolCalls: []llm.ToolCall{*delta}}}}
+				break
+			}
 			if delta.TransformerMetadata == nil {
 				delta.TransformerMetadata = make(map[string]any)
 			}
 			delta.TransformerMetadata[responsesToolCallCompletedMetadataKey] = true
+			if stored.TransformerMetadata == nil {
+				stored.TransformerMetadata = make(map[string]any)
+			}
+			stored.TransformerMetadata[responsesToolCallCompletedMetadataKey] = true
 			resp.Choices = []llm.Choice{{Index: 0, Delta: &llm.Message{ToolCalls: []llm.ToolCall{*delta}}}}
 			break
 		}
@@ -731,22 +810,18 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 		}
 
 		msg := convertOutputToMessage([]Item{*streamEvent.Item}, s.state.transformerMetadata)
-		if len(msg.Annotations) == 0 {
-			return nil // Intentionally skip this event
+		if !s.state.textEmitted && msg.Content.Content != nil && *msg.Content.Content != "" {
+			s.state.textEmitted = true
+		} else if len(msg.Annotations) > 0 {
+			msg = llm.Message{Annotations: msg.Annotations}
+		} else {
+			return nil
 		}
 		if len(s.state.transformerMetadata) > 0 {
 			resp.TransformerMetadata = s.state.transformerMetadata
 			s.state.transformerMetadataEmitted = true
 		}
-
-		resp.Choices = []llm.Choice{
-			{
-				Index: 0,
-				Delta: &llm.Message{
-					Annotations: msg.Annotations,
-				},
-			},
-		}
+		resp.Choices = []llm.Choice{{Delta: &msg}}
 
 	case StreamEventTypeContentPartDone,
 		StreamEventTypeReasoningSummaryPartAdded, StreamEventTypeReasoningSummaryPartDone:
@@ -764,11 +839,39 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 			}
 			return responseFailedError(streamEvent)
 		}
+		completed := (streamEvent.Type == StreamEventTypeResponseCompleted || streamEvent.Type == "response.done") && (streamEvent.Response == nil || streamEvent.Response.Status == nil || *streamEvent.Response.Status == "completed")
+		if completed {
+			if err := s.state.alignTerminalTools(streamEvent.Response); err != nil {
+				return err
+			}
+		}
 		// Response completed - emit two events: one with finish_reason, one with usage
-		s.responseCompleted = true
 		if streamEvent.Response != nil {
 			s.state.previousResponseID = streamEvent.Response.PreviousResponseID
 			resp.PreviousResponseID = s.state.previousResponseID
+			if streamEvent.Response.ID != "" {
+				resp.ID = streamEvent.Response.ID
+				s.state.responseID = resp.ID
+			}
+			if streamEvent.Response.Model != "" {
+				resp.Model = streamEvent.Response.Model
+				s.state.responseModel = resp.Model
+			}
+			if streamEvent.Response.CreatedAt != 0 {
+				resp.Created = streamEvent.Response.CreatedAt
+				s.state.created = resp.Created
+			}
+			for i, item := range streamEvent.Response.Output {
+				if item.Type == "tool_search_call" && completed {
+					native, _, err := s.state.observeSearch(i, item, "", false)
+					if err != nil {
+						return err
+					}
+					resp.ResponsesOutput = append(resp.ResponsesOutput, native)
+				} else if opaqueOutput(item.Type) {
+					resp.ResponsesOutput = append(resp.ResponsesOutput, nativeOutputItem(i, item, ""))
+				}
+			}
 		}
 
 		// Providers can send a dedicated terminal event or attach the outcome to
@@ -799,6 +902,19 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 			finishReason = "cancelled"
 		}
 		if finishReason == "" {
+			for index, search := range s.state.searchCalls {
+				if search.Event == string(StreamEventTypeOutputItemAdded) {
+					raw, err := completedSearch(search.Raw)
+					if err != nil {
+						return err
+					}
+					search = nativeOutputItem(index, Item{Type: "tool_search_call", Raw: raw}, StreamEventTypeOutputItemDone)
+					resp.ResponsesOutput = append(resp.ResponsesOutput, search)
+				}
+				if !validNativeCall(search.Raw) {
+					return fmt.Errorf("%w: incomplete Responses search output[%d]", httpclient.ErrRequestMayHaveExecuted, index)
+				}
+			}
 			if len(s.state.toolCalls) > 0 {
 				finishReason = "tool_calls"
 			} else {
@@ -806,11 +922,97 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 			}
 		}
 
-		// First event: finish_reason with empty delta
+		var finalCalls []llm.ToolCall
+		emitTerminalItem := func(msg *llm.Message) {
+			s.enqueue(&llm.Response{ID: resp.ID, Model: resp.Model, Object: resp.Object, Created: resp.Created, Choices: []llm.Choice{{Delta: msg}}})
+		}
+		if streamEvent.Response != nil && (finishReason == "stop" || finishReason == "tool_calls") {
+			for i, item := range streamEvent.Response.Output {
+				if item.Type == "message" && !s.state.textEmitted {
+					msg := convertOutputToMessage([]Item{item}, s.state.transformerMetadata)
+					if msg.Content.Content != nil {
+						if len(finalCalls) > 0 {
+							emitTerminalItem(&llm.Message{ToolCalls: finalCalls})
+							finalCalls = nil
+						}
+						emitTerminalItem(&msg)
+					}
+					continue
+				}
+				if item.Type != "function_call" && item.Type != "custom_tool_call" {
+					continue
+				}
+				if item.Status != nil && *item.Status != "completed" && s.state.toolCalls[item.CallID] == nil {
+					raw, err := json.Marshal(item)
+					if err != nil {
+						return err
+					}
+					resp.ResponsesOutput = append(resp.ResponsesOutput, llm.ResponsesOutputItem{Index: i, Raw: raw})
+					continue
+				}
+				if item.CallID == "" {
+					item.CallID = s.state.itemToCallID[item.ID]
+				}
+				if stored := s.state.toolCalls[item.CallID]; stored != nil {
+					if item.Input != nil {
+						stored.hasInput = true
+					}
+					mergeCallDetails(&stored.ToolCall, callDetails(&item))
+					retainEncryptedFunctionArgs(&stored.ToolCall, item.EncryptedFunctionArgs)
+					if stored.TransformerMetadata[responsesToolCallCompletedMetadataKey] == true {
+						if item.EncryptedContent != nil || item.EncryptedFunctionArgs != nil || item.Status != nil && *item.Status != "completed" {
+							finalCalls = append(finalCalls, llm.ToolCall{Index: stored.Index, Responses: stored.Responses, TransformerMetadata: encryptedFunctionArgsMetadata(item.EncryptedFunctionArgs)})
+						}
+						continue
+					}
+					lateName := stored.Function.Name == "" && item.Name != "" && item.Type == "function_call"
+					lateNamespace := stored.Function.Namespace == "" && item.Namespace != "" && item.Type == "function_call"
+					if lateName {
+						stored.Function.Name = item.Name
+					}
+					if lateNamespace {
+						stored.Function.Namespace = item.Namespace
+					}
+					value := item.Arguments
+					if item.Input != nil {
+						value = *item.Input
+					}
+					delta, err := s.finalToolInputDelta(item.CallID, value)
+					if err != nil {
+						return err
+					}
+					delta.ID = ""
+					if !lateName {
+						delta.Function.Name = ""
+					}
+					if !lateNamespace && !lateName {
+						delta.Function.Namespace = ""
+					}
+					if !lateName && !lateNamespace && delta.Function.Arguments == "" && (delta.ResponseCustomToolCall == nil || delta.ResponseCustomToolCall.Input == "") && delta.Responses == nil && len(delta.TransformerMetadata) == 0 {
+						continue
+					}
+					finalCalls = append(finalCalls, *delta)
+					continue
+				}
+				call := toolCallFromItem(&item)
+				call.Index = len(s.state.toolCalls)
+				s.state.toolCalls[call.ID] = &streamToolCall{ToolCall: call, hasInput: item.Input != nil}
+				finalCalls = append(finalCalls, call)
+				finishReason = "tool_calls"
+			}
+		}
+		if finishReason == "tool_calls" {
+			for _, call := range s.state.toolCalls {
+				if !call.valid() {
+					return fmt.Errorf("%w: incomplete Responses tool call at index %d", httpclient.ErrRequestMayHaveExecuted, call.Index)
+				}
+			}
+		}
+		s.responseCompleted = true
 		resp.Choices = []llm.Choice{
 			{
 				Index:        0,
-				Delta:        &llm.Message{},
+				Delta:        &llm.Message{ToolCalls: finalCalls},
 				FinishReason: &finishReason,
 			},
 		}
@@ -1003,9 +1205,9 @@ func (s *responsesOutboundStream) finalToolInputDelta(callID, finalInput string)
 			// JSON formatting can change while the argument value stays the same.
 		default:
 			if custom {
-				return nil, fmt.Errorf("custom tool input mismatch for call_id %q", callID)
+				return nil, fmt.Errorf("%w: custom tool input mismatch for call_id %q", httpclient.ErrRequestMayHaveExecuted, callID)
 			}
-			return nil, fmt.Errorf("function call arguments mismatch for call_id %q", callID)
+			return nil, fmt.Errorf("%w: function call arguments mismatch for call_id %q", httpclient.ErrRequestMayHaveExecuted, callID)
 		}
 		if custom {
 			stored.ResponseCustomToolCall.Input = finalInput
@@ -1014,9 +1216,9 @@ func (s *responsesOutboundStream) finalToolInputDelta(callID, finalInput string)
 		}
 	}
 	delta := &llm.ToolCall{
-		ID: stored.ID, Type: stored.Type, Index: s.state.toolCallIndex[callID],
+		ID: stored.ID, Type: stored.Type, Responses: stored.Responses, Index: stored.Index,
 		Function:            llm.FunctionCall{Name: stored.Function.Name, Namespace: stored.Function.Namespace, Arguments: missing},
-		TransformerMetadata: encryptedFunctionArgsMetadata(encryptedFunctionArgs(*stored)),
+		TransformerMetadata: encryptedFunctionArgsMetadata(encryptedFunctionArgs(stored.ToolCall)),
 	}
 	if custom {
 		delta.Function = llm.FunctionCall{}

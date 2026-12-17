@@ -31,7 +31,7 @@ func (t *InboundTransformer) TransformStream(
 	return &responsesInboundStream{
 		source:              stream,
 		ctx:                 ctx,
-		toolCalls:           make(map[int]*llm.ToolCall),
+		toolCalls:           make(map[int]*streamToolCall),
 		transformerMetadata: make(map[string]any),
 		reasoningItems:      make(map[string]*reasoningItemState),
 	}, nil
@@ -78,7 +78,9 @@ type responsesInboundStream struct {
 	reasoningItems  map[string]*reasoningItemState
 
 	// Tool call tracking
-	toolCalls           map[int]*llm.ToolCall
+	nativeIndexes       map[int]int
+	terminalItems       []llm.ResponsesOutputItem
+	toolCalls           map[int]*streamToolCall
 	currentToolCallIdx  int
 	toolCallItemStarted map[int]bool
 	toolCallOutputIndex map[int]int // Maps tool call index to output index
@@ -104,7 +106,7 @@ func (s *responsesInboundStream) enqueueEvent(ev *StreamEvent) error {
 	ev.SequenceNumber = s.sequenceNumber
 	s.sequenceNumber++
 
-	eventData, err := json.Marshal(ev)
+	eventData, err := MarshalStreamEvent(ev)
 	if err != nil {
 		return err
 	}
@@ -269,6 +271,10 @@ func (s *responsesInboundStream) Next() bool {
 		s.aggregator.responseError = responseStreamError(chunk.Error)
 	}
 
+	if err := s.handleNativeOutput(chunk.ResponsesOutput); err != nil {
+		s.err = err
+		return false
+	}
 	// Process choices
 	if len(chunk.Choices) > 0 {
 		choice := chunk.Choices[0]
@@ -296,7 +302,7 @@ func (s *responsesInboundStream) Next() bool {
 
 		// Handle text content delta
 		if choice.Delta != nil && choice.Delta.Content.Content != nil && *choice.Delta.Content.Content != "" {
-			if err := s.handleTextContent(choice.Delta.Content.Content, openIDs); err != nil {
+			if err := s.handleTextContent(choice.Delta.ID, choice.Delta.Content.Content, openIDs); err != nil {
 				s.err = err
 				return false
 			}
@@ -319,6 +325,19 @@ func (s *responsesInboundStream) Next() bool {
 		// Handle finish reason
 		if choice.FinishReason != nil && !s.hasFinished {
 			s.hasFinished = true
+			// 中转可能省略 response.created，或仅在终态返回真实的响应编号。
+			if chunk.ID != "" {
+				s.aggregator.responseID = chunk.ID
+			}
+			if chunk.Model != "" {
+				s.aggregator.model = chunk.Model
+			}
+			if chunk.Created != 0 {
+				s.aggregator.createdAt = chunk.Created
+			}
+			if chunk.PreviousResponseID != nil {
+				s.aggregator.previousResponseID = chunk.PreviousResponseID
+			}
 
 			// Map the finish_reason to the final Responses status and event type.
 			switch *choice.FinishReason {
@@ -367,12 +386,59 @@ func (s *responsesInboundStream) Next() bool {
 	return s.Next()
 }
 
+func (s *responsesInboundStream) handleNativeOutput(items []llm.ResponsesOutputItem) error {
+	for _, native := range items {
+		index, seen := s.nativeIndexes[native.Index]
+		if native.Event == "" && !seen {
+			s.terminalItems = append(s.terminalItems, native)
+			continue
+		}
+		if !seen {
+			if err := s.closeMessageItem(); err != nil {
+				return err
+			}
+			if s.nativeIndexes == nil {
+				s.nativeIndexes = make(map[int]int)
+			}
+			index = s.reserveOutputIndex(native.Index)
+			s.nativeIndexes[native.Index] = index
+		}
+		if native.Event == "" {
+			observed := s.aggregator.lastItemByOutputIndex(index)
+			if observed == nil {
+				return fmt.Errorf("missing native output at index %d", index)
+			}
+			observed.snapshot, _ = mergeOutputItem(observed.snapshot, native.Raw, !observed.done)
+			continue
+		}
+		var item Item
+		if err := json.Unmarshal(native.Raw, &item); err != nil {
+			return err
+		}
+		if err := s.enqueueEvent(&StreamEvent{Type: StreamEventType(native.Event), OutputIndex: index, Item: &item}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // enqueueTerminalResponse serves both the final usage chunk and clean stream end.
 func (s *responsesInboundStream) enqueueTerminalResponse() error {
 	if s.aggregator.status == "" || s.aggregator.status == "in_progress" {
 		s.aggregator.status = "completed"
 	}
 	response := s.aggregator.buildResponse()
+	response.Output = insertNativeOutput(response.Output, s.terminalItems)
+	for _, item := range response.Output {
+		if item.Type == "message" && item.Content != nil {
+			for i := range item.Content.Items {
+				part := &item.Content.Items[i]
+				if part.Type == "output_text" && part.Annotations == nil {
+					part.Annotations = []Annotation{}
+				}
+			}
+		}
+	}
 	if s.usage != nil {
 		response.Usage = ConvertLLMUsageToResponsesUsage(s.usage)
 	}
@@ -615,7 +681,7 @@ func (s *responsesInboundStream) closeOpenReasoningItems(keepOpen []string) erro
 	return nil
 }
 
-func (s *responsesInboundStream) handleTextContent(content *string, openIDs []string) error {
+func (s *responsesInboundStream) handleTextContent(id string, content *string, openIDs []string) error {
 	if err := s.closeOpenReasoningItems(openIDs); err != nil {
 		return err
 	}
@@ -624,7 +690,10 @@ func (s *responsesInboundStream) handleTextContent(content *string, openIDs []st
 	if !s.hasMessageItemStarted {
 		s.hasMessageItemStarted = true
 
-		s.currentItemID = generateItemID()
+		s.currentItemID = id
+		if id == "" {
+			s.currentItemID = generateItemID()
+		}
 
 		err := s.enqueueEvent(&StreamEvent{
 			Type:        StreamEventTypeOutputItemAdded,
@@ -740,7 +809,21 @@ func (s *responsesInboundStream) handleToolCalls(toolCalls []llm.ToolCall) error
 	for _, tc := range toolCalls {
 		toolCallIndex := tc.Index
 		completed, _ := tc.TransformerMetadata[responsesToolCallCompletedMetadataKey].(bool)
-		if stored := s.toolCalls[toolCallIndex]; completed && stored != nil && stored.TransformerMetadata[responsesToolCallCompletedMetadataKey] == true {
+		if stored := s.toolCalls[toolCallIndex]; stored != nil && stored.TransformerMetadata[responsesToolCallCompletedMetadataKey] == true {
+			// 完整终态可以补充加密标记，但不能再次发送已完成的调用。
+			if item := s.aggregator.lastItemByOutputIndex(s.toolCallOutputIndex[toolCallIndex]); item != nil {
+				if tc.Responses != nil {
+					if tc.Responses.EncryptedContent != nil {
+						item.EncryptedContent = tc.Responses.EncryptedContent
+					}
+					if tc.Responses.Status != nil {
+						item.Status = *tc.Responses.Status
+					}
+				}
+				if args := encryptedFunctionArgs(tc); args != nil {
+					item.EncryptedFunctionArgs = args
+				}
+			}
 			continue
 		}
 
@@ -750,7 +833,8 @@ func (s *responsesInboundStream) handleToolCalls(toolCalls []llm.ToolCall) error
 				return err
 			}
 		}
-		retainEncryptedFunctionArgs(s.toolCalls[toolCallIndex], encryptedFunctionArgs(tc))
+		mergeCallDetails(&s.toolCalls[toolCallIndex].ToolCall, tc.Responses)
+		retainEncryptedFunctionArgs(&s.toolCalls[toolCallIndex].ToolCall, encryptedFunctionArgs(tc))
 
 		// Process delta based on tool type
 		switch {
@@ -776,17 +860,23 @@ func (s *responsesInboundStream) handleToolCalls(toolCalls []llm.ToolCall) error
 func (s *responsesInboundStream) initToolCall(tc llm.ToolCall) error {
 	toolCallIndex := tc.Index
 
-	s.toolCalls[toolCallIndex] = &llm.ToolCall{
-		Index:                  toolCallIndex,
-		ID:                     tc.ID,
-		Type:                   tc.Type,
-		ResponseCustomToolCall: tc.ResponseCustomToolCall,
-		TransformerMetadata:    encryptedFunctionArgsMetadata(encryptedFunctionArgs(tc)),
+	s.toolCalls[toolCallIndex] = &streamToolCall{ToolCall: llm.ToolCall{
+		Index:               toolCallIndex,
+		ID:                  tc.ID,
+		Type:                tc.Type,
+		Responses:           tc.Responses,
+		TransformerMetadata: encryptedFunctionArgsMetadata(encryptedFunctionArgs(tc)),
 		Function: llm.FunctionCall{
 			Name:      tc.Function.Name,
 			Namespace: tc.Function.Namespace,
 			Arguments: "",
 		},
+	}}
+
+	if custom := tc.ResponseCustomToolCall; custom != nil {
+		copy := *custom
+		copy.Input = ""
+		s.toolCalls[toolCallIndex].ResponseCustomToolCall = &copy
 	}
 
 	// A Responses function_call must include its name in output_item.added for
@@ -799,6 +889,18 @@ func (s *responsesInboundStream) initToolCall(tc llm.ToolCall) error {
 	return s.startToolCallItem(toolCallIndex)
 }
 
+// 保留工具的原始位置，其他输出仍按先后顺序占用空位。
+func (s *responsesInboundStream) reserveOutputIndex(preferred int) int {
+	index := s.outputIndex
+	if preferred >= 0 && preferred < 1024 && s.aggregator.lastItemByOutputIndex(preferred) == nil {
+		index = preferred
+	}
+	for s.outputIndex == index || s.aggregator.lastItemByOutputIndex(s.outputIndex) != nil {
+		s.outputIndex++
+	}
+	return index
+}
+
 func (s *responsesInboundStream) startToolCallItem(toolCallIndex int) error {
 	if s.toolCallItemStarted[toolCallIndex] {
 		return nil
@@ -806,56 +908,30 @@ func (s *responsesInboundStream) startToolCallItem(toolCallIndex int) error {
 
 	tc := s.toolCalls[toolCallIndex]
 
-	itemID := tc.ID
+	itemID := tc.itemID()
 	if itemID == "" {
 		itemID = generateItemID()
 	}
 
-	switch {
-	case tc.ResponseCustomToolCall != nil:
-		item := &Item{
-			ID:     itemID,
-			Type:   "custom_tool_call",
-			Status: lo.ToPtr("in_progress"),
-			CallID: tc.ResponseCustomToolCall.CallID,
-			Name:   tc.ResponseCustomToolCall.Name,
-			Input:  lo.ToPtr(""),
-		}
-
-		err := s.enqueueEvent(&StreamEvent{
-			Type:        StreamEventTypeOutputItemAdded,
-			OutputIndex: s.outputIndex,
-			Item:        item,
-		})
-		if err != nil {
-			return fmt.Errorf("failed to enqueue output_item.added event: %w", err)
-		}
-
-	default:
-		item := &Item{
-			ID:                    itemID,
-			Type:                  "function_call",
-			Status:                lo.ToPtr("in_progress"),
-			CallID:                tc.ID,
-			Name:                  tc.Function.Name,
-			Namespace:             tc.Function.Namespace,
-			EncryptedFunctionArgs: encryptedFunctionArgs(*tc),
-		}
-
-		err := s.enqueueEvent(&StreamEvent{
-			Type:        StreamEventTypeOutputItemAdded,
-			OutputIndex: s.outputIndex,
-			Item:        item,
-		})
-		if err != nil {
-			return fmt.Errorf("failed to enqueue output_item.added event: %w", err)
-		}
+	item := toolCallItem(tc.ToolCall)
+	item.ID = itemID
+	item.Status = lo.ToPtr("in_progress")
+	item.Arguments = ""
+	if item.Input != nil {
+		item.Input = lo.ToPtr("")
+	}
+	preferred := s.outputIndex
+	if tc.Responses != nil && tc.Responses.Position != nil {
+		preferred = *tc.Responses.Position
+	}
+	index := s.reserveOutputIndex(preferred)
+	if err := s.enqueueEvent(&StreamEvent{Type: StreamEventTypeOutputItemAdded, OutputIndex: index, Item: &item}); err != nil {
+		return fmt.Errorf("failed to enqueue output_item.added event: %w", err)
 	}
 
 	s.toolCallItemStarted[toolCallIndex] = true
-	s.toolCallOutputIndex[toolCallIndex] = s.outputIndex
+	s.toolCallOutputIndex[toolCallIndex] = index
 	s.currentItemID = itemID
-	s.outputIndex++
 
 	return nil
 }
@@ -875,7 +951,7 @@ func (s *responsesInboundStream) handleFunctionCallDelta(tc llm.ToolCall) error 
 	if tc.Function.Namespace != "" {
 		storedToolCall.Function.Namespace = tc.Function.Namespace
 	}
-	storedToolCall.Function.Arguments += tc.Function.Arguments
+	storedToolCall.appendInput(tc.Function.Arguments)
 
 	argumentsToEmit := tc.Function.Arguments
 	if !s.toolCallItemStarted[toolCallIndex] {
@@ -893,7 +969,7 @@ func (s *responsesInboundStream) handleFunctionCallDelta(tc llm.ToolCall) error 
 	}
 
 	if argumentsToEmit != "" {
-		itemID := storedToolCall.ID
+		itemID := storedToolCall.itemID()
 		if itemID == "" {
 			itemID = s.currentItemID
 		}
@@ -915,10 +991,10 @@ func (s *responsesInboundStream) handleFunctionCallDelta(tc llm.ToolCall) error 
 
 func (s *responsesInboundStream) handleCustomToolCallDelta(tc llm.ToolCall) error {
 	toolCallIndex := tc.Index
-	s.toolCalls[toolCallIndex].ResponseCustomToolCall.Input += tc.ResponseCustomToolCall.Input
+	s.toolCalls[toolCallIndex].appendInput(tc.ResponseCustomToolCall.Input)
 
 	if tc.ResponseCustomToolCall.Input != "" {
-		itemID := s.toolCalls[toolCallIndex].ID
+		itemID := s.toolCalls[toolCallIndex].itemID()
 		if itemID == "" {
 			itemID = s.currentItemID
 		}
@@ -1126,7 +1202,7 @@ func (s *responsesInboundStream) closeToolCallItem(idx int) error {
 		return nil
 	}
 	tc := s.toolCalls[idx]
-	itemID := tc.ID
+	itemID := tc.itemID()
 	if itemID == "" {
 		itemID = s.currentItemID
 	}
@@ -1146,24 +1222,6 @@ func (s *responsesInboundStream) closeToolCallItem(idx int) error {
 			return fmt.Errorf("failed to enqueue custom_tool_call_input.done event: %w", err)
 		}
 
-		item := Item{
-			ID:     itemID,
-			Type:   "custom_tool_call",
-			Status: lo.ToPtr("completed"),
-			CallID: tc.ResponseCustomToolCall.CallID,
-			Name:   tc.ResponseCustomToolCall.Name,
-			Input:  lo.ToPtr(fullInput),
-		}
-
-		err = s.enqueueEvent(&StreamEvent{
-			Type:        StreamEventTypeOutputItemDone,
-			OutputIndex: s.toolCallOutputIndex[idx],
-			Item:        &item,
-		})
-		if err != nil {
-			return fmt.Errorf("failed to enqueue output_item.done event: %w", err)
-		}
-
 	default:
 		// Function call - emit function_call_arguments.done then output_item.done
 		err := s.enqueueEvent(&StreamEvent{
@@ -1179,25 +1237,15 @@ func (s *responsesInboundStream) closeToolCallItem(idx int) error {
 			return fmt.Errorf("failed to enqueue function_call_arguments.done event: %w", err)
 		}
 
-		item := Item{
-			ID:                    itemID,
-			Type:                  "function_call",
-			Status:                lo.ToPtr("completed"),
-			CallID:                tc.ID,
-			Name:                  tc.Function.Name,
-			Namespace:             tc.Function.Namespace,
-			Arguments:             tc.Function.Arguments,
-			EncryptedFunctionArgs: encryptedFunctionArgs(*tc),
-		}
-
-		err = s.enqueueEvent(&StreamEvent{
-			Type:        StreamEventTypeOutputItemDone,
-			OutputIndex: s.toolCallOutputIndex[idx],
-			Item:        &item,
-		})
-		if err != nil {
-			return fmt.Errorf("failed to enqueue output_item.done event: %w", err)
-		}
+	}
+	item := toolCallItem(tc.ToolCall)
+	item.ID = itemID
+	item.Status = lo.ToPtr("completed")
+	if tc.Responses != nil && tc.Responses.Status != nil && *tc.Responses.Status != "in_progress" {
+		item.Status = tc.Responses.Status
+	}
+	if err := s.enqueueEvent(&StreamEvent{Type: StreamEventTypeOutputItemDone, OutputIndex: s.toolCallOutputIndex[idx], Item: &item}); err != nil {
+		return fmt.Errorf("failed to enqueue output_item.done event: %w", err)
 	}
 
 	s.toolCallItemStarted[idx] = false

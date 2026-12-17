@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/samber/lo"
@@ -79,7 +80,7 @@ func (t *InboundTransformer) TransformRequest(ctx context.Context, httpReq *http
 		return nil, fmt.Errorf("%w: unsupported content type: %s", transformer.ErrInvalidRequest, contentType)
 	}
 
-	var req Request
+	var req inboundRequest
 	if err := json.Unmarshal(httpReq.Body, &req); err != nil {
 		return nil, fmt.Errorf("%w: failed to decode responses api request: %w", transformer.ErrInvalidRequest, err)
 	}
@@ -89,8 +90,11 @@ func (t *InboundTransformer) TransformRequest(ctx context.Context, httpReq *http
 		return nil, fmt.Errorf("%w: model is required", transformer.ErrInvalidRequest)
 	}
 
-	converted, err := convertToLLMRequest(&req, httpReq.Body)
+	converted, err := convertToLLMRequest(&req.Request)
 	if err != nil {
+		return nil, err
+	}
+	if err := req.attachExtensions(converted, httpReq.Body); err != nil {
 		return nil, err
 	}
 	converted.APIFormat = t.APIFormat()
@@ -209,7 +213,7 @@ func (t *InboundTransformer) TransformError(ctx context.Context, rawErr error) *
 }
 
 // convertToLLMRequest converts OpenAI Responses API Request to llm.Request.
-func convertToLLMRequest(req *Request, rawBody ...[]byte) (*llm.Request, error) {
+func convertToLLMRequest(req *Request) (*llm.Request, error) {
 	chatReq := &llm.Request{
 		Model:               req.Model,
 		Temperature:         req.Temperature,
@@ -346,12 +350,6 @@ func convertToLLMRequest(req *Request, rawBody ...[]byte) (*llm.Request, error) 
 		chatReq.Verbosity = req.Text.Verbosity
 	}
 
-	if len(rawBody) > 0 {
-		if err := attachOpenAIResponsesRequestExtensions(chatReq, req, rawBody[0]); err != nil {
-			return nil, err
-		}
-	}
-
 	result, err := flattenRequestFunctionNames(chatReq)
 	if err != nil {
 		return nil, err
@@ -370,11 +368,11 @@ func convertToolChoiceToLLM(src *ToolChoice) *llm.ToolChoice {
 	if src.Type != nil {
 		result.NamedToolChoice = &llm.NamedToolChoice{
 			Type:     *src.Type,
-			Function: llm.ToolFunction{Name: lo.FromPtr(src.Name)},
+			Function: llm.ToolFunction{Name: flatFunctionName(src.Namespace, lo.FromPtr(src.Name)), Namespace: src.Namespace},
 		}
 	}
 	for _, opt := range src.Tools {
-		result.Tools = append(result.Tools, llm.ToolOption{Type: opt.Type, Name: opt.Name})
+		result.Tools = append(result.Tools, llm.ToolOption{Type: opt.Type, Name: flatFunctionName(opt.Namespace, opt.Name), Namespace: opt.Namespace})
 	}
 	return result
 }
@@ -413,6 +411,26 @@ func convertInputToMessages(input *Input) ([]llm.Message, error) {
 		}
 
 		item := &input.Items[i]
+
+		if item.Type == "additional_tools" && !gjson.GetBytes(item.Raw, "tools").IsArray() {
+			return nil, fmt.Errorf("%w: input[%d].tools must be an array for additional_tools", transformer.ErrInvalidRequest, i)
+		}
+		if item.Type == "tool_search_call" || item.Type == "tool_search_output" {
+			raw := gjson.ParseBytes(item.Raw)
+			execution := raw.Get("execution")
+			if execution.Exists() && execution.String() != "client" && execution.String() != "server" {
+				return nil, fmt.Errorf("%w: input[%d].execution must be client or server", transformer.ErrInvalidRequest, i)
+			}
+			if execution.String() == "client" && item.CallID == "" {
+				return nil, fmt.Errorf("%w: input[%d].call_id is required for client tool search", transformer.ErrInvalidRequest, i)
+			}
+			if item.Type == "tool_search_call" && !raw.Get("arguments").IsObject() {
+				return nil, fmt.Errorf("%w: input[%d].arguments must be an object for tool_search_call", transformer.ErrInvalidRequest, i)
+			}
+			if item.Type == "tool_search_output" && !raw.Get("tools").IsArray() {
+				return nil, fmt.Errorf("%w: input[%d].tools must be an array for tool_search_output", transformer.ErrInvalidRequest, i)
+			}
+		}
 
 		// Handle reasoning item - merge with subsequent function_call or text items
 		if item.Type == "reasoning" {
@@ -509,6 +527,10 @@ func collectToolCallOutputs(items []Item, emitted []bool, from int, toolCalls []
 		}
 
 		item := &items[j]
+		switch item.Type {
+		case "tool_search_call", "tool_search_output", "configuration_update", "additional_tools", "agent_message", "item_reference":
+			return outputs, nil
+		}
 		if item.Type != "function_call_output" && item.Type != "custom_tool_call_output" {
 			continue
 		}
@@ -568,36 +590,8 @@ func convertReasoningWithFollowing(items []Item, startIdx int) (*llm.Message, in
 		nextItem := &items[i]
 
 		switch nextItem.Type {
-		case "function_call":
-			// Merge function_call into the same assistant message
-			msg.ToolCalls = append(msg.ToolCalls, llm.ToolCall{
-				ID:                  nextItem.CallID,
-				Type:                "function",
-				TransformerMetadata: encryptedFunctionArgsMetadata(nextItem.EncryptedFunctionArgs),
-				Function: llm.FunctionCall{
-					Name:      nextItem.Name,
-					Namespace: nextItem.Namespace,
-					Arguments: nextItem.Arguments,
-				},
-			})
-			consumed++
-
-		case "custom_tool_call":
-			// Merge custom_tool_call into the same assistant message
-			inputStr := ""
-			if nextItem.Input != nil {
-				inputStr = *nextItem.Input
-			}
-
-			msg.ToolCalls = append(msg.ToolCalls, llm.ToolCall{
-				ID:   nextItem.CallID,
-				Type: llm.ToolTypeResponsesCustomTool,
-				ResponseCustomToolCall: &llm.ResponseCustomToolCall{
-					CallID: nextItem.CallID,
-					Name:   nextItem.Name,
-					Input:  inputStr,
-				},
-			})
+		case "function_call", "custom_tool_call":
+			msg.ToolCalls = append(msg.ToolCalls, toolCallFromItem(nextItem))
 			consumed++
 
 		case "message", "input_text", "":
@@ -673,46 +667,11 @@ func convertItemToMessage(item *Item) (*llm.Message, error) {
 	case "input_file":
 		return responseInputFileMessage(item), nil
 
-	case "function_call":
-		// Function call from assistant - convert to tool call
-		return &llm.Message{
-			Role: "assistant",
-			ToolCalls: []llm.ToolCall{
-				{
-					ID:                  item.CallID,
-					Type:                "function",
-					TransformerMetadata: encryptedFunctionArgsMetadata(item.EncryptedFunctionArgs),
-					Function: llm.FunctionCall{
-						Name:      item.Name,
-						Namespace: item.Namespace,
-						Arguments: item.Arguments,
-					},
-				},
-			},
-		}, nil
+	case "function_call", "custom_tool_call":
+		return &llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{toolCallFromItem(item)}}, nil
 
-	case "custom_tool_call":
-		// Custom tool call from assistant - convert to tool call with ResponseCustomToolCall
-		inputStr := ""
-		if item.Input != nil {
-			inputStr = *item.Input
-		}
-
-		return &llm.Message{
-			Role: "assistant",
-			ToolCalls: []llm.ToolCall{
-				{
-					ID:   item.CallID,
-					Type: llm.ToolTypeResponsesCustomTool,
-					ResponseCustomToolCall: &llm.ResponseCustomToolCall{
-						CallID: item.CallID,
-						Name:   item.Name,
-						Input:  inputStr,
-					},
-				},
-			},
-		}, nil
-
+	case "tool_search_call", "tool_search_output":
+		return &llm.Message{ID: item.ID, ResponsesToolSearch: &llm.ResponsesToolSearch{Type: item.Type, Raw: item.Raw}}, nil
 	case "function_call_output", "custom_tool_call_output":
 		if item.Output == nil {
 			return nil, fmt.Errorf("%w: %s item must have non-nil Output", transformer.ErrInvalidRequest, item.Type)
@@ -721,10 +680,13 @@ func convertItemToMessage(item *Item) (*llm.Message, error) {
 			ID:         item.ID,
 			Role:       "tool",
 			ToolCallID: lo.ToPtr(item.CallID),
-			Content:    convertToMessageContent(*item.Output),
+			Content:    llm.MessageContent{Content: item.Output.Text},
 			ResponsesToolOutput: &llm.ResponsesToolOutput{
 				Type: item.Type, ID: item.ID, Namespace: item.Namespace,
 			},
+		}
+		if item.Output.Items != nil {
+			msg.Content = llm.MessageContent{MultipleContent: convertToMessageContentParts(*item.Output)}
 		}
 		if item.Name != "" {
 			msg.ToolCallName = lo.ToPtr(item.Name)
@@ -898,7 +860,7 @@ func convertToolsToLLM(tools []Tool) ([]llm.Tool, error) {
 			}
 
 			result = append(result, llm.Tool{
-				Type: "function",
+				Type: "function", DeferLoading: tool.DeferLoading,
 				Function: llm.Function{
 					Name:        tool.Name,
 					Description: tool.Description,
@@ -959,7 +921,7 @@ func convertToolsToLLM(tools []Tool) ([]llm.Tool, error) {
 			}
 
 			result = append(result, llm.Tool{
-				Type:               llm.ToolTypeResponsesCustomTool,
+				Type: llm.ToolTypeResponsesCustomTool, DeferLoading: tool.DeferLoading,
 				ResponseCustomTool: customTool,
 			})
 
@@ -975,7 +937,7 @@ func convertToolsToLLM(tools []Tool) ([]llm.Tool, error) {
 				}
 
 				result = append(result, llm.Tool{
-					Type: "function",
+					Type: "function", DeferLoading: subTool.DeferLoading,
 					Function: llm.Function{
 						Name:        subTool.Name,
 						Namespace:   tool.Name,
@@ -1081,7 +1043,14 @@ func attachAnnotationsToFirstTextItem(items []Item, annotations []llm.Annotation
 	return items, true
 }
 
-// convertToResponsesAPIResponse converts llm.Response to Responses API Response.
+func insertNativeOutput(output []Item, native []llm.ResponsesOutputItem) []Item {
+	for _, item := range native {
+		index := min(len(output), max(0, item.Index))
+		output = slices.Insert(output, index, Item{Raw: item.Raw})
+	}
+	return output
+}
+
 func convertToResponsesAPIResponse(chatResp *llm.Response) *Response {
 	resp := &Response{
 		Object:             "response",
@@ -1122,33 +1091,7 @@ func convertToResponsesAPIResponse(chatResp *llm.Response) *Response {
 		// output item for a later tool-result request.
 		resp.Output = append(resp.Output, buildReasoningItems(*message)...)
 
-		// Handle tool calls (function calls and custom tool calls)
-		if len(message.ToolCalls) > 0 {
-			for _, toolCall := range message.ToolCalls {
-				if toolCall.ResponseCustomToolCall != nil {
-					resp.Output = append(resp.Output, Item{
-						ID:     toolCall.ID,
-						Type:   "custom_tool_call",
-						CallID: toolCall.ResponseCustomToolCall.CallID,
-						Name:   toolCall.ResponseCustomToolCall.Name,
-						Input:  lo.ToPtr(toolCall.ResponseCustomToolCall.Input),
-						Status: lo.ToPtr("completed"),
-					})
-				} else {
-					resp.Output = append(resp.Output, Item{
-						ID:                    toolCall.ID,
-						Type:                  "function_call",
-						CallID:                toolCall.ID,
-						Name:                  toolCall.Function.Name,
-						Namespace:             toolCall.Function.Namespace,
-						Arguments:             toolCall.Function.Arguments,
-						EncryptedFunctionArgs: encryptedFunctionArgs(toolCall),
-						Status:                lo.ToPtr("completed"),
-					})
-				}
-			}
-		}
-
+		firstToolIndex := len(resp.Output)
 		// Handle text content
 		if message.Content.Content != nil && *message.Content.Content != "" {
 			text := *message.Content.Content
@@ -1215,6 +1158,25 @@ func convertToResponsesAPIResponse(chatResp *llm.Response) *Response {
 			}
 		}
 
+		// Chat places tools together. Native Responses can interleave them with messages.
+		for i, toolCall := range message.ToolCalls {
+			item := toolCallItem(toolCall)
+			if item.ID == "" {
+				item.ID = toolCall.ID
+			}
+			index := firstToolIndex + i
+			if details := toolCall.Responses; details != nil {
+				item.Status = details.Status
+				if details.Position != nil {
+					index = min(len(resp.Output), max(0, *details.Position))
+				}
+			}
+			if item.Status == nil && (choice.FinishReason == nil || *choice.FinishReason == "stop" || *choice.FinishReason == "tool_calls") {
+				item.Status = lo.ToPtr("completed")
+			}
+			resp.Output = slices.Insert(resp.Output, index, item)
+		}
+
 		// Set status based on finish reason
 		if choice.FinishReason != nil {
 			switch *choice.FinishReason {
@@ -1236,8 +1198,12 @@ func convertToResponsesAPIResponse(chatResp *llm.Response) *Response {
 		}
 	}
 
-	// If no output items were created, create an empty message
-	if len(resp.Output) == 0 {
+	resp.Output = insertNativeOutput(resp.Output, chatResp.ResponsesOutput)
+	if details, ok := chatResp.TransformerMetadata[responsesTerminalDetailsTransformerMetadataKey].(responsesTerminalDetails); ok {
+		resp.Error = details.Error
+		resp.IncompleteDetails = details.IncompleteDetails
+	}
+	if len(resp.Output) == 0 && *resp.Status == "completed" {
 		emptyText := ""
 		resp.Output = []Item{
 			{

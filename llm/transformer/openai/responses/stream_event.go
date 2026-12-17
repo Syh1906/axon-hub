@@ -80,8 +80,9 @@ type StreamEvent struct {
 	Response *Response `json:"response,omitempty"`
 
 	// For output_item.* events
-	OutputIndex int   `json:"output_index"`
-	Item        *Item `json:"item,omitempty"`
+	OutputIndex        int   `json:"output_index"`
+	MissingOutputIndex bool  `json:"-"`
+	Item               *Item `json:"item,omitempty"`
 
 	// For content_part.*, output_text.*, reasoning_summary_text.*, reasoning_text.*,
 	// and function_call_arguments.* events.
@@ -105,7 +106,8 @@ type StreamEvent struct {
 	Arguments string `json:"arguments,omitempty"`
 
 	// For custom_tool_call_input.done events
-	Input string `json:"input,omitempty"`
+	Input        string `json:"input,omitempty"`
+	MissingInput bool   `json:"-"`
 
 	// For reasoning_summary_* events
 	SummaryIndex *int `json:"summary_index,omitempty"`
@@ -125,10 +127,25 @@ func (e *StreamEvent) UnmarshalJSON(data []byte) error {
 
 	wire := struct {
 		*streamEvent
-		Status json.RawMessage `json:"status"`
+		Status      json.RawMessage `json:"status"`
+		OutputIndex *int            `json:"output_index"`
+		Input       *string         `json:"input"`
 	}{streamEvent: (*streamEvent)(e)}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
+	}
+	switch e.Type {
+	case StreamEventTypeOutputItemAdded, StreamEventTypeOutputItemDone,
+		StreamEventTypeFunctionCallArgumentsDelta, StreamEventTypeFunctionCallArgumentsDone,
+		StreamEventTypeCustomToolCallInputDelta, StreamEventTypeCustomToolCallInputDone:
+		e.MissingOutputIndex = wire.OutputIndex == nil
+	}
+	if wire.Input != nil {
+		e.Input = *wire.Input
+	}
+	e.MissingInput = e.Type == StreamEventTypeCustomToolCallInputDone && wire.Input == nil
+	if wire.OutputIndex != nil {
+		e.OutputIndex = *wire.OutputIndex
 	}
 	if len(wire.Status) == 0 || bytes.Equal(wire.Status, []byte("null")) {
 		return nil
@@ -160,5 +177,11 @@ type StreamEventContentPart struct {
 
 // MarshalStreamEvent marshals a StreamEvent to JSON bytes suitable for SSE.
 func MarshalStreamEvent(ev *StreamEvent) ([]byte, error) {
+	if ev != nil && ev.Type == StreamEventTypeCustomToolCallInputDone && ev.Input == "" && !ev.MissingInput {
+		return json.Marshal(struct {
+			*StreamEvent
+			Input string `json:"input"`
+		}{StreamEvent: ev})
+	}
 	return json.Marshal(ev)
 }

@@ -34,6 +34,72 @@ import (
 	"github.com/looplj/axonhub/llm/httpclient"
 )
 
+func TestResponsesDisabledTools(t *testing.T) {
+	for _, kind := range []string{"web_search", "image_generation"} {
+		for _, shape := range []string{"tools", "additional_tools", "inline"} {
+			t.Run(kind+"_"+shape, func(t *testing.T) {
+				var posted atomic.Int32
+				upstream := responsesIntegrationServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					posted.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprint(w, `{"id":"r","status":"completed","output":[{"type":"message","id":"m","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`)
+				}))
+				disabled := false
+				db, handlers, project := newResponsesIntegrationFixture(t, upstream.URL, func(c *ent.ChannelCreate) {
+					c.SetSettings(&objects.ChannelSettings{AllowWebSearchTool: &disabled, AllowImageGenerationTool: &disabled})
+				})
+				gateway := responsesIntegrationGateway(t, db, handlers, project)
+				raw := fmt.Sprintf(`{"model":"synthetic-model","input":"hello",%q:[{"type":%q}]}`, shape, kind)
+				if shape == "inline" {
+					raw = fmt.Sprintf(`{"model":"synthetic-model","input":[{"type":"additional_tools","id":"a","role":"developer","tools":[{"type":%q}]},{"type":"message","role":"user","content":"hello"}]}`, kind)
+				}
+				status, _ := responsesIntegrationPost(t, gateway, "/v1/responses", raw)
+				require.GreaterOrEqual(t, status, 400)
+				require.Zero(t, posted.Load())
+			})
+		}
+	}
+}
+
+func TestResponsesSparseSearchDoesNotRetry(t *testing.T) {
+	for _, kind := range []string{"full", "sparse", "sparsePass", "addedOnly"} {
+		t.Run(kind, func(t *testing.T) {
+			var posted atomic.Int32
+			upstream := responsesIntegrationServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				posted.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				item := `{"type":"tool_search_call","id":"ts","call_id":"c","execution":"client","arguments":{"q":"x"},"status":"completed"}`
+				if kind != "full" {
+					item = `{"type":"tool_search_call","id":"ts","status":"completed"}`
+				}
+				fmt.Fprint(w, "event: response.output_item.added\ndata: "+`{"type":"response.output_item.added","output_index":0,"item":{"type":"tool_search_call","id":"ts","call_id":"c","execution":"client","arguments":{"q":"x"},"status":"in_progress"}}`+"\n\n")
+				if kind != "addedOnly" {
+					fmt.Fprint(w, "event: response.output_item.done\ndata: "+`{"type":"response.output_item.done","output_index":0,"item":`+item+"}\n\n")
+				}
+				fmt.Fprint(w, "event: response.completed\ndata: "+`{"type":"response.completed","response":{"id":"resp","status":"completed","output":[],"usage":{"input_tokens":3,"output_tokens":5,"total_tokens":8}}}`+"\n\n")
+			}))
+			pass := kind == "sparsePass"
+			db, h, project := newResponsesIntegrationFixture(t, upstream.URL, func(c *ent.ChannelCreate) { c.SetSettings(&objects.ChannelSettings{PassThroughBody: &pass}) })
+			ctx := authz.WithTestBypass(ent.NewContext(t.Context(), db))
+			service := h.ResponseCompletionHandlers.ChatCompletionOrchestrator.SystemService
+			policy := service.RetryPolicyOrDefault(ctx)
+			policy.Enabled = true
+			policy.MaxChannelRetries = 0
+			policy.MaxSingleChannelRetries = 1
+			policy.EmptyResponseDetection = true
+			policy.RetryDelayMs = 0
+			require.NoError(t, service.SetRetryPolicy(ctx, policy))
+			gateway := responsesIntegrationGateway(t, db, h, project)
+			status, raw := responsesIntegrationPost(t, gateway, "/v1/responses", `{"model":"synthetic-model","input":"hello","stream":true,"tools":[{"type":"tool_search","execution":"client"}]}`)
+			require.Equal(t, 200, status)
+			require.Contains(t, string(raw), "response.completed")
+			require.EqualValues(t, 1, posted.Load())
+			require.Equal(t, 1, db.RequestExecution.Query().CountX(ctx))
+			require.Equal(t, 1, db.UsageLog.Query().CountX(ctx))
+		})
+	}
+}
+
 func TestResponsesGatewaysUseSameBillingTier(t *testing.T) {
 	// The supplier reports standard. The upstream gateway can bill the client's
 	// Fast request or a fixed tier even when the supplier reports otherwise.
@@ -110,6 +176,170 @@ func TestResponsesGatewaysUseSameBillingTier(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestResponsesNativeToolRejectsChatOnly(t *testing.T) {
+	var executions atomic.Int32
+	upstream := responsesIntegrationServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		executions.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	db, handlers, project := newResponsesIntegrationFixture(t, upstream.URL, func(c *ent.ChannelCreate) {
+		c.SetEndpoints([]objects.ChannelEndpoint{{APIFormat: llm.APIFormatOpenAIChatCompletion.String()}})
+		c.SetSettings(&objects.ChannelSettings{DisabledEndpoints: []string{llm.APIFormatOpenAIResponse.String()}})
+	})
+	gateway := responsesIntegrationGateway(t, db, handlers, project)
+	status, body := responsesIntegrationPost(t, gateway, "/v1/responses", `{"model":"synthetic-model","input":[{"type":"tool_search_call","execution":"client","call_id":"s","arguments":{"query":"mail"}}]}`)
+	require.Zero(t, executions.Load())
+	require.Zero(t, db.RequestExecution.Query().CountX(authz.WithTestBypass(ent.NewContext(t.Context(), db))))
+	require.Equal(t, http.StatusUnprocessableEntity, status, string(body))
+	require.Equal(t, "no_compatible_endpoint", gjson.GetBytes(body, "error.code").String())
+	require.Contains(t, gjson.GetBytes(body, "error.message").String(), "tool_search_call")
+}
+
+func TestResponsesInvalidToolKeepsFinalUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		ack        bool
+		multiplier float64
+	}{
+		{"provider", false, 1}, {"negotiated_peer", true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var executions atomic.Int32
+			upstream := responsesIntegrationServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				headers := http.Header{}
+				if tc.ack {
+					headers.Set(httpclient.BillingTierAckHeader, "1")
+				}
+				conn, err := (&websocket.Upgrader{}).Upgrade(w, r, headers)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				if _, _, err := conn.ReadMessage(); err != nil {
+					t.Error(err)
+					return
+				}
+				executions.Add(1)
+				for _, event := range []string{
+					`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"f","call_id":"c","name":"read","arguments":""}}`,
+					`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"f","delta":"{"}`,
+					`{"type":"response.completed","response":{"id":"invalid-call","status":"completed","service_tier":"default","axonhub_billing_tier":"fast","output":[],"usage":{"input_tokens":3,"output_tokens":5,"total_tokens":8}}}`,
+				} {
+					if err := conn.WriteMessage(websocket.TextMessage, []byte(event)); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			}))
+			db, handlers, project := newResponsesIntegrationFixture(t, upstream.URL, func(c *ent.ChannelCreate) {
+				c.SetEndpoints([]objects.ChannelEndpoint{{APIFormat: "openai/responses"}, {APIFormat: "openai/responses-ws"}})
+				c.SetSettings(&objects.ChannelSettings{ResponsesTransportMode: objects.ResponsesTransportWSOnly, ServiceTierBilling: &objects.ServiceTierSettings{Enabled: true, Basis: objects.ServiceTierBasisUpstream}})
+			})
+			ctx := authz.WithTestBypass(ent.NewContext(t.Context(), db))
+			service := handlers.ResponseCompletionHandlers.ChatCompletionOrchestrator.ChannelService
+			ch := service.GetEnabledChannels()[0]
+			base, fast := decimal.NewFromInt(10), decimal.NewFromInt(2)
+			price := objects.ModelPrice{
+				Items:        []objects.ModelPriceItem{{ItemCode: objects.PriceItemCodeCompletion, Pricing: objects.Pricing{Mode: objects.PricingModeUsagePerUnit, UsagePerUnit: &base}}},
+				ServiceTiers: &objects.ServiceTierPrices{Fast: &objects.ServiceTierPrice{Source: objects.ServiceTierPriceCustom, Multiplier: &fast}},
+			}
+			db.ChannelModelPrice.Create().SetChannelID(ch.ID).SetModelID("synthetic-model").SetPrice(price).SetReferenceID("invalid-tool").SaveX(ctx)
+			service.PreloadModelPricesForTest(ctx, ch)
+			gateway := responsesIntegrationGateway(t, db, handlers, project)
+			status, _ := responsesIntegrationPost(t, gateway, "/v1/responses", `{"model":"synthetic-model","input":"read","service_tier":"priority","tools":[{"type":"function","name":"read"}]}`)
+			require.GreaterOrEqual(t, status, 500)
+			require.EqualValues(t, 1, executions.Load())
+
+			rows, err := db.UsageLog.Query().All(ctx)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.EqualValues(t, 3, rows[0].PromptTokens)
+			require.EqualValues(t, 5, rows[0].CompletionTokens)
+			require.NotNil(t, rows[0].TotalCost)
+			require.InDelta(t, 5*10*tc.multiplier/1e6, *rows[0].TotalCost, 1e-12)
+		})
+	}
+}
+
+func TestResponsesNativeToolTransports(t *testing.T) {
+	const input = `{"model":"synthetic-model","input":"find mail","tools":[{"type":"tool_search","execution":"client"},{"type":"function","name":"read","defer_loading":true,"parameters":{"type":"object","properties":{}}}]}`
+	const item = `{"type":"tool_search_call","id":"ts","call_id":"s","execution":"client","arguments":{"query":"mail"},"status":"completed"}`
+	const answer = `{"id":"provider-native","object":"response","model":"synthetic-model","status":"completed","output":[` + item + `],"usage":{"input_tokens":3,"output_tokens":5,"total_tokens":8}}`
+	const event = `{"type":"response.completed","response":` + answer + `}`
+	for _, clientWS := range []bool{false, true} {
+		for _, providerWS := range []bool{false, true} {
+			t.Run(fmt.Sprintf("clientWS=%t/providerWS=%t", clientWS, providerWS), func(t *testing.T) {
+				var executions atomic.Int32
+				received := make(chan []byte, 4)
+				upstream := responsesIntegrationServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if websocket.IsWebSocketUpgrade(r) != providerWS {
+						t.Error("wrong transport")
+						w.WriteHeader(400)
+						return
+					}
+					if providerWS {
+						conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						defer conn.Close()
+						_, body, err := conn.ReadMessage()
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						executions.Add(1)
+						received <- body
+						if err := conn.WriteMessage(websocket.TextMessage, []byte(event)); err != nil {
+							t.Error(err)
+						}
+						return
+					}
+					body, err := readRequestBody(r)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					executions.Add(1)
+					received <- body
+					if clientWS {
+						w.Header().Set("Content-Type", "text/event-stream")
+						fmt.Fprint(w, "data: "+event+"\n\n")
+					} else {
+						w.Header().Set("Content-Type", "application/json")
+						fmt.Fprint(w, answer)
+					}
+				}))
+				db, handlers, project := newResponsesIntegrationFixture(t, upstream.URL, func(c *ent.ChannelCreate) {
+					if providerWS {
+						c.SetEndpoints([]objects.ChannelEndpoint{{APIFormat: "openai/responses"}, {APIFormat: "openai/responses-ws"}})
+						c.SetSettings(&objects.ChannelSettings{ResponsesTransportMode: objects.ResponsesTransportWSOnly})
+					} else {
+						c.SetEndpoints([]objects.ChannelEndpoint{{APIFormat: "openai/responses"}})
+					}
+				})
+				gateway := responsesIntegrationGateway(t, db, handlers, project)
+				var output gjson.Result
+				if clientWS {
+					conn := responsesIntegrationDial(t, gateway)
+					defer conn.Close()
+					got := responsesIntegrationTurn(t, conn, `{"type":"response.create",`+input[1:])
+					output = gjson.GetBytes(got, "response.output")
+				} else {
+					status, got := responsesIntegrationPost(t, gateway, "/v1/responses", input)
+					require.Equal(t, 200, status, string(got))
+					output = gjson.GetBytes(got, "output")
+				}
+				require.JSONEq(t, "["+item+"]", output.Raw)
+				require.EqualValues(t, 1, executions.Load())
+				require.JSONEq(t, gjson.Get(input, "tools").Raw, gjson.GetBytes(<-received, "tools").Raw)
+			})
+		}
 	}
 }
 

@@ -462,9 +462,10 @@ func (ts *OutboundPersistentStream) persistResponseChunks(ctx context.Context, s
 		responseBody, meta, err := ts.aggregate(persistCtx)
 		if err != nil {
 			log.Warn(persistCtx, "Failed to aggregate chunks using transformer", log.Cause(err))
-			// Aggregation failure must not discard a known terminal outcome or
-			// overwrite it with a local processing error. Persist status separately
-			// without trusting any partial response or usage returned with the error.
+			// An invalid tool reconstruction can still have an explicit final receipt.
+			if errors.Is(err, httpclient.ErrRequestMayHaveExecuted) && meta.AccountingEvidence == llm.AccountingEvidenceExplicitFinal && meta.Usage != nil {
+				ts.persistPartialUsage(persistCtx, nil, meta, nil)
+			}
 			status := ts.terminalState.executionStatus()
 			if updateErr := ts.RequestService.UpdateRequestExecutionStatusWithMetrics(
 				persistCtx, ts.requestExec, status, ts.terminalError, nil, ts.executionMetrics(), ts.upstreamModelID,

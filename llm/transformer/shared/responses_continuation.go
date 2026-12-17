@@ -56,8 +56,9 @@ func (o ResponsesOrigin) SameEndpoint(other ResponsesOrigin) bool {
 }
 
 type ResponsesAttempt struct {
-	mu     sync.Mutex
-	origin ResponsesOrigin
+	historyConflict bool
+	mu              sync.Mutex
+	origin          ResponsesOrigin
 }
 
 func (a *ResponsesAttempt) Origin() ResponsesOrigin {
@@ -70,6 +71,20 @@ func (a *ResponsesAttempt) SetOrigin(origin ResponsesOrigin) {
 	a.mu.Lock()
 	a.origin = origin
 	a.mu.Unlock()
+}
+
+// MarkHistoryConflict prevents a deliverable terminal from certifying
+// contradictory output as a reusable continuation.
+func (a *ResponsesAttempt) MarkHistoryConflict() {
+	a.mu.Lock()
+	a.historyConflict = true
+	a.mu.Unlock()
+}
+
+func (a *ResponsesAttempt) HistoryConflict() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.historyConflict
 }
 
 type responsesAttemptKey struct{}

@@ -26,6 +26,45 @@ import (
 	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
+func TestCodexRejectsUnfinishedToolStream(t *testing.T) {
+	for _, kind := range []string{"EOF", "DONE", "conflicting", "consistent", "terminalOnlyArguments"} {
+		t.Run(kind, func(t *testing.T) {
+			var a shared.ResponsesAttempt
+			ctx := shared.WithResponsesAttempt(t.Context(), &a)
+			var mock mockCodexExecutor
+			add := func(s string) {
+				mock.streamEvents = append(mock.streamEvents, &httpclient.StreamEvent{Type: gjson.Get(s, "type").String(), Data: []byte(s)})
+			}
+			add(`{"type":"response.created","response":{"id":"r","model":"test","status":"in_progress"}}`)
+			add(`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"f","call_id":"c","name":"read","arguments":""}}`)
+			if kind == "terminalOnlyArguments" {
+				add(`{"type":"response.completed","response":{"id":"r","status":"completed","output":[{"type":"function_call","id":"f","call_id":"c","name":"read","arguments":"{}","status":"completed"}]}}`)
+			} else {
+				if kind == "conflicting" {
+					add(`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"f","delta":"{\"a\":1}"}`)
+				} else {
+					add(`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"f","delta":"{\"a\":2}"}`)
+				}
+				add(`{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"f","call_id":"c","name":"read","arguments":"{\"a\":2}","status":"completed"}}`)
+				if kind == "DONE" {
+					add("[DONE]")
+				} else if kind != "EOF" {
+					add(`{"type":"response.completed","response":{"id":"r","status":"completed","output":[]}}`)
+				}
+			}
+			executor := &codexExecutor{inner: &mock}
+			result, err := executor.Do(ctx, &httpclient.Request{})
+			if kind != "consistent" && kind != "terminalOnlyArguments" {
+				require.ErrorIs(t, err, httpclient.ErrRequestMayHaveExecuted)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "completed", gjson.GetBytes(result.Body, "status").String())
+			require.False(t, a.HistoryConflict())
+		})
+	}
+}
+
 func TestCodexOutbound_StreamAcceptHeader(t *testing.T) {
 	ctx := context.Background()
 	accessToken := testAccessTokenWithAccountID(t)
@@ -688,6 +727,12 @@ func TestCodexOutbound_CustomizeExecutorAggregatesRelaySSEForNonStreamRequests(t
 	var body map[string]any
 	require.NoError(t, json.Unmarshal(response.Body, &body))
 	assert.Equal(t, "resp_relay_123", body["id"])
+	const output = `[{"type":"tool_search_call","id":"ts","execution":"client","call_id":"s","arguments":{"query":"calendar"},"status":"completed"}]`
+	mock.streamEvents = []*httpclient.StreamEvent{{Type: "response.completed", Data: []byte(`{"type":"response.completed","response":{"id":"r","status":"completed","output":` + output + `}}`)}}
+	response, err = executor.Do(ctx, request)
+	require.NoError(t, err)
+	require.Equal(t, int32(2), mock.doCalls.Load())
+	require.JSONEq(t, output, gjson.GetBytes(response.Body, "output").Raw)
 	assert.Equal(t, "completed", body["status"])
 	assert.Equal(t, "gpt-5-codex", body["model"])
 }

@@ -199,6 +199,27 @@ func candidatesForMatchedModel(ctx context.Context, req *llm.Request, model *ent
 	matched := matchAssociationConditions(ctx, req, resolvedCandidates)
 	candidates := aggregateChannelModelCandidates(ctx, req, matched)
 	if len(candidates) == 0 {
+		if req.RequestType == llm.RequestTypeChat {
+			for _, candidate := range matched {
+				if candidate == nil {
+					continue
+				}
+				for _, entry := range candidate.models {
+					mapped := *req
+					mapped.Model = entry.ActualModel
+					feature := llm.ResponsesOnlyFeature(&mapped)
+					if feature == "" && llm.HasAllowedTools(&mapped) {
+						feature = "allowed_tools"
+					}
+					if feature != "" {
+						return nil, &llm.ResponseError{StatusCode: http.StatusUnprocessableEntity, Detail: llm.ErrorDetail{
+							Type: "invalid_request_error", Code: "no_compatible_endpoint",
+							Message: fmt.Sprintf("No eligible endpoint for model %q supports %s.", req.Model, feature),
+						}}
+					}
+				}
+			}
+		}
 		// A scoped association matched this search, but none of its endpoints can serve it.
 		if req.RequestType == llm.RequestTypeAlphaSearch && slices.ContainsFunc(matched, func(candidate *resolvedAssociationCandidate) bool {
 			return candidate != nil && len(candidate.models) > 0

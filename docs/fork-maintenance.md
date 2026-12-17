@@ -1,5 +1,17 @@
 # Fork 维护台账
 
+## Codex 原生工具与续聊（未发布）
+
+[Responses 聚合器](../llm/transformer/openai/responses/aggregator.go)与[续聊历史](../llm/transformer/openai/responses/history_output.go)按条目身份补齐终态缺项，保留搜索对象、自定义工具文本、命名空间和加密字段。Codex 和 WebSocket 为非流式客户端聚合上游事件时逐条处理。缺少真实终态或无法安全补齐调用时，聚合器会阻止自动重发。结算沿用原执行的最终用量、服务档位和经确认的上游网关计费档位。
+
+同步上游时核对[实际模型与协议选择](../internal/server/orchestrator/channel_protocol.go)和[工具限制](../llm/conversion.go)。适用模型和排查步骤见 [Codex 集成指南](zh/guides/codex-integration.md#原生工具调用与选路)。
+
+- 用 `TestNativeToolsUseMappedModel`、`TestResponsesDisabledTools` 和 `TestConversionPreservesAllowedTools` 检查模型别名、渠道权限和跨协议工具限制。
+- 用 `TestResponsesNativeToolTransports`、`TestResponsesToolOutputConsistency` 和 `TestResponsesNativeToolHistory` 检查 HTTP、WebSocket 双向组合、分项恢复和续聊。
+- 用 `TestResponsesSparseSearchDoesNotRetry` 和 `TestResponsesInvalidToolKeepsFinalUsage` 检查执行次数、用量和金额。
+
+无需新增配置或数据库迁移。回退前先停止向旧版分配依赖这些字段的请求，保留原始历史。缺少完整证据时请客户端提交完整输入。
+
 ## rc1-fork.44 后台清理超时与增量清理（2026-12-17）
 
 本版沿用 `looplj/axonhub` 的 `v1.0.0-rc1` 基线。相对 fork.43，[后台清理修复](https://github.com/Syh1906/axon-hub/commit/2faa9478)优化请求和执行记录分页、分批归档与超时恢复，增加扫描进度和历史补查。沿用原任务记录和保留策略，无需数据库迁移或新增必填配置。精简正式版提供 Linux amd64、arm64 镜像和 `release.json`。

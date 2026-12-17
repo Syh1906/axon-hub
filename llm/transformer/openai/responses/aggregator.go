@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/samber/lo"
@@ -16,9 +17,24 @@ import (
 // the aggregator expands its dense content-part storage.
 const maxAggregatedContentParts = 1024
 
+// AggregationError carries the final upstream usage when a non-streaming
+// client cannot receive a reconstructed response.
+type AggregationError struct {
+	cause           error
+	FinalUsage      *llm.Usage
+	ServiceTier     string
+	PeerBillingTier string
+}
+
+func (e *AggregationError) Error() string { return e.cause.Error() }
+func (e *AggregationError) Unwrap() error { return e.cause }
+
 // StreamAggregation holds the state for aggregating stream chunks.
 type StreamAggregation struct {
-	hasChunks bool
+	hasChunks      bool
+	terminalOutput []Item
+	nativeItems    bool
+	conflict       bool
 	// Response metadata
 	responseID         string
 	model              string
@@ -45,6 +61,8 @@ type StreamAggregation struct {
 
 // aggregatedItem holds the accumulated state for an output item.
 type aggregatedItem struct {
+	snapshot              json.RawMessage
+	done                  bool
 	ID                    string
 	Type                  string
 	Status                string
@@ -210,11 +228,12 @@ func AggregateStreamChunks(ctx context.Context, chunks []*httpclient.StreamEvent
 
 func (agg *StreamAggregation) Add(_ context.Context, chunk *httpclient.StreamEvent) {
 	agg.hasChunks = true
-	if chunk == nil || len(chunk.Data) == 0 || string(chunk.Data) == "[DONE]" {
+	if agg.terminalSeen || chunk == nil || len(chunk.Data) == 0 || string(chunk.Data) == "[DONE]" {
 		return
 	}
 	var ev StreamEvent
 	if json.Unmarshal(chunk.Data, &ev) == nil {
+		agg.observeSnapshot(&ev, chunk.Data)
 		agg.processEvent(&ev)
 	}
 }
@@ -223,13 +242,6 @@ func (agg *StreamAggregation) Result() ([]byte, llm.ResponseMeta, error) {
 	if !agg.hasChunks {
 		return nil, llm.ResponseMeta{}, errors.New("empty stream chunks")
 	}
-	resp := agg.buildResponse()
-
-	body, err := json.Marshal(resp)
-	if err != nil {
-		return nil, llm.ResponseMeta{}, err
-	}
-
 	meta := llm.ResponseMeta{
 		ID:                 agg.responseID,
 		Completed:          agg.status == "completed",
@@ -245,11 +257,31 @@ func (agg *StreamAggregation) Result() ([]byte, llm.ResponseMeta, error) {
 		meta.AccountingEvidence = llm.AccountingEvidenceExplicitFinal
 	}
 
-	return body, meta, nil
+	resp := agg.buildResponse()
+	output, err := agg.resolveOutput(resp.Output)
+	if err != nil {
+		meta.Completed = false
+		return nil, meta, err
+	}
+	if agg.status == "completed" {
+		for i, item := range output {
+			if nativeCall(item.Type) && !validNativeCall(item.Raw) {
+				meta.Completed = false
+				return nil, meta, fmt.Errorf("%w: incomplete Responses output[%d] %s", httpclient.ErrRequestMayHaveExecuted, i, item.Type)
+			}
+		}
+	}
+	resp.Output = output
+	body, err := json.Marshal(resp)
+	return body, meta, err
 }
 
 //nolint:gocognit,maintidx // Event processing is inherently complex.
 func (a *StreamAggregation) processEvent(ev *StreamEvent) {
+	if ev.OutputIndex < 0 || ev.OutputIndex >= 1024 || ev.SummaryIndex != nil && !validAggregatedContentIndex(*ev.SummaryIndex) {
+		a.conflict = true
+		return
+	}
 	//nolint:exhaustive //Only process events we care about.
 	switch ev.Type {
 	case StreamEventTypeResponseCreated, StreamEventTypeResponseInProgress:
@@ -271,6 +303,16 @@ func (a *StreamAggregation) processEvent(ev *StreamEvent) {
 			item = a.outputItemsByID[ev.Item.ID]
 		}
 
+		if ev.Item != nil && (nativeCall(ev.Item.Type) || opaqueOutput(ev.Item.Type)) {
+			a.nativeItems = true
+			if item != nil || a.lastItemByOutputIndex(ev.OutputIndex) != nil {
+				if item != nil && item == a.lastItemByOutputIndex(ev.OutputIndex) && string(item.snapshot) == string(ev.Item.Raw) {
+					return
+				}
+				a.conflict = true
+				return
+			}
+		}
 		if item == nil {
 			item = newAggregatedItem()
 			item.Status = "in_progress"
@@ -284,7 +326,12 @@ func (a *StreamAggregation) processEvent(ev *StreamEvent) {
 			item.CallID = ev.Item.CallID
 			item.Name = ev.Item.Name
 			item.Namespace = ev.Item.Namespace
-			item.Arguments.WriteString(ev.Item.Arguments)
+			item.snapshot = ev.Item.Raw
+			if ev.Item.Type == "custom_tool_call" {
+				item.Arguments.WriteString(lo.FromPtr(ev.Item.Input))
+			} else {
+				item.Arguments.WriteString(ev.Item.Arguments)
+			}
 			item.EncryptedContent = ev.Item.EncryptedContent
 			item.EncryptedFunctionArgs = ev.Item.EncryptedFunctionArgs
 			item.Input = ev.Item.Input
@@ -322,7 +369,7 @@ func (a *StreamAggregation) processEvent(ev *StreamEvent) {
 	case StreamEventTypeOutputTextDelta:
 		item := a.getItemForEvent(ev.OutputIndex, ev.ItemID)
 		if item != nil {
-			if ev.ContentIndex != nil && *ev.ContentIndex < len(item.Content) {
+			if ev.ContentIndex != nil && *ev.ContentIndex >= 0 && *ev.ContentIndex < len(item.Content) {
 				item.Content[*ev.ContentIndex].Text.WriteString(ev.Delta)
 			}
 		}
@@ -330,57 +377,14 @@ func (a *StreamAggregation) processEvent(ev *StreamEvent) {
 	case StreamEventTypeOutputTextDone:
 		item := a.getItemForEvent(ev.OutputIndex, ev.ItemID)
 		if item != nil {
-			if ev.ContentIndex != nil && *ev.ContentIndex < len(item.Content) && ev.Text != "" {
+			if ev.ContentIndex != nil && *ev.ContentIndex >= 0 && *ev.ContentIndex < len(item.Content) && ev.Text != "" {
 				applyDoneText(item.Content[*ev.ContentIndex].Text, ev.Text)
 			}
 		}
 
-	case StreamEventTypeFunctionCallArgumentsDelta:
-		// Find item by item_id
-		if ev.ItemID != nil {
-			if item := a.getItemForEvent(ev.OutputIndex, ev.ItemID); item != nil {
-				item.Arguments.WriteString(ev.Delta)
-			}
-		}
-
-	case StreamEventTypeFunctionCallArgumentsDone:
-		// Find item and finalize arguments
-		if ev.ItemID != nil {
-			if item := a.getItemForEvent(ev.OutputIndex, ev.ItemID); item != nil {
-				if ev.Name != "" {
-					item.Name = ev.Name
-				}
-
-				if ev.Namespace != "" {
-					item.Namespace = ev.Namespace
-				}
-
-				if ev.Arguments != "" {
-					// Replace accumulated arguments with final version
-					item.Arguments.Reset()
-					item.Arguments.WriteString(ev.Arguments)
-				}
-			}
-		}
-
-	case StreamEventTypeCustomToolCallInputDelta:
-		// Accumulate custom tool call input delta
-		if ev.ItemID != nil {
-			if item := a.getItemForEvent(ev.OutputIndex, ev.ItemID); item != nil {
-				current := lo.FromPtr(item.Input)
-				item.Input = lo.ToPtr(current + ev.Delta)
-			}
-		}
-
-	case StreamEventTypeCustomToolCallInputDone:
-		// Finalize custom tool call input
-		if ev.ItemID != nil {
-			if item := a.getItemForEvent(ev.OutputIndex, ev.ItemID); item != nil {
-				if ev.Input != "" {
-					item.Input = lo.ToPtr(ev.Input)
-				}
-			}
-		}
+	case StreamEventTypeFunctionCallArgumentsDelta, StreamEventTypeFunctionCallArgumentsDone,
+		StreamEventTypeCustomToolCallInputDelta, StreamEventTypeCustomToolCallInputDone:
+		a.appendToolInput(ev)
 
 	case StreamEventTypeReasoningSummaryPartAdded:
 		item := a.getItemForEvent(ev.OutputIndex, ev.ItemID)
@@ -536,13 +540,36 @@ func (a *StreamAggregation) processEvent(ev *StreamEvent) {
 			if item == nil {
 				item = a.lastItemByOutputIndex(ev.OutputIndex)
 			}
-
+			if item == nil {
+				a.processEvent(&StreamEvent{Type: StreamEventTypeOutputItemAdded, OutputIndex: ev.OutputIndex, Item: ev.Item})
+				item = a.lastItemByOutputIndex(ev.OutputIndex)
+			}
 			if item != nil {
+				if nativeCall(item.Type) || opaqueOutput(item.Type) {
+					if !ev.MissingOutputIndex && item != a.lastItemByOutputIndex(ev.OutputIndex) || ev.MissingOutputIndex && ev.Item.ID == "" && len(a.outputItems) > 1 {
+						a.conflict = true
+						return
+					}
+					var ok bool
+					if item.done {
+						item.snapshot, ok = mergeOutputItem(item.snapshot, ev.Item.Raw, false)
+					} else {
+						item.snapshot, ok = completeOutputItem(item.Type, item.snapshot, ev.Item.Raw, item.Arguments)
+					}
+					if !ok {
+						a.conflict = true
+						return
+					}
+					item.done = true
+					if ev.Item.Input != nil {
+						item.Input = ev.Item.Input
+					}
+				}
 				if ev.Item.Status != nil {
 					item.Status = *ev.Item.Status
 				}
 
-				if item.Status == "" {
+				if item.Status == "" || item.Status == "in_progress" && nativeCall(item.Type) {
 					item.Status = "completed"
 				}
 
@@ -619,7 +646,7 @@ func (a *StreamAggregation) processEvent(ev *StreamEvent) {
 			a.status = "failed"
 		}
 
-	case StreamEventTypeResponseCancelled:
+	case StreamEventTypeResponseCancelled, "response.canceled":
 		a.terminalSeen = true
 		a.terminalUsage = nil
 		if ev.Response != nil && ev.Response.Usage != nil {
@@ -664,6 +691,9 @@ func (a *StreamAggregation) applyResponseSnapshot(response *Response) {
 		a.status = *response.Status
 	}
 	a.serviceTier = response.ServiceTier
+	if len(response.Output) > 0 {
+		a.terminalOutput = response.Output
+	}
 	if response.Usage != nil {
 		a.usage = response.Usage
 	}
@@ -729,16 +759,23 @@ func (a *StreamAggregation) buildResponse() *Response {
 					Namespace:             item.Namespace,
 					Arguments:             item.Arguments.String(),
 					EncryptedFunctionArgs: item.EncryptedFunctionArgs,
+					EncryptedContent:      item.EncryptedContent,
 				})
 
 			case "custom_tool_call":
+				input := item.Input
+				if !item.done && input != nil {
+					input = lo.ToPtr(item.Arguments.String())
+				}
 				output = append(output, Item{
-					ID:     item.ID,
-					Type:   item.Type,
-					Status: lo.ToPtr(item.Status),
-					CallID: item.CallID,
-					Name:   item.Name,
-					Input:  item.Input,
+					ID:               item.ID,
+					Type:             item.Type,
+					Status:           lo.ToPtr(item.Status),
+					CallID:           item.CallID,
+					Name:             item.Name,
+					Input:            input,
+					Namespace:        item.Namespace,
+					EncryptedContent: item.EncryptedContent,
 				})
 
 			case "reasoning":
@@ -818,7 +855,7 @@ func (a *StreamAggregation) buildResponse() *Response {
 
 			default:
 				// Generic item
-				output = append(output, Item{
+				output = append(output, Item{Raw: item.snapshot,
 					ID:     item.ID,
 					Type:   item.Type,
 					Status: lo.ToPtr(item.Status),

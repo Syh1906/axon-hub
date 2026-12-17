@@ -11,6 +11,7 @@ import (
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
@@ -21,7 +22,92 @@ import (
 	"github.com/looplj/axonhub/llm/pipeline"
 	"github.com/looplj/axonhub/llm/transformer/anthropic"
 	"github.com/looplj/axonhub/llm/transformer/openai"
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 )
+
+func TestResponsesNativeToolRequestHookFailover(t *testing.T) {
+	for _, pass := range []bool{false, true} {
+		name := "rebuild"
+		if pass {
+			name = "pass-through"
+		}
+		t.Run(name, func(t *testing.T) {
+			state := &PersistenceState{}
+			for i, model := range []string{"primary", "backup"} {
+				out, err := responses.NewOutboundTransformer("https://example.invalid", "fixture")
+				require.NoError(t, err)
+				ch := &ent.Channel{
+					ID: i + 1, Name: model,
+					Settings:  &objects.ChannelSettings{PassThroughBody: &pass},
+					Endpoints: []objects.ChannelEndpoint{{APIFormat: string(llm.APIFormatOpenAIResponse)}},
+				}
+				state.ChannelModelsCandidates = append(state.ChannelModelsCandidates, &ChannelModelsCandidate{
+					Channel:   &biz.Channel{Channel: ch, Outbound: out},
+					APIFormat: string(llm.APIFormatOpenAIResponse),
+					Models:    []biz.ChannelModelEntry{{RequestModel: "alias", ActualModel: model}},
+				})
+			}
+			var requests, attempts int
+			requestHook := pipeline.OnLlmRequest("edit-tools", func(_ context.Context, req *llm.Request) (*llm.Request, error) {
+				requests++
+				if !pass {
+					req.Tools = req.Tools[:1]
+					req.Tools[0].Function.Description = "masked"
+					req.Tools[0].Function.Name = "docs__renamed"
+					req.ToolChoice.NamedToolChoice.Function.Name = "docs__renamed"
+				}
+				return req, nil
+			})
+			attemptHook := pipeline.OnRawRequest("edit-wire", func(_ context.Context, req *httpclient.Request) (*httpclient.Request, error) {
+				attempts++
+				require.False(t, gjson.GetBytes(req.Body, "primary_only").Exists())
+				var err error
+				if pass {
+					req.Body, err = sjson.DeleteBytes(req.Body, "tools.1")
+					require.NoError(t, err)
+					req.Body, err = sjson.SetBytes(req.Body, "tools.0.tools.0.description", "masked")
+					require.NoError(t, err)
+					req.Body, err = sjson.SetBytes(req.Body, "tools.0.tools.0.name", "renamed")
+					require.NoError(t, err)
+					req.Body, err = sjson.SetBytes(req.Body, "tool_choice.name", "renamed")
+					require.NoError(t, err)
+				}
+				if attempts == 1 {
+					req.Body, err = sjson.SetBytes(req.Body, "primary_only", true)
+				}
+				return req, err
+			})
+			state.PluginHooks = RequestHooks{Request: requestHook, Attempt: attemptHook}
+			in, out := NewPersistentTransformers(state, responses.NewInboundTransformer(), requestHook)
+			executor := &sequenceExecutor{steps: []executorStep{
+				{err: &httpclient.Error{StatusCode: 503, Body: []byte(`{"error":{"message":"busy"}}`)}},
+				{resp: &httpclient.Response{StatusCode: 200, Body: []byte(`{"id":"ok","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`)}},
+			}}
+			pipe := pipeline.NewFactory(executor).Pipeline(in, out,
+				pipeline.WithRetry(1, 0, 0),
+				pipeline.WithMiddlewares(requestHook, applyPassThroughRequestBody(out, nil), ApplyRequestHookAttempt(out, attemptHook)),
+			)
+			_, err := pipe.Process(t.Context(), &httpclient.Request{
+				Method: http.MethodPost, Path: "/v1/responses",
+				Headers: http.Header{"Content-Type": []string{"application/json"}},
+				Body:    []byte(`{"model":"alias","input":"hello","tools":[{"type":"namespace","name":"docs","tools":[{"type":"function","name":"read","description":"remove-me","defer_loading":true}]},{"type":"function","name":"drop-me"}],"tool_choice":{"type":"function","namespace":"docs","name":"read"}}`),
+			})
+			require.NoError(t, err)
+			require.Equal(t, 1, requests)
+			require.Equal(t, 2, attempts)
+			require.Len(t, executor.requests, 2)
+			for i, req := range executor.requests {
+				require.Equal(t, state.ChannelModelsCandidates[i].Models[0].ActualModel, gjson.GetBytes(req.Body, "model").String())
+				require.Equal(t, "masked", gjson.GetBytes(req.Body, "tools.0.tools.0.description").String())
+				require.NotContains(t, string(req.Body), "remove-me")
+				require.NotContains(t, string(req.Body), "drop-me")
+				require.Equal(t, "renamed", gjson.GetBytes(req.Body, "tools.0.tools.0.name").String())
+				require.Equal(t, "renamed", gjson.GetBytes(req.Body, "tool_choice.name").String())
+				require.Equal(t, i == 0, gjson.GetBytes(req.Body, "primary_only").Exists())
+			}
+		})
+	}
+}
 
 func TestPluginOverloadedStopsRetries(t *testing.T) {
 	state := &PersistenceState{

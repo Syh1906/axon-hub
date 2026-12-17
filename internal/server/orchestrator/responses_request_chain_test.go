@@ -156,6 +156,21 @@ func nativePassThroughFixture(t testing.TB, size int) (*PersistentOutboundTransf
 	return p, r
 }
 
+func completeHistoryOutput(output gjson.Result, events []*httpclient.StreamEvent, overflow bool) bool {
+	if overflow {
+		return false
+	}
+	var proof responses.HistoryOutput
+	for _, event := range events {
+		kind := event.Type
+		if kind == "" {
+			kind = gjson.GetBytes(event.Data, "type").String()
+		}
+		proof.Observe(kind, event.Data, nil)
+	}
+	return proof.Covers(output)
+}
+
 func TestSparseResponsesTerminalUsesHistoryAggregator(t *testing.T) {
 	// Dropped deltas cannot be reconstructed from an empty terminal array.
 	require.False(t, completeHistoryOutput(gjson.Parse("[]"), nil, true))
@@ -170,8 +185,8 @@ func TestSparseResponsesTerminalUsesHistoryAggregator(t *testing.T) {
 		{Data: []byte(`{"type":"response.custom_tool_call_input.delta","delta":"partial"}`)},
 		{Data: []byte(`{"type":"response.custom_tool_call_input.done","input":"partial input"}`)},
 	}
-	require.True(t, completeHistoryOutput(gjson.Parse(`[{"type":"custom_tool_call","input":"partial input"}]`), toolEvents, false))
-	require.False(t, completeHistoryOutput(gjson.Parse(`[{"type":"custom_tool_call","input":"changed"}]`), toolEvents, false))
+	require.True(t, completeHistoryOutput(gjson.Parse(`[{"type":"custom_tool_call","name":"edit","call_id":"c","input":"partial input"}]`), toolEvents, false))
+	require.False(t, completeHistoryOutput(gjson.Parse(`[{"type":"custom_tool_call","name":"edit","call_id":"c","input":"changed"}]`), toolEvents, false))
 	for _, declaration := range []string{`{"type":"response.content_part.done","part":{"type":"output_text","text":"short"}}`, `{"type":"response.output_text.done","text":"short"}`} {
 		chunks := []*httpclient.StreamEvent{{Data: []byte(declaration)}}
 		require.True(t, completeHistoryOutput(output, chunks, false))

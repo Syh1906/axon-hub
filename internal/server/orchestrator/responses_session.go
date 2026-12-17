@@ -238,7 +238,7 @@ func decodeResponseSessionRecord(requestBody, responseBody []byte) (string, stri
 		return "", "", nil
 	}
 	//nolint:misspell
-	if response.Status == "failed" || response.Status == "cancelled" || response.Status == "canceled" {
+	if response.Status == "failed" || response.Status == "cancelled" || response.Status == "canceled" || !responses.ValidHistoryTools(response.Output) {
 		return "", "", nil
 	}
 	input := responseSessionInputItems(request["input"])
@@ -431,10 +431,9 @@ type responsesSessionStream struct {
 	requestBody  []byte
 	inner        streams.Stream[*httpclient.StreamEvent]
 	current      *httpclient.StreamEvent
-	chunks       []*httpclient.StreamEvent
+	output       responses.HistoryOutput
 	chunksBytes  int
 	terminal     bool
-	recorded     bool
 	overflow     bool
 }
 
@@ -482,61 +481,32 @@ func (s *responsesSessionStream) Next() bool {
 	}
 
 	s.current = s.inner.Current()
-	if s.current != nil {
-		if IsTerminalStreamEvent(s.current) {
-			s.terminal = true
-			terminal := gjson.GetBytes(s.current.Data, "response")
-			if !s.overflow && terminal.Get("status").String() == "completed" && terminal.Get("id").String() != "" {
-				proof := observedHistoryOutput(s.chunks, func(int) bool { return true })
-				if body, ok := proof.Complete([]byte(terminal.Raw)); ok && gjson.GetBytes(body, "output.#").Int() > 0 {
-					s.recordDelivered(body)
-					s.chunks = nil
-					return true
-				}
-			}
-		}
-		if !s.overflow {
-			s.chunksBytes += len(s.current.Type) + len(s.current.LastEventID) + len(s.current.Data)
-			if s.chunksBytes > responsesSessionMaxResponse {
-				s.chunks = nil
-				s.overflow = true
-			} else {
-				s.chunks = append(s.chunks, &httpclient.StreamEvent{
-					Type:        s.current.Type,
-					LastEventID: s.current.LastEventID,
-					Data:        append([]byte(nil), s.current.Data...),
-					Size:        s.current.Size,
-				})
-			}
-		}
-		if s.terminal {
-			s.recordCompleted()
-		}
+	if s.current == nil || s.overflow || s.terminal {
+		return true
 	}
-
-	return true
-}
-
-// A sparse terminal is common on relays. Reuse a full snapshot only when it
-// covers the observed items. Otherwise the existing delta aggregator owns recovery.
-func completeHistoryOutput(output gjson.Result, events []*httpclient.StreamEvent, overflow bool) bool {
-	if overflow || !output.IsArray() || output.Get("#").Int() == 0 {
-		return false
+	s.chunksBytes += len(s.current.Type) + len(s.current.LastEventID) + len(s.current.Data)
+	if s.chunksBytes > responsesSessionMaxResponse {
+		s.output = responses.HistoryOutput{}
+		s.overflow = true
+		return true
 	}
-	proof := observedHistoryOutput(events, nil)
-	return proof.Covers(output)
-}
-
-func observedHistoryOutput(events []*httpclient.StreamEvent, retain func(int) bool) responses.HistoryOutput {
-	var proof responses.HistoryOutput
-	for _, ev := range events {
-		kind := ev.Type
+	if !IsTerminalStreamEvent(s.current) {
+		kind := s.current.Type
 		if kind == "" {
-			kind = gjson.GetBytes(ev.Data, "type").String()
+			kind = gjson.GetBytes(s.current.Data, "type").String()
 		}
-		proof.Observe(kind, ev.Data, retain)
+		s.output.Observe(kind, s.current.Data, func(int) bool { return true })
+		return true
 	}
-	return proof
+	s.terminal = true
+	terminal := gjson.GetBytes(s.current.Data, "response")
+	if terminal.Get("status").String() == "completed" && terminal.Get("id").String() != "" {
+		if body, ok := s.output.Complete([]byte(terminal.Raw)); ok && gjson.GetBytes(body, "output.#").Int() > 0 {
+			s.recordDelivered(body)
+		}
+	}
+	s.output = responses.HistoryOutput{}
+	return true
 }
 
 func (s *responsesSessionStream) Current() *httpclient.StreamEvent { return s.current }
@@ -544,25 +514,11 @@ func (s *responsesSessionStream) Current() *httpclient.StreamEvent { return s.cu
 func (s *responsesSessionStream) Err() error { return s.inner.Err() }
 
 func (s *responsesSessionStream) Close() error {
-	s.recordCompleted()
-
+	s.output = responses.HistoryOutput{}
 	return s.inner.Close()
 }
 
-func (s *responsesSessionStream) recordCompleted() {
-	if s.recorded || s.overflow || !s.terminal {
-		return
-	}
-
-	body, _, err := responses.AggregateStreamChunks(s.ctx, s.chunks)
-	if err != nil || !completeHistoryOutput(gjson.GetBytes(body, "output"), s.chunks, false) {
-		return
-	}
-	s.recordDelivered(body)
-}
-
 func (s *responsesSessionStream) recordDelivered(body []byte) {
-	s.recorded = true
 	if s.continuation != nil {
 		s.continuation.recordDelivered(s.ctx, s.store, s.requestBody, body)
 		return

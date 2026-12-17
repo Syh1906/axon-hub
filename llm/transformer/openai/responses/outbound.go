@@ -253,7 +253,7 @@ func (t *OutboundTransformer) TransformRequest(ctx context.Context, llmReq *llm.
 			tool := convertCustomToTool(item)
 			tools = append(tools, tool)
 		case "function":
-			tool := convertFunctionToTool(item)
+			tool := convertFunctionToTool(item, llmReq.APIFormat == llm.APIFormatOpenAIResponse || llmReq.APIFormat == llm.APIFormatOpenAIResponseWebSocket)
 			// Anthropic defaults to non-strict tools, but Responses may normalize
 			// an omitted strict flag by making every property required.
 			if llmReq.APIFormat == llm.APIFormatAnthropicMessage && tool.Strict == nil {
@@ -463,7 +463,42 @@ func (t *OutboundTransformer) transformStandardResponse(
 		llmResp.TransformerMetadata = maps.Clone(httpResp.Request.TransformerMetadata)
 	}
 
+	if resp.Status == nil || *resp.Status == "completed" {
+		for i, item := range resp.Output {
+			if !nativeCall(item.Type) {
+				continue
+			}
+			valid := false
+			if item.Type == "tool_search_call" {
+				valid = validNativeCall(item.Raw)
+			} else {
+				call := streamToolCall{ToolCall: toolCallFromItem(&item), hasInput: item.Input != nil}
+				valid = call.valid()
+			}
+			if !valid {
+				return nil, &AggregationError{cause: fmt.Errorf("%w: incomplete Responses output[%d] %s", httpclient.ErrRequestMayHaveExecuted, i, item.Type), FinalUsage: llmResp.Usage, ServiceTier: llmResp.ServiceTier}
+			}
+		}
+	}
+
 	msg := convertOutputToMessage(resp.Output, llmResp.TransformerMetadata)
+	toolIndex := 0
+	for i, item := range resp.Output {
+		switch {
+		case opaqueOutput(item.Type):
+			llmResp.ResponsesOutput = append(llmResp.ResponsesOutput, nativeOutputItem(i, item, ""))
+		case item.Type == "function_call" || item.Type == "custom_tool_call":
+			call := &msg.ToolCalls[toolIndex]
+			if call.Responses == nil {
+				call.Responses = &llm.ResponsesToolCall{}
+			}
+			call.Responses.Position = lo.ToPtr(i - len(llmResp.ResponsesOutput))
+			toolIndex++
+		}
+	}
+	if resp.Error != nil || resp.IncompleteDetails != nil {
+		llmResp.TransformerMetadata[responsesTerminalDetailsTransformerMetadataKey] = responsesTerminalDetails{Error: resp.Error, IncompleteDetails: resp.IncompleteDetails}
+	}
 
 	choice := llm.Choice{
 		Index:   0,

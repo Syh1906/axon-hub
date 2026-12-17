@@ -19,6 +19,9 @@ import (
 // Recovery uses the input that survived channel and plugin rewrites paired with
 // the output visible to the client. Preserve provider and client IDs when different.
 func (c *responsesContinuation) recordDelivered(ctx context.Context, store *responsesSessionStore, prepared, delivered []byte) {
+	if attempt := shared.GetResponsesAttempt(ctx); attempt != nil && attempt.HistoryConflict() {
+		return
+	}
 	if pending := c.takeHTTPHistory(); pending != nil {
 		providerID := gjson.GetBytes(pending.output, "id").String()
 		if gjson.GetBytes(delivered, "id").String() != providerID || gjson.GetBytes(delivered, "status").String() != "completed" {

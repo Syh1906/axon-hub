@@ -27,6 +27,9 @@ func TestNonStreamingTerminalRoundTripPreservesOutcomeWithToolCall(t *testing.T)
 			require.Equal(t, expected, *actual.Status)
 			require.Len(t, actual.Output, 1)
 			require.Equal(t, "function_call", actual.Output[0].Type)
+			if status != "completed" {
+				require.Nil(t, actual.Output[0].Status)
+			}
 		})
 	}
 }

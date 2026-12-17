@@ -275,6 +275,21 @@ func TestStreamDeliveryAccounting_RealAggregatorsPersistTerminalUsage(t *testing
 			},
 		},
 		{
+			name: "responses incomplete tool arguments", format: llm.APIFormatOpenAIResponse,
+			out: func() transformer.Outbound {
+				out, err := responses.NewOutboundTransformer("https://example.test", "key")
+				require.NoError(t, err)
+				return out
+			},
+			events: func(input, output int64) []*httpclient.StreamEvent {
+				return []*httpclient.StreamEvent{
+					{Data: []byte(`{"type":"response.output_item.added","output_index":0,"item":{"id":"f","type":"function_call","name":"run","call_id":"c","arguments":""}}`)},
+					{Data: []byte(`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"f","delta":"{"}`)},
+					{Data: []byte(fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp","status":"completed","output":[],"usage":{"input_tokens":%d,"output_tokens":%d,"total_tokens":%d}}}`, input, output, input+output))},
+				}
+			},
+		},
+		{
 			name: "responses failed terminal", format: llm.APIFormatOpenAIResponse,
 			out: func() transformer.Outbound {
 				out, err := responses.NewOutboundTransformer("https://example.test", "key")

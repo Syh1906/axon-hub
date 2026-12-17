@@ -45,7 +45,13 @@ func (t *CompactInboundTransformer) TransformRequest(ctx context.Context, httpRe
 		return nil, fmt.Errorf("%w: unsupported content type: %s", transformer.ErrInvalidRequest, contentType)
 	}
 
-	var req CompactAPIRequest
+	var req struct {
+		CompactAPIRequest
+		PreviousResponseID   json.RawMessage `json:"previous_response_id"`
+		PromptCacheOptions   json.RawMessage `json:"prompt_cache_options"`
+		PromptCacheRetention json.RawMessage `json:"prompt_cache_retention"`
+		ServiceTier          json.RawMessage `json:"service_tier"`
+	}
 	if err := json.Unmarshal(httpReq.Body, &req); err != nil {
 		return nil, fmt.Errorf("%w: failed to decode compact request: %w", transformer.ErrInvalidRequest, err)
 	}
@@ -74,16 +80,20 @@ func (t *CompactInboundTransformer) TransformRequest(ctx context.Context, httpRe
 	}
 	// Compaction replays the same history as /responses. Preserve native agent
 	// messages rather than dropping the items unknown to the common model.
-	raw := parseRawRequestFragments(httpReq.Body)
-	items, err := buildRawOnlyInputFragments(req.Input, raw.InputItems)
+	items, err := buildRawOnlyInputFragments(req.Input, httpReq.Body)
 	if err != nil {
 		return nil, err
 	}
-	if len(items) > 0 {
+	var fields map[string]json.RawMessage
+	addRawField(&fields, "previous_response_id", req.PreviousResponseID)
+	addRawField(&fields, "prompt_cache_options", req.PromptCacheOptions)
+	addRawField(&fields, "prompt_cache_retention", req.PromptCacheRetention)
+	addRawField(&fields, "service_tier", req.ServiceTier)
+	if len(items) > 0 || len(fields) > 0 {
 		ext := llm.EnsureOpenAIResponsesProviderExtensions(llmReq)
-		ext.Request = &llm.OpenAIResponsesRequestExtensions{RawInputItems: items}
+		ext.Request = &llm.OpenAIResponsesRequestExtensions{RawInputItems: items, RawFields: fields}
+		recordAdditionalTools(ext.Request)
 	}
-	attachOpenAIResponsesRawRequestFields(llmReq, httpReq.Body, rawCompactRequestFields)
 
 	return llmReq, nil
 }
@@ -151,8 +161,11 @@ func convertCompactMessagesToItems(msgs []llm.Message) []Item {
 	items := make([]Item, 0, len(msgs))
 
 	for _, msg := range msgs {
+		if msg.ResponsesToolSearch != nil || msg.Role == "tool" || len(msg.ToolCalls) > 0 {
+			items = append(items, convertInputFromMessages([]llm.Message{msg}, llm.TransformOptions{ArrayInputs: lo.ToPtr(true)}).Items...)
+			continue
+		}
 		items = append(items, buildReasoningItems(msg)...)
-
 		items = append(items, convertCompactMessageToItems(msg)...)
 	}
 

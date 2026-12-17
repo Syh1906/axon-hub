@@ -26,6 +26,7 @@ type ImageGeneration struct {
 }
 
 type Tool struct {
+	DeferLoading *bool `json:"defer_loading,omitempty"`
 	// Any of "function", "image_generation", "custom", "web_search", "namespace".
 	Type        string `json:"type,omitempty"`
 	Name        string `json:"name,omitempty"`
@@ -191,6 +192,7 @@ type StreamOptions struct {
 
 // ToolChoice represents how the model should select which tool to use (for requests).
 type ToolChoice struct {
+	Namespace string `json:"namespace,omitempty"`
 	// Mode can be "none", "auto", "required".
 	Mode *string `json:"mode,omitempty"`
 	// Type for specific tool choice. Any of "function", "file_search", "web_search", "shell" etc.
@@ -203,8 +205,9 @@ type ToolChoice struct {
 }
 
 type ToolOption struct {
-	Type string `json:"type"`
-	Name string `json:"name"`
+	Namespace string `json:"namespace,omitempty"`
+	Type      string `json:"type"`
+	Name      string `json:"name,omitempty"`
 }
 
 type ToolChoiceAlias ToolChoice
@@ -513,6 +516,8 @@ func (a ItemAction) MarshalJSON() ([]byte, error) {
 // This follows the openai-go pattern where input and output items share the same structure.
 // Reference: github.com/openai/openai-go/v3/responses.ResponseOutputItemUnion.
 type Item struct {
+	// Raw retains native output with no equivalent in the unified message.
+	Raw json.RawMessage `json:"-"`
 	// Codex configuration_update items change the effort for subsequent input.
 	Reasoning *Reasoning `json:"reasoning,omitempty"`
 
@@ -603,14 +608,36 @@ func (item *Item) UnmarshalJSON(data []byte) error {
 	type itemAlias Item
 	raw := struct {
 		itemAlias
-		Arguments json.RawMessage `json:"arguments"`
+		Arguments     json.RawMessage `json:"arguments"`
+		EncryptedArgs json.RawMessage `json:"encrypted_function_args"`
 	}{}
 
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
+		// Future native items can reuse input/output with different JSON types.
+		// Only their envelope participates in identification and replay.
+		var envelope struct {
+			Type   string  `json:"type"`
+			ID     string  `json:"id"`
+			Status *string `json:"status"`
+		}
+		if json.Unmarshal(data, &envelope) != nil || !opaqueOutput(envelope.Type) || envelope.Type == "tool_search_call" || envelope.Type == "tool_search_output" {
+			return err
+		}
+		*item = Item{Type: envelope.Type, ID: envelope.ID, Status: envelope.Status, Raw: bytes.Clone(data)}
+		return nil
 	}
 
 	*item = Item(raw.itemAlias)
+	if len(raw.EncryptedArgs) > 0 {
+		var args []string
+		if err := json.Unmarshal(raw.EncryptedArgs, &args); err != nil {
+			return err
+		}
+		item.EncryptedFunctionArgs = &args
+	}
+	if opaqueOutput(item.Type) {
+		item.Raw = bytes.Clone(data)
+	}
 	if len(raw.Arguments) == 0 || bytes.Equal(raw.Arguments, []byte("null")) {
 		return nil
 	}
@@ -632,6 +659,9 @@ func (item *Item) UnmarshalJSON(data []byte) error {
 
 // MarshalJSON omits summary for non-reasoning items and forces an empty array for reasoning items.
 func (item Item) MarshalJSON() ([]byte, error) {
+	if len(item.Raw) > 0 {
+		return item.Raw, nil
+	}
 	type itemAlias Item
 
 	if item.Type == "function_call" {

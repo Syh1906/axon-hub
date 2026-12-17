@@ -40,8 +40,19 @@ func channelProtocolRejection(ch *biz.Channel, req *llm.Request, target llm.APIF
 				return "no_compatible_endpoint"
 			}
 		}
-		if isResponsesFormat(target) && ch.BlocksResponsesWebSearch(req) {
-			return "web_search_tool_not_allowed"
+		if isResponsesFormat(target) {
+			if ch.BlocksResponsesWebSearch(req) {
+				return "web_search_tool_not_allowed"
+			}
+			if ext := req.ProviderExtensions; ext != nil && ext.OpenAIResponses != nil && ext.OpenAIResponses.Request != nil {
+				tools := ext.OpenAIResponses.Request
+				if tools.AdditionalWebSearch && ch.Settings.AllowWebSearchTool != nil && !*ch.Settings.AllowWebSearchTool {
+					return "web_search_tool_not_allowed"
+				}
+				if tools.AdditionalImageGeneration && !ch.ImageGenerationToolAllowed() {
+					return "image_generation_tool_not_allowed"
+				}
+			}
 		}
 	}
 	if req == nil || (req.RequestType != "" && req.RequestType != llm.RequestTypeChat && req.RequestType != llm.RequestTypeTokenCount) {
@@ -112,6 +123,11 @@ func selectChannelAPIFormat(ctx context.Context, ch *biz.Channel, entries []biz.
 			continue
 		}
 		allowed = append(allowed, ep)
+	}
+	if len(entries) == 1 && entries[0].ActualModel != "" && entries[0].ActualModel != req.Model {
+		mapped := *req
+		mapped.Model = entries[0].ActualModel
+		req = &mapped
 	}
 	format := selectEndpointAPIFormat(allowed, req, forced)
 	if format == "" {

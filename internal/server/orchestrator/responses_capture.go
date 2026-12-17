@@ -34,6 +34,7 @@ func (s *responsesCompletion) observe(event *httpclient.StreamEvent) {
 	s.bytes += len(event.Data)
 	if s.bytes > responsesSessionMaxResponse {
 		s.overflow = true
+		s.output = responses.HistoryOutput{}
 	}
 	kind := gjson.GetBytes(event.Data, "type").String()
 	if !s.overflow && !s.metadataOnly {
@@ -112,6 +113,9 @@ func (m *responsesProviderCapture) Name() string { return "responses_provider_co
 func (m *responsesProviderCapture) OnOutboundRawResponse(ctx context.Context, response *httpclient.Response) (*httpclient.Response, error) {
 	if c := m.state.ResponsesContinuation; c != nil {
 		c.capture.mu.Lock()
+		if attempt := shared.GetResponsesAttempt(ctx); attempt != nil && attempt.HistoryConflict() {
+			c.capture.metadataOnly = true
+		}
 		c.capture.body = response.Body
 		c.capture.overflow = len(response.Body) > responsesSessionMaxResponse
 		if !c.capture.overflow && c.capture.budget != nil {
@@ -169,7 +173,7 @@ func (c *responsesContinuation) remember(ctx context.Context, body []byte) {
 			var response struct {
 				Output []json.RawMessage `json:"output"`
 			}
-			if retained && json.Unmarshal(body, &response) == nil {
+			if retained && json.Unmarshal(body, &response) == nil && responses.ValidHistoryTools(response.Output) {
 				if c.replaceInputAtCommit {
 					c.input = responseSessionInputItems([]byte(gjson.GetBytes(c.effective, "input").Raw))
 				}
@@ -198,6 +202,7 @@ func (c *responsesContinuation) remember(ctx context.Context, body []byte) {
 		}
 	}
 	c.capture.body = nil
+	c.capture.output = responses.HistoryOutput{}
 }
 
 func (c *responsesContinuation) acceptInterrupted(ctx context.Context, body []byte) {
@@ -229,6 +234,7 @@ func (c *responsesContinuation) releaseCapture() {
 	}
 	c.capture.retained = 0
 	c.capture.body = nil
+	c.capture.output = responses.HistoryOutput{}
 }
 
 type responsesAcceptedStream struct {

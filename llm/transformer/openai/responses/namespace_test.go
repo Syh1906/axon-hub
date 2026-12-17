@@ -138,6 +138,8 @@ func TestNamespaceCompactInputRoundTrip(t *testing.T) {
 func TestNamespaceRequestPreservesFunctionChoiceNames(t *testing.T) {
 	for _, choice := range []string{
 		`{"type":"function","name":"docs__search"}`,
+		`{"type":"function","namespace":"docs","name":"read"}`,
+		`{"type":"allowed_tools","mode":"required","tools":[{"type":"function","namespace":"docs","name":"read"}]}`,
 		`{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"docs__search"}]}`,
 	} {
 		t.Run(choice, func(t *testing.T) {

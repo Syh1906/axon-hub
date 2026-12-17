@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -91,7 +92,27 @@ func (e geminiMeterExecutor) DoStream(ctx context.Context, req *httpclient.Reque
 	return e.state.openMeteredHTTP(ctx, req, e.Executor.DoStream)
 }
 
-func (m *httpMeterMiddleware) OnOutboundRawError(ctx context.Context, _ error) {
+func (m *httpMeterMiddleware) OnOutboundRawError(ctx context.Context, failure error) {
+	// Codex and WebSocket executors may consume a stream on behalf of a
+	// non-streaming client. Settle a final receipt before releasing its budget.
+	if receipt, ok := errors.AsType[*responses.AggregationError](failure); ok && receipt.FinalUsage != nil {
+		s := m.state
+		if ex := s.RequestExec; ex != nil && ex.CostSnapshot != nil && ex.CostSnapshot.ServiceTier != nil {
+			tier := ex.CostSnapshot.ServiceTier
+			tier.ObserveValue(receipt.ServiceTier)
+			if tier.Settings.Enabled && tier.Settings.Basis == objects.ServiceTierBasisUpstream && s.ExecutionHeaders.peerAcknowledged() {
+				if peer, valid := objects.NormalizeServiceTier(receipt.PeerBillingTier); valid {
+					tier.PeerBillingTier = peer
+				}
+			}
+		}
+		persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if _, err := s.UsageLogService.CreateUsageLogForAttempt(persist, s.Request, s.RequestExec, receipt.FinalUsage, s.budgetUnreserved); err != nil {
+			log.Warn(persist, "保存响应重建失败前收到的最终用量失败", log.Int("execution_id", s.RequestExec.ID), log.Cause(err))
+		}
+		return
+	}
 	meter := m.state.httpMeter
 	if meter == nil {
 		return

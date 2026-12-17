@@ -15,6 +15,63 @@ import (
 	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 )
 
+func TestNativeToolsUseMappedModel(t *testing.T) {
+	chat, responsesAPI := llm.APIFormatOpenAIChatCompletion.String(), llm.APIFormatOpenAIResponse.String()
+	endpoints := []objects.ChannelEndpoint{{APIFormat: chat}, {APIFormat: responsesAPI}}
+	req := &llm.Request{RequestType: llm.RequestTypeChat, APIFormat: llm.APIFormatOpenAIChatCompletion, Model: "alias", Tools: []llm.Tool{{Type: "function", Function: llm.Function{Name: "run"}}}}
+	ch := &biz.Channel{Channel: &ent.Channel{ID: 1, Endpoints: endpoints}}
+	for _, model := range []string{"gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.3-astra-2026-12-10"} {
+		entries := []biz.ChannelModelEntry{{ActualModel: model}}
+		got, _ := selectChannelAPIFormat(t.Context(), ch, entries, req, req.Model)
+		require.Equal(t, responsesAPI, got, model)
+		ch.Endpoints = endpoints[:1]
+		require.Empty(t, populateAPIFormat(t.Context(), []*ChannelModelsCandidate{{Channel: ch, Models: entries}}, req))
+		_, err := candidatesForMatchedModel(t.Context(), req, &ent.Model{}, []*resolvedAssociationCandidate{{channel: ch, models: entries}})
+		require.ErrorContains(t, err, "tools")
+		ch.Endpoints = endpoints
+	}
+	require.Equal(t, "alias", req.Model)
+	req.Model = "gpt-6.3-astra"
+	got, _ := selectChannelAPIFormat(t.Context(), ch, []biz.ChannelModelEntry{{ActualModel: "other"}}, req, req.Model)
+	require.Equal(t, chat, got)
+	req.Tools = nil
+	require.Equal(t, chat, SelectAPIFormat(endpoints, req))
+	req.Messages = []llm.Message{{Role: "tool"}}
+	require.Empty(t, SelectAPIFormat(endpoints[:1], req))
+}
+
+func TestAdditionalToolsFollowChannelPermissions(t *testing.T) {
+	disabled := false
+	ch := &biz.Channel{Channel: &ent.Channel{Settings: &objects.ChannelSettings{AllowWebSearchTool: &disabled, AllowImageGenerationTool: &disabled}}}
+	for _, tc := range []struct{ tool, reason string }{
+		{`{"type":"web_search_preview_2025_03_11"}`, "web_search_tool_not_allowed"},
+		{`{"type":"namespace","name":"media","tools":[{"type":"image_generation"}]}`, "image_generation_tool_not_allowed"},
+		{`{"type":"function","name":"web_search","parameters":{"example":{"type":"image_generation"}}}`, ""},
+	} {
+		body := []byte(`{"model":"test","input":[{"type":"additional_tools","tools":[` + tc.tool + `]}]}`)
+		req, err := responses.NewCompactInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{Body: body})
+		require.NoError(t, err)
+		req.ProviderExtensions = llm.CloneProviderExtensions(req.ProviderExtensions)
+		require.Equal(t, tc.reason, channelProtocolRejection(ch, req, llm.APIFormatOpenAIResponseCompact))
+	}
+}
+
+func TestNativeToolsRequireLosslessProtocol(t *testing.T) {
+	for _, test := range []struct{ body, feature string }{
+		{`"input":"hi","tools":[{"type":"function","name":"run","defer_loading":true}]`, "defer_loading"},
+		{`"input":[{"type":"function_call","name":"run","call_id":"c","arguments":"{}","encrypted_content":"opaque"}]`, "encrypted_content"},
+		{`"input":[{"type":"function_call","name":"run","call_id":"c","arguments":"{}","encrypted_function_args":[]}]`, "encrypted_function_args"},
+		{`"input":[{"type":"tool_search_call","execution":"client","call_id":"c","arguments":{"query":"q"}}]`, "tool_search_call"},
+	} {
+		req, err := responses.NewInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{Body: []byte(`{"model":"test",` + test.body + `}`)})
+		require.NoError(t, err)
+		require.True(t, llm.HasConversionRequirements(req))
+		require.Empty(t, SelectAPIFormat([]objects.ChannelEndpoint{{APIFormat: llm.APIFormatOpenAIChatCompletion.String()}}, req))
+		require.ErrorContains(t, transformer.ValidateRequestConversion(req, llm.APIFormatOpenAIChatCompletion), test.feature)
+		require.NoError(t, transformer.ValidateRequestConversion(req, llm.APIFormatOpenAIResponseWebSocket))
+	}
+}
+
 func TestConversionRequirementsSelectCapableEndpoint(t *testing.T) {
 	req, err := responses.NewInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{Body: []byte(`{"model":"test","input":"hello","tools":[{"type":"file_search","vector_store_ids":["vs_test"]}]}`)})
 	require.NoError(t, err)

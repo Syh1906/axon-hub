@@ -14,6 +14,14 @@ import (
 	"github.com/looplj/axonhub/llm/streams"
 )
 
+func TestNativeSearchCommit(t *testing.T) {
+	for _, client := range []bool{false, true} {
+		resp := &llm.Response{ResponsesOutput: []llm.ResponsesOutputItem{{ClientCall: client}}}
+		require.Equal(t, client, hasResponseContent(resp))
+		require.Equal(t, client, hasResponseOutput(resp))
+	}
+}
+
 func TestHasResponseContent_ReasoningSignature(t *testing.T) {
 	signature := "gAAAA_reasoning"
 

@@ -17,6 +17,43 @@ import (
 	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 )
 
+func TestConversionPreservesAllowedTools(t *testing.T) {
+	body := `{"model":"test","input":"hello","tools":[{"type":"function","name":"read","parameters":{"type":"object"}},{"type":"function","name":"write","parameters":{"type":"object"}}],"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"read"}]}}`
+	for _, tc := range []struct {
+		kind string
+		make func(string, string) (transformer.Outbound, error)
+	}{
+		{"chat", openai.NewOutboundTransformer}, {"anthropic", anthropic.NewOutboundTransformer}, {"gemini", gemini.NewOutboundTransformer},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			req, err := responses.NewInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{Body: []byte(body)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := tc.make("https://example.invalid", "synthetic")
+			if err != nil {
+				t.Fatal(err)
+			}
+			feature := llm.UnsupportedRequestFeature(req, out.APIFormat())
+			wire, err := out.TransformRequest(t.Context(), req)
+			if tc.kind == "chat" {
+				require.Empty(t, feature)
+				require.NoError(t, err)
+				require.Equal(t, "read", gjson.GetBytes(wire.Body, "tool_choice.allowed_tools.tools.0.function.name").String())
+			} else {
+				require.Equal(t, "allowed_tools", feature)
+				require.Error(t, err)
+				if tc.kind == "gemini" {
+					*req.ToolChoice.ToolChoice = "required"
+					wire, err = out.TransformRequest(t.Context(), req)
+					require.NoError(t, err)
+					require.JSONEq(t, `["read"]`, gjson.GetBytes(wire.Body, "toolConfig.functionCallingConfig.allowedFunctionNames").Raw)
+				}
+			}
+		})
+	}
+}
+
 func TestConversionRejectsUnrepresentedResponsesTools(t *testing.T) {
 	for _, body := range []string{
 		`{"model":"synthetic","input":"hello","tools":[{"type":"file_search","vector_store_ids":["vs_test"]}]}`,
@@ -53,6 +90,15 @@ func TestConversionFailureDoesNotExecuteUpstream(t *testing.T) {
 	_, err = pipe.Process(t.Context(), &httpclient.Request{Body: []byte(`{"model":"synthetic","input":"search","tools":[{"type":"file_search","vector_store_ids":["vs_test"]}]}`)})
 	require.ErrorIs(t, err, transformer.ErrUnsupportedConversion)
 	// No Do/DoStream expectation: any provider execution fails this test.
+	for _, body := range []string{
+		`{"model":"test","input":"find","additional_tools":[{"type":"tool_search","execution":"client"}]}`,
+		`{"model":"test","input":[{"type":"tool_search_call","call_id":"c","execution":"client","arguments":{}}]}`,
+		`{"model":"gpt-6.3-astra","input":"run","tools":[{"type":"function","name":"run"}]}`,
+		`{"model":"test","input":[{"type":"custom_tool_call","name":"patch","call_id":"edit","input":"x\ny"}]}`,
+	} {
+		_, err = pipe.Process(t.Context(), &httpclient.Request{Body: []byte(body)})
+		require.ErrorIs(t, err, transformer.ErrUnsupportedConversion)
+	}
 }
 
 func TestConversionAllowsFunctionNamespace(t *testing.T) {

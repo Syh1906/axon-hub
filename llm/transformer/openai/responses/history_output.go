@@ -12,8 +12,26 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+// ValidHistoryTools 也用于从持久化记录恢复历史，避免旧记录绕过流式校验。
+func ValidHistoryTools(output []json.RawMessage) bool {
+	for _, item := range output {
+		if !validHistoryItem(gjson.ParseBytes(item)) {
+			return false
+		}
+	}
+	return true
+}
+
+func validHistoryItem(item gjson.Result) bool {
+	if !nativeCall(item.Get("type").String()) {
+		return true
+	}
+	status := item.Get("status")
+	return (!status.Exists() || status.String() == "completed") && validNativeCall(json.RawMessage(item.Raw))
+}
+
 // NormalizeHistoryItem converts an item to the representation accepted in HTTP
-// Responses history. Web search calls retain their protocol-defined status.
+// Responses history. Search items retain their protocol-defined status.
 // Unchanged items share the caller's bytes.
 func NormalizeHistoryItem(item json.RawMessage) (json.RawMessage, bool) {
 	if !bytes.Contains(item, []byte(`"status"`)) && !bytes.Contains(item, []byte(`\`)) {
@@ -25,7 +43,7 @@ func NormalizeHistoryItem(item json.RawMessage) (json.RawMessage, bool) {
 	}
 	var kind string
 	_ = json.Unmarshal(fields["type"], &kind)
-	if kind == "web_search_call" {
+	if kind == "web_search_call" || kind == "tool_search_call" || kind == "tool_search_output" {
 		return item, false
 	}
 	delete(fields, "status")
@@ -56,6 +74,9 @@ type historyItem struct {
 	raw       json.RawMessage
 	itemType  string
 	itemID    string
+	added     json.RawMessage
+	identity  map[string][32]byte
+	input     *strings.Builder
 	deltas    map[string]*historyDelta
 	completed map[string][32]byte
 }
@@ -72,7 +93,20 @@ func (h *HistoryOutput) Observe(kind string, data []byte, retain func(int) bool)
 	}
 	idx := gjson.GetBytes(data, "output_index")
 	n := int(idx.Int())
-	if n < 0 || n >= 1024 || (!idx.Exists() && len(h.items) > 1) {
+	if !idx.Exists() && len(h.items) > 0 {
+		id := gjson.GetBytes(data, "item_id").String()
+		if isItem {
+			id = gjson.GetBytes(data, "item.id").String()
+		}
+		n = -1
+		for i, known := range h.items {
+			if id != "" && id == known.itemID || len(h.items) == 1 && (id == "" || known.itemID == "") {
+				n = i
+				break
+			}
+		}
+	}
+	if n < 0 || n >= 1024 {
 		h.invalid = true
 		return
 	}
@@ -103,6 +137,47 @@ func (h *HistoryOutput) Observe(kind string, data []byte, retain func(int) bool)
 			}
 			item.itemType = typ
 		}
+		if kind == "response.output_item.added" && nativeCall(item.itemType) && retain == nil {
+			// The WebSocket connection stores digests only. A terminal that
+			// loses a declaration or encrypted marker cannot prove continuity.
+			item.identity = make(map[string][32]byte)
+			for _, field := range []string{"call_id", "name", "namespace", "execution", "encrypted_content", "encrypted_function_args"} {
+				if value := i.Get(field); value.Exists() {
+					item.identity[field] = sha256.Sum256([]byte(value.Raw))
+				}
+			}
+		}
+		if kind == "response.output_item.added" && (nativeCall(item.itemType) || item.itemType == "message") && retain != nil {
+			if !retain(len(i.Raw)) {
+				h.invalid = true
+				return
+			}
+			item.added = json.RawMessage(i.Raw)
+		}
+		if kind == "response.output_item.added" && (item.itemType == "function_call" || item.itemType == "custom_tool_call") {
+			field := "arguments"
+			if item.itemType == "custom_tool_call" {
+				field = "input"
+			}
+			if prefix := i.Get(field).String(); prefix != "" {
+				if item.deltas != nil || h.deltaPaths >= 1024 {
+					h.invalid = true
+					return
+				}
+				d := &historyDelta{Hash: sha256.New(), bytes: len(prefix)}
+				d.Write([]byte(prefix))
+				item.deltas = map[string]*historyDelta{field: d}
+				h.deltaPaths++
+				if retain != nil {
+					if !retain(len(prefix)) {
+						h.invalid = true
+						return
+					}
+					item.input = &strings.Builder{}
+					item.input.WriteString(prefix)
+				}
+			}
+		}
 	}
 	if path != "" {
 		if item.completed == nil {
@@ -119,6 +194,38 @@ func (h *HistoryOutput) Observe(kind string, data []byte, retain func(int) bool)
 			}
 			h.deltaPaths++
 		}
+		if (path == "arguments" || path == "input") && item.added != nil && retain != nil {
+			if path == "arguments" {
+				for _, key := range []string{"name", "namespace", "call_id"} {
+					v := gjson.GetBytes(data, key).String()
+					if v == "" {
+						continue
+					}
+					if old := gjson.GetBytes(item.added, key).String(); old != "" {
+						if old != v {
+							h.invalid = true
+							return
+						}
+						continue
+					}
+					updated, err := sjson.SetBytes(item.added, key, v)
+					if err != nil || !retain(len(updated)-len(item.added)) {
+						h.invalid = true
+						return
+					}
+					item.added = updated
+				}
+			}
+			if item.input == nil {
+				item.input = &strings.Builder{}
+			}
+			suffix, ok := strings.CutPrefix(value, item.input.String())
+			if !ok || !retain(len(suffix)) {
+				h.invalid = true
+				return
+			}
+			item.input.WriteString(suffix)
+		}
 		item.completed[path] = digest
 	}
 	if kind == "response.output_item.done" {
@@ -132,8 +239,25 @@ func (h *HistoryOutput) Observe(kind string, data []byte, retain func(int) bool)
 			h.invalid = true
 			return
 		}
-		if !item.done && retain != nil && retain(len(raw.Raw)) {
+		if item.done {
+			return
+		}
+		if retain != nil {
+			if !retain(len(raw.Raw)) {
+				h.invalid = true
+				return
+			}
 			item.raw = json.RawMessage(raw.Raw)
+			if item.added != nil && nativeCall(item.itemType) {
+				var ok bool
+				item.raw, ok = completeOutputItem(item.itemType, item.added, item.raw, item.input)
+				if !ok {
+					h.invalid = true
+					return
+				}
+			}
+			item.added = nil
+			item.input = nil
 		}
 		item.done, item.digest = true, digest
 	} else if strings.HasSuffix(kind, ".delta") {
@@ -170,6 +294,16 @@ func (h *HistoryOutput) Observe(kind string, data []byte, retain func(int) bool)
 			item.deltas[path] = &historyDelta{Hash: sha256.New()}
 		}
 		delta := []byte(gjson.GetBytes(data, "delta").String())
+		if (path == "input" || path == "arguments" || path == "content.0.text" && item.itemType == "message") && item.added != nil && retain != nil {
+			if !retain(len(delta)) {
+				h.invalid = true
+				return
+			}
+			if item.input == nil {
+				item.input = &strings.Builder{}
+			}
+			item.input.Write(delta)
+		}
 		item.deltas[path].Write(delta)
 		item.deltas[path].bytes += len(delta)
 	}
@@ -209,7 +343,7 @@ func historyCompletedField(kind string, data []byte) (string, string) {
 		source = field
 	}
 	v := gjson.GetBytes(data, source)
-	if v.Type != gjson.String || v.String() == "" {
+	if v.Type != gjson.String || v.String() == "" && field != "input" {
 		return "", ""
 	}
 	if section != "" {
@@ -224,8 +358,13 @@ func (h *HistoryOutput) Covers(output gjson.Result) bool {
 		return false
 	}
 	items := output.Array()
+	for _, v := range items {
+		if !validHistoryItem(v) {
+			return false
+		}
+	}
 	for n, item := range h.items {
-		if n >= len(items) || !item.matches(items[n]) {
+		if n >= len(items) || (len(item.added) > 0 && nativeCall(item.itemType)) || !item.matches(items[n]) {
 			return false
 		}
 	}
@@ -237,8 +376,13 @@ func (item historyItem) matches(value gjson.Result) bool {
 		item.itemID != "" && value.Get("id").String() != item.itemID {
 		return false
 	}
-	if item.done && sha256.Sum256([]byte(value.Raw)) != item.digest {
+	if item.done && (len(item.raw) > 0 && !bytes.Equal(item.raw, []byte(value.Raw)) || len(item.raw) == 0 && sha256.Sum256([]byte(value.Raw)) != item.digest) {
 		return false
+	}
+	for field, digest := range item.identity {
+		if sha256.Sum256([]byte(value.Get(field).Raw)) != digest {
+			return false
+		}
 	}
 	for path, digest := range item.completed {
 		v := value.Get(path)
@@ -250,7 +394,8 @@ func (item historyItem) matches(value gjson.Result) bool {
 		v := value.Get(path)
 		value := v.String()
 		_, complete := item.completed[path]
-		if v.Type != gjson.String || len(value) < digest.bytes || len(value) != digest.bytes && !complete && !item.done {
+		toolInput := path == "input" || path == "arguments"
+		if v.Type != gjson.String || len(value) < digest.bytes || len(value) != digest.bytes && !complete && !item.done && !toolInput {
 			return false
 		}
 		sum := sha256.Sum256([]byte(value[:digest.bytes]))
@@ -274,22 +419,91 @@ func (h *HistoryOutput) Complete(body []byte) ([]byte, bool) {
 	for n := range h.items {
 		count = max(count, n+1)
 	}
-	if count <= len(items) {
+	if count == 0 {
 		return nil, false
+	}
+	if len(items) > 0 && len(items) < count {
+		positions := make(map[string]int)
+		for i, item := range h.items {
+			if item.itemID != "" {
+				positions[item.itemID] = i
+			}
+		}
+		var ok bool
+		items, ok = alignSparseOutput(items, count, positions, func(item gjson.Result) string { return item.Get("id").String() })
+		if !ok {
+			return nil, false
+		}
 	}
 	repaired := make([]json.RawMessage, count)
 	for n := range repaired {
 		observed, ok := h.items[n]
 		if n < len(items) {
-			if ok && !observed.matches(items[n]) {
-				return nil, false
-			}
 			repaired[n] = json.RawMessage(items[n].Raw)
-		} else {
-			if !ok || len(observed.raw) == 0 || !observed.matches(gjson.ParseBytes(observed.raw)) {
+		}
+		if !ok {
+			if n >= len(items) || !items[n].Exists() || !validHistoryItem(items[n]) {
 				return nil, false
 			}
+			continue
+		}
+		if nativeCall(observed.itemType) || opaqueOutput(observed.itemType) {
+			raw := observed.raw
+			if len(observed.added) > 0 {
+				raw = observed.added
+				if observed.input != nil {
+					path := "arguments"
+					if observed.itemType == "custom_tool_call" {
+						path = "input"
+					}
+					var err error
+					raw, err = sjson.SetBytes(raw, path, observed.input.String())
+					if err != nil {
+						return nil, false
+					}
+				}
+				if gjson.GetBytes(raw, "status").String() == "in_progress" {
+					var err error
+					raw, err = sjson.SetBytes(raw, "status", "completed")
+					if err != nil {
+						return nil, false
+					}
+				}
+			}
+			if len(raw) > 0 {
+				merged, consistent := mergeOutputItem(raw, repaired[n], !observed.done)
+				if !consistent {
+					return nil, false
+				}
+				repaired[n] = merged
+				observed.raw = merged
+			}
+			if !validHistoryItem(gjson.ParseBytes(repaired[n])) {
+				return nil, false
+			}
+		} else if n >= len(items) || !items[n].Exists() {
 			repaired[n] = observed.raw
+			if observed.itemType == "message" && observed.added != nil && observed.input != nil && len(observed.deltas) == 1 && observed.deltas["content.0.text"] != nil {
+				content := gjson.GetBytes(observed.added, "content")
+				if content.Exists() && (!content.IsArray() || len(content.Array()) > 0) {
+					return nil, false
+				}
+				text := observed.input.String()
+				raw, err := sjson.SetBytes(observed.added, "content", []Item{{Type: "output_text", Text: &text}})
+				if err != nil {
+					return nil, false
+				}
+				if gjson.GetBytes(raw, "status").String() == "in_progress" {
+					raw, err = sjson.SetBytes(raw, "status", "completed")
+					if err != nil {
+						return nil, false
+					}
+				}
+				repaired[n] = raw
+			}
+		}
+		if !observed.matches(gjson.ParseBytes(repaired[n])) {
+			return nil, false
 		}
 	}
 	raw, err := json.Marshal(repaired)

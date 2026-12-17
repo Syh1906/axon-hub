@@ -12,6 +12,42 @@ import (
 	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
+func TestResponsesRejectIncompleteStoredTool(t *testing.T) {
+	for _, item := range []string{
+		`{"type":"function_call","call_id":"c","name":"read","arguments":"{"}`,
+		`{"type":"function_call","call_id":"c","name":"read","arguments":"{}","status":"incomplete"}`,
+		`{"type":"custom_tool_call","call_id":"c","name":"apply"}`,
+		`{"type":"tool_search_call","execution":"client","arguments":{}}`,
+	} {
+		_, _, record := decodeResponseSessionRecord([]byte(`{"input":"go"}`), []byte(`{"id":"r","status":"completed","output":[`+item+`]}`))
+		require.Nil(t, record)
+	}
+}
+
+func TestResponsesNativeToolHistory(t *testing.T) {
+	const call = `{"type":"tool_search_call","id":"ts","call_id":"s","execution":"client","arguments":{"query":"docs"},"status":"completed"}`
+	const result = `{"type":"tool_search_output","call_id":"s","execution":"client","tools":[],"status":"completed"}`
+	ctx := shared.WithSessionScope(shared.WithResponsesAPI(t.Context()), "scope")
+	capture := new(responsesCompletion)
+	capture.observe(&httpclient.StreamEvent{Data: []byte(`{"type":"response.output_item.done","output_index":0,"item":` + call + `}`)})
+	capture.observe(&httpclient.StreamEvent{Data: []byte(`{"type":"response.completed","response":{"id":"r","status":"completed","output":[{"type":"tool_search_call","id":"ts"}]}}`)})
+	store := newResponsesSessionStore()
+	store.record(ctx, []byte(`{"input":[]}`), capture.body)
+	body, _, err := store.prepare(ctx, []byte(`{"model":"test","previous_response_id":"r","input":[`+result+`]}`))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model":"test","input":[`+call+`,`+result+`]}`, string(body))
+
+	for _, bad := range []string{
+		`{"type":"response.output_item.done","output_index":2,"item":` + call + `}`,
+		`{"type":"response.output_item.done","output_index":0,"item":` + call + `}`,
+	} {
+		capture = new(responsesCompletion)
+		capture.observe(&httpclient.StreamEvent{Data: []byte(bad)})
+		capture.observe(&httpclient.StreamEvent{Data: []byte(`{"type":"response.completed","response":{"id":"r","status":"completed","output":[{"type":"tool_search_call","id":"different","execution":"client","call_id":"x","arguments":{}}]}}`)})
+		require.True(t, capture.metadataOnly)
+	}
+}
+
 func TestResponsesSparseTerminalKeepsCompletedToolInHistory(t *testing.T) {
 	lane := shared.NewResponsesLane("sparse", shared.NewResponsesBudget(4096))
 	defer lane.Close()

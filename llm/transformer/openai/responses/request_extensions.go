@@ -3,51 +3,62 @@ package responses
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"strings"
 
 	"github.com/samber/lo"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 
 	"github.com/looplj/axonhub/llm"
+	"github.com/looplj/axonhub/llm/transformer"
 )
 
-var rawCreateRequestFields = []string{
-	"client_metadata",
-	"context_management",
-	"conversation",
-	"moderation",
-	"prompt",
-	"prompt_cache_options",
+// Decode extension fields alongside the request so a long input is never
+// copied into a second top-level map.
+type inboundRequest struct {
+	Request
+	AdditionalTools    json.RawMessage `json:"additional_tools"`
+	ClientMetadata     json.RawMessage `json:"client_metadata"`
+	ContextManagement  json.RawMessage `json:"context_management"`
+	Conversation       json.RawMessage `json:"conversation"`
+	Moderation         json.RawMessage `json:"moderation"`
+	Prompt             json.RawMessage `json:"prompt"`
+	PromptCacheOptions json.RawMessage `json:"prompt_cache_options"`
 }
 
-var rawCompactRequestFields = []string{
-	"previous_response_id",
-	"prompt_cache_options",
-	"prompt_cache_retention",
-	"service_tier",
-}
-
-func attachOpenAIResponsesRequestExtensions(chatReq *llm.Request, req *Request, rawBody []byte) error {
-	if chatReq == nil || req == nil {
-		return nil
+func (req *inboundRequest) attachExtensions(chatReq *llm.Request, body []byte) error {
+	var fields map[string]json.RawMessage
+	if len(req.AdditionalTools) > 0 && req.AdditionalTools[0] != '[' {
+		return fmt.Errorf("%w: additional_tools must be an array", transformer.ErrInvalidRequest)
 	}
-
-	raw := parseRawRequestFragments(rawBody)
+	addRawField(&fields, "additional_tools", req.AdditionalTools)
+	addRawField(&fields, "client_metadata", req.ClientMetadata)
+	addRawField(&fields, "context_management", req.ContextManagement)
+	addRawField(&fields, "conversation", req.Conversation)
+	addRawField(&fields, "moderation", req.Moderation)
+	addRawField(&fields, "prompt", req.Prompt)
+	addRawField(&fields, "prompt_cache_options", req.PromptCacheOptions)
 	reasoningContext := ""
 	if req.Reasoning != nil {
 		reasoningContext = req.Reasoning.Context
 	}
-	inputItems, err := buildRawOnlyInputFragments(req.Input, raw.InputItems)
+	inputItems, err := buildRawOnlyInputFragments(req.Input, body)
 	if err != nil {
 		return err
 	}
 	requestExt := &llm.OpenAIResponsesRequestExtensions{
 		ReasoningContext: reasoningContext,
-		RawFields:        selectRawRequestFields(raw.Fields, rawCreateRequestFields),
-		RawTools:         buildRawOnlyToolFragments(req.Tools, raw.Tools),
-		ToolSignatures:   buildRepresentedToolSignatures(req.Tools),
-		RawToolChoice:    rawUnsupportedToolChoice(req.ToolChoice, raw.ToolChoice),
+		RawFields:        fields,
+		RawTools:         buildRawOnlyToolFragments(req.Tools, body),
+		RawToolChoice:    rawUnsupportedToolChoice(req.ToolChoice, body),
 		RawInputItems:    inputItems,
 	}
 
+	recordAdditionalTools(requestExt)
+	if len(requestExt.RawTools) > 0 {
+		requestExt.ToolSignatures = buildRepresentedToolSignatures(req.Tools)
+	}
 	if requestExt.ReasoningContext == "" && len(requestExt.RawFields) == 0 && len(requestExt.RawTools) == 0 && len(requestExt.RawToolChoice) == 0 && len(requestExt.RawInputItems) == 0 {
 		return nil
 	}
@@ -60,89 +71,52 @@ func attachOpenAIResponsesRequestExtensions(chatReq *llm.Request, req *Request, 
 	return nil
 }
 
-type rawRequestFragments struct {
-	Fields     map[string]json.RawMessage
-	Tools      []json.RawMessage
-	ToolChoice json.RawMessage
-	InputItems []json.RawMessage
-}
-
-func parseRawRequestFragments(rawBody []byte) rawRequestFragments {
-	if len(rawBody) == 0 {
-		return rawRequestFragments{}
+// 只检查实际声明的工具类型，避免把同名函数或参数中的示例当成内置工具。
+func recordAdditionalTools(ext *llm.OpenAIResponsesRequestExtensions) {
+	if raw := ext.RawFields["additional_tools"]; len(raw) > 0 {
+		recordToolTypes(ext, gjson.ParseBytes(raw))
 	}
-
-	var raw struct {
-		Tools      []json.RawMessage `json:"tools"`
-		ToolChoice json.RawMessage   `json:"tool_choice"`
-		Input      json.RawMessage   `json:"input"`
-	}
-	if err := json.Unmarshal(rawBody, &raw); err != nil {
-		return rawRequestFragments{}
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(rawBody, &fields); err != nil {
-		return rawRequestFragments{}
-	}
-
-	var inputItems []json.RawMessage
-	if len(raw.Input) > 0 && json.Unmarshal(raw.Input, &inputItems) != nil {
-		inputItems = nil
-	}
-
-	return rawRequestFragments{
-		Fields:     fields,
-		Tools:      raw.Tools,
-		ToolChoice: raw.ToolChoice,
-		InputItems: inputItems,
-	}
-}
-
-func attachOpenAIResponsesRawRequestFields(chatReq *llm.Request, rawBody []byte, fieldNames []string) {
-	if chatReq == nil || len(rawBody) == 0 {
-		return
-	}
-
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(rawBody, &fields) != nil {
-		return
-	}
-	rawFields := selectRawRequestFields(fields, fieldNames)
-	if len(rawFields) == 0 {
-		return
-	}
-
-	ext := llm.EnsureOpenAIResponsesProviderExtensions(chatReq)
-	if ext == nil {
-		return
-	}
-	if ext.Request == nil {
-		ext.Request = &llm.OpenAIResponsesRequestExtensions{}
-	}
-	if ext.Request.RawFields == nil {
-		ext.Request.RawFields = make(map[string]json.RawMessage, len(rawFields))
-	}
-	for key, value := range rawFields {
-		ext.Request.RawFields[key] = value
-	}
-}
-
-func selectRawRequestFields(fields map[string]json.RawMessage, fieldNames []string) map[string]json.RawMessage {
-	if len(fields) == 0 || len(fieldNames) == 0 {
-		return nil
-	}
-
-	selected := make(map[string]json.RawMessage, len(fieldNames))
-	for _, name := range fieldNames {
-		if value, ok := fields[name]; ok {
-			selected[name] = cloneRaw(value)
+	for _, item := range ext.RawInputItems {
+		if item.Type == "additional_tools" {
+			recordToolTypes(ext, gjson.GetBytes(item.Raw, "tools"))
 		}
 	}
-	if len(selected) == 0 {
-		return nil
+	for _, tool := range ext.RawTools {
+		if tool.Type == "namespace" {
+			recordToolTypes(ext, gjson.GetBytes(tool.Raw, "tools"))
+		}
 	}
+}
 
-	return selected
+func recordToolTypes(ext *llm.OpenAIResponsesRequestExtensions, tools gjson.Result) {
+	tools.ForEach(func(_, tool gjson.Result) bool {
+		kind := tool.Get("type").String()
+		switch {
+		case kind == "web_search" || kind == "web_search_preview" || strings.HasPrefix(kind, "web_search_preview_"):
+			ext.AdditionalWebSearch = true
+		case kind == "image_generation":
+			ext.AdditionalImageGeneration = true
+		case kind == "namespace":
+			recordToolTypes(ext, tool.Get("tools"))
+		}
+		return true
+	})
+}
+
+func addRawField(fields *map[string]json.RawMessage, key string, value json.RawMessage) {
+	if len(value) == 0 {
+		return
+	}
+	if *fields == nil {
+		*fields = make(map[string]json.RawMessage)
+	}
+	(*fields)[key] = value
+}
+
+// The typed decoder already validated the array. Only copy the elements
+// that lack a portable representation.
+func rawArray(body []byte, key string) []gjson.Result {
+	return gjson.GetBytes(body, key).Array()
 }
 
 func buildRepresentedToolSignatures(tools []Tool) []string {
@@ -173,14 +147,21 @@ func buildRepresentedToolSignatures(tools []Tool) []string {
 	return signatures
 }
 
-func buildRawOnlyToolFragments(tools []Tool, rawTools []json.RawMessage) []llm.OpenAIResponsesRawFragment {
+func buildRawOnlyToolFragments(tools []Tool, body []byte) []llm.OpenAIResponsesRawFragment {
 	if len(tools) == 0 {
 		return nil
 	}
 
-	fragments := make([]llm.OpenAIResponsesRawFragment, 0, len(tools))
+	var fragments []llm.OpenAIResponsesRawFragment
+	var rawTools []gjson.Result
 	for i := range tools {
-		if i >= len(rawTools) || len(rawTools[i]) == 0 || isStructurallyRepresentedToolType(tools[i].Type) {
+		if isStructurallyRepresentedToolType(tools[i].Type) {
+			continue
+		}
+		if rawTools == nil {
+			rawTools = rawArray(body, "tools")
+		}
+		if i >= len(rawTools) {
 			continue
 		}
 
@@ -189,7 +170,7 @@ func buildRawOnlyToolFragments(tools []Tool, rawTools []json.RawMessage) []llm.O
 			Name:                 tools[i].Name,
 			OriginalIndex:        i,
 			RepresentedToolCount: representedNamespaceToolCount(tools[i]),
-			Raw:                  cloneRaw(rawTools[i]),
+			Raw:                  json.RawMessage(rawTools[i].Raw),
 		})
 	}
 
@@ -224,8 +205,8 @@ func responseToolSignature(tool Tool) string {
 	switch tool.Type {
 	case "namespace":
 		names := []string{tool.Name}
-		for _, subTool := range tool.Tools {
-			names = append(names, subTool.Type, subTool.Name)
+		for _, fn := range tool.Tools {
+			names = append(names, fn.Name)
 		}
 		encoded, _ := json.Marshal(names)
 		return "namespace:" + string(encoded)
@@ -236,28 +217,26 @@ func responseToolSignature(tool Tool) string {
 	}
 }
 
-func rawUnsupportedToolChoice(choice *ToolChoice, rawChoice json.RawMessage) json.RawMessage {
-	if choice == nil || len(rawChoice) == 0 {
+func rawUnsupportedToolChoice(choice *ToolChoice, body []byte) json.RawMessage {
+	if choice == nil || len(choice.Tools) == 0 {
 		return nil
 	}
-
-	if len(choice.Tools) > 0 {
-		return cloneRaw(rawChoice)
-	}
-
-	return nil
+	return json.RawMessage(gjson.GetBytes(body, "tool_choice").Raw)
 }
 
-func buildRawOnlyInputFragments(input Input, rawItems []json.RawMessage) ([]llm.OpenAIResponsesRawFragment, error) {
-	if len(input.Items) == 0 {
-		return nil, nil
-	}
-
-	fragments := make([]llm.OpenAIResponsesRawFragment, 0)
+func buildRawOnlyInputFragments(input Input, body []byte) ([]llm.OpenAIResponsesRawFragment, error) {
+	var fragments []llm.OpenAIResponsesRawFragment
+	var rawItems []gjson.Result
 	segmentStart, replayIndex := 0, 0
 	for i := range input.Items {
 		item := input.Items[i]
-		if i >= len(rawItems) || len(rawItems[i]) == 0 || isStructurallyRepresentedInputItem(item.Type) {
+		if isStructurallyRepresentedInputItem(item.Type) {
+			continue
+		}
+		if rawItems == nil {
+			rawItems = rawArray(body, "input")
+		}
+		if i >= len(rawItems) {
 			continue
 		}
 		// A structured input is not necessarily one replayed item: system
@@ -275,7 +254,7 @@ func buildRawOnlyInputFragments(input Input, rawItems []json.RawMessage) ([]llm.
 			Name:          item.Name,
 			CallID:        item.CallID,
 			OriginalIndex: replayIndex,
-			Raw:           cloneRaw(rawItems[i]),
+			Raw:           json.RawMessage(rawItems[i].Raw),
 		})
 		replayIndex++
 		segmentStart = i + 1
@@ -290,7 +269,7 @@ func buildRawOnlyInputFragments(input Input, rawItems []json.RawMessage) ([]llm.
 func isStructurallyRepresentedInputItem(itemType string) bool {
 	switch itemType {
 	case "", "message", "input_text", "input_image", "function_call", "function_call_output",
-		"custom_tool_call", "custom_tool_call_output", "reasoning", "compaction", "compaction_summary":
+		"custom_tool_call", "custom_tool_call_output", "tool_search_call", "tool_search_output", "reasoning", "compaction", "compaction_summary":
 		return true
 	default:
 		return false
@@ -339,11 +318,8 @@ func marshalRequestPayload(payload Request, llmReq *llm.Request) ([]byte, error)
 		obj["tools"] = toolsRaw
 	}
 
-	if !hasNonEmptyTools(obj["tools"]) {
-		// Providers reject tool_choice when no tools are sent (Responses Lite
-		// requests carry their tools inside the input instead). Omitting it is
-		// equivalent to the default "auto", so drop it. This runs after raw
-		// tools are restored, so requests that keep tools keep their choice.
+	if (payload.ToolChoice != nil || len(requestExt.RawToolChoice) > 0) && !hasNonEmptyTools(obj["tools"]) && !hasAdditionalTools(requestExt) {
+		// A Lite request can declare its callable tools inside input.
 		delete(obj, "tool_choice")
 	} else if len(requestExt.RawToolChoice) > 0 &&
 		rawToolChoiceMatchesCurrentTools(requestExt.RawToolChoice, payload.ToolChoice) {
@@ -492,7 +468,15 @@ func mergeRawOnlyTools(structuredRaw json.RawMessage, requestExt *llm.OpenAIResp
 
 	for i := 0; i < total; i++ {
 		if fragment, ok := rawByIndex[i]; ok {
-			tools = append(tools, cloneRaw(fragment.Raw))
+			raw := fragment.Raw
+			if fragment.RepresentedToolCount == 1 && structuredIndex < len(structuredTools) {
+				var ok bool
+				raw, ok = mergeNamespaceFunctions(raw, structuredTools[structuredIndex])
+				if !ok {
+					return nil, false
+				}
+			}
+			tools = append(tools, raw)
 			structuredIndex += fragment.RepresentedToolCount
 			if structuredIndex > len(structuredTools) {
 				return nil, false
@@ -511,6 +495,36 @@ func mergeRawOnlyTools(structuredRaw json.RawMessage, requestExt *llm.OpenAIResp
 	}
 
 	return tools, true
+}
+
+// 名称和顺序已匹配。只替换被改写的函数，保留命名空间及其他原生声明。
+func mergeNamespaceFunctions(raw, structured json.RawMessage) (json.RawMessage, bool) {
+	current := gjson.GetBytes(structured, "tools").Array()
+	next := 0
+	for i, old := range gjson.GetBytes(raw, "tools").Array() {
+		if old.Get("type").String() != "function" {
+			continue
+		}
+		if next >= len(current) {
+			return nil, false
+		}
+		var projected Tool
+		if json.Unmarshal([]byte(old.Raw), &projected) != nil {
+			return nil, false
+		}
+		before, err := json.Marshal(projected)
+		if err != nil {
+			return nil, false
+		}
+		if !equalJSONValues(string(before), current[next].Raw) {
+			raw, err = sjson.SetRawBytes(raw, fmt.Sprintf("tools.%d", i), []byte(current[next].Raw))
+			if err != nil {
+				return nil, false
+			}
+		}
+		next++
+	}
+	return raw, next == len(current)
 }
 
 func structuredToolSignaturesMatch(structuredTools []json.RawMessage, expected []string) bool {
@@ -534,16 +548,19 @@ func structuredToolSignaturesMatch(structuredTools []json.RawMessage, expected [
 // hasNonEmptyTools reports whether the marshaled request carries at least one
 // tool. tool_choice must not be sent when the request has no tools.
 func hasNonEmptyTools(raw json.RawMessage) bool {
-	if len(raw) == 0 {
-		return false
-	}
+	return gjson.GetBytes(raw, "0").Exists()
+}
 
-	var tools []json.RawMessage
-	if json.Unmarshal(raw, &tools) != nil {
-		return false
+func hasAdditionalTools(ext *llm.OpenAIResponsesRequestExtensions) bool {
+	if hasNonEmptyTools(ext.RawFields["additional_tools"]) {
+		return true
 	}
-
-	return len(tools) > 0
+	for _, item := range ext.RawInputItems {
+		if item.Type == "additional_tools" && gjson.GetBytes(item.Raw, "tools.0").Exists() {
+			return true
+		}
+	}
+	return false
 }
 
 func rawToolChoiceMatchesCurrentTools(raw json.RawMessage, current *ToolChoice) bool {

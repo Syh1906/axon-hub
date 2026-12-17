@@ -369,6 +369,7 @@ func (s *Stop) UnmarshalJSON(data []byte) error {
 
 // Message represents a message in the conversation.
 type Message struct {
+	ResponsesToolSearch *ResponsesToolSearch `json:"responses_tool_search,omitempty"`
 	// ID is the upstream message/item identifier when the provider exposes one.
 	ID string `json:"id,omitempty"`
 
@@ -453,6 +454,29 @@ type Message struct {
 type AnthropicRedactedBlock struct {
 	Index int
 	Data  string
+}
+
+// ResponsesToolSearch retains client and server search history in input order.
+type ResponsesToolSearch struct {
+	Type string          `json:"type"`
+	Raw  json.RawMessage `json:"raw"`
+}
+
+// ResponsesOutputItem retains a native output with no portable message equivalent.
+type ResponsesOutputItem struct {
+	Index      int             `json:"index"`
+	Raw        json.RawMessage `json:"raw"`
+	Event      string          `json:"event,omitempty"`
+	ClientCall bool            `json:"client_call,omitempty"`
+}
+
+func (r *Response) HasResponsesClientCall() bool {
+	for _, item := range r.ResponsesOutput {
+		if item.ClientCall {
+			return true
+		}
+	}
+	return false
 }
 
 // ResponsesToolOutput identifies the output item, not the call it answers.
@@ -730,7 +754,8 @@ const (
 )
 
 type Response struct {
-	ID string `json:"id"`
+	ResponsesOutput []ResponsesOutputItem `json:"responses_output,omitempty"`
+	ID              string                `json:"id"`
 
 	// A list of chat completion choices. Can be more than one if `n` is greater
 	// than 1.
