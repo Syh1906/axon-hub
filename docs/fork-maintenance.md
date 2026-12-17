@@ -1,5 +1,11 @@
 # Fork 维护台账
 
+## rc1-fork.43 模型发现、流式转换与中断结算（2026-12-17）
+
+本版沿用 `looplj/axonhub` 的 `v1.0.0-rc1` 基线。相对 fork.42，包含 [New API 的 Gemini 中断结算](https://github.com/Syh1906/axon-hub/commit/a88935dc)、[OMP 模型发现](https://github.com/Syh1906/axon-hub/commit/b464f720)、[Gemini 流式与工具兼容](https://github.com/Syh1906/axon-hub/commit/2fb120d7)和[多协议思考转换](https://github.com/Syh1906/axon-hub/commit/8527aaf4)。无需数据库迁移或新增必填配置。精简正式版仅提供双架构镜像和 `release.json`。
+
+同步时用 `TestGeminiNativeLevelChannelMapping` 核查原生档位映射，用 `TestReasoningAddedOrderAndLateSignaturesAfterText` 核查正文与签名交错时的输出顺序。`TestRedactedThinkingHistoryKeepsBlockOrder` 和 `TestStreamingRedactedThinkingOnly` 分别覆盖工具结果与加密块的回传顺序、仅含加密块的 Messages 响应。旧镜像可用于应用回退，已完成的用量结算不会撤销。
+
 ## OMP 模型发现与 Gemini 协议兼容
 
 - [模型发现](../internal/server/api/model_discovery.go)沿用当前项目和密钥的可见模型、别名及渠道映射。同步 [ChouUn 4106842f](https://github.com/ChouUn/axon-hub/commit/4106842f) 时，核对 [OpenAI 默认列表和字段选择](zh/api-reference/openai-api.md#默认模型列表)、[Messages 全量请求头和游标优先级](zh/api-reference/anthropic-api.md#支持的端点)、[Contents 的两条发现路径](zh/api-reference/gemini-api.md#支持的端点)。保留原生分页、Gemini 原生列表和 OpenAI 单模型详情的默认行为。

@@ -1,3 +1,11 @@
+## [v1.0.0-rc1-fork.43] - 2026-12-17
+
+- OMP 可通过 [OpenAI](docs/zh/api-reference/openai-api.md)、[Anthropic Messages](docs/zh/api-reference/anthropic-api.md) 和 [Gemini Contents](docs/zh/api-reference/gemini-api.md) 获取可用模型及已知能力。Messages 可按需一次读取全部模型。
+- Gemini 按实际型号适配思考预算和档位。流式转换保留引用、签名和独立用量帧，修复无参数工具调用的收尾，兼容嵌套工具定义和空文本块。
+- Responses 即时发送思考摘要，保留交错的工具调用和晚到的签名。Anthropic Messages 在流式响应和下一轮请求中保留加密思考块及其顺序。
+- 修复 New API 的 Gemini 原生流在客户端中断后漏记费用的问题。[中断结算说明](docs/zh/guides/cost-tracking.md#流式响应)
+- 从 fork.42 升级无需数据库迁移或新增必填配置。
+
 ## [v1.0.0-rc1-fork.38] - 2026-12-09
 
 - 项目用量和管理排行榜支持从后台累计榜单读取全历史首屏、模型明细和同版本 Excel。补价、撤销及归档变化按日期扣回或补入，准备期间显示进度和已发布数据的截止时间。
