@@ -73,6 +73,20 @@ func hasMessageContent(msg *llm.Message) bool {
 	return false
 }
 
+func hasRedactedReasoning(resp *llm.Response) bool {
+	if resp == nil {
+		return false
+	}
+	for _, choice := range resp.Choices {
+		for _, msg := range []*llm.Message{choice.Delta, choice.Message} {
+			if msg != nil && msg.RedactedReasoningContent != nil && *msg.RedactedReasoningContent != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // hasResponseContent checks if an llm.Response contains meaningful content.
 func hasResponseContent(resp *llm.Response) bool {
 	if resp == nil || resp == llm.DoneResponse || resp.Object == "[DONE]" {

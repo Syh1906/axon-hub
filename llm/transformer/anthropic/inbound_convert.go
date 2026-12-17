@@ -126,9 +126,10 @@ func convertToLLMRequest(anthropicReq *MessageRequest) (*llm.Request, error) {
 		} else if len(msg.Content.MultipleContent) > 0 {
 			contentParts := make([]llm.MessageContentPart, 0, len(msg.Content.MultipleContent))
 
-			var redactedReasoningContent string
-
 			var reasoningItems []llm.ReasoningItem
+			hasRedacted := msg.Role == "assistant" && lo.SomeBy(msg.Content.MultipleContent, func(block MessageContentBlock) bool {
+				return block.Type == "redacted_thinking" && block.Data != ""
+			})
 
 			for blockIdx, block := range msg.Content.MultipleContent {
 				switch block.Type {
@@ -138,12 +139,18 @@ func convertToLLMRequest(anthropicReq *MessageRequest) (*llm.Request, error) {
 						Signature: lo.FromPtr(block.Signature),
 					}
 					if item.Content != "" || item.Signature != "" {
+						if hasRedacted {
+							item.AnthropicBlockIndex = blockIdx
+						}
 						reasoningItems = append(reasoningItems, item)
 					}
 				case "redacted_thinking":
-					// Handle redacted thinking content - store the encrypted data
 					if block.Data != "" {
-						redactedReasoningContent = block.Data
+						chatMsg.RedactedReasoningContent = lo.ToPtr(block.Data)
+						chatMsg.AnthropicRedactedBlocks = append(chatMsg.AnthropicRedactedBlocks, llm.AnthropicRedactedBlock{
+							Index: blockIdx, Data: block.Data,
+						})
+						hasContent = true
 					}
 				case "text":
 					part := llm.MessageContentPart{
@@ -156,6 +163,9 @@ func convertToLLMRequest(anthropicReq *MessageRequest) (*llm.Request, error) {
 					hasContent = true
 				case "image":
 					if part, ok := convertImageSourceToLLMImageURLPart(block.Source, block.CacheControl); ok {
+						if hasRedacted {
+							setAnthropicBlockIndex(&part.TransformerMetadata, blockIdx)
+						}
 						contentParts = append(contentParts, part)
 						hasContent = true
 					}
@@ -246,8 +256,8 @@ func convertToLLMRequest(anthropicReq *MessageRequest) (*llm.Request, error) {
 				}
 			}
 
-			// Check if it's a simple text-only message (single text block)
-			if len(contentParts) == 1 && contentParts[0].Type == "text" {
+			// 加密块与正文交错时，简化为字符串会丢失文本的原位置。
+			if !hasRedacted && len(contentParts) == 1 && contentParts[0].Type == "text" {
 				// Convert single text block to simple content format for compatibility
 				chatMsg.Content = llm.MessageContent{
 					Content: contentParts[0].Text,
@@ -281,11 +291,6 @@ func convertToLLMRequest(anthropicReq *MessageRequest) (*llm.Request, error) {
 				if signature := reasoningItems[len(reasoningItems)-1].Signature; signature != "" {
 					chatMsg.ReasoningSignature = lo.ToPtr(signature)
 				}
-				hasContent = true
-			}
-
-			if redactedReasoningContent != "" {
-				chatMsg.RedactedReasoningContent = &redactedReasoningContent
 				hasContent = true
 			}
 		}

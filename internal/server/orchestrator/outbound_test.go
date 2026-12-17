@@ -30,6 +30,8 @@ import (
 	"github.com/looplj/axonhub/llm/streams"
 	"github.com/looplj/axonhub/llm/transformer"
 	"github.com/looplj/axonhub/llm/transformer/anthropic"
+	"github.com/looplj/axonhub/llm/transformer/gemini"
+	geminioai "github.com/looplj/axonhub/llm/transformer/gemini/openai"
 )
 
 // mockTransformer is a simple mock transformer for testing.
@@ -77,6 +79,85 @@ func (m *mockTransformer) TransformRequest(ctx context.Context, req *llm.Request
 		Body:      body,
 		APIFormat: string(m.requestAPIFormat),
 	}, nil
+}
+
+func TestGeminiThinkingAfterChannelMapping(t *testing.T) {
+	outbound, err := gemini.NewOutboundTransformerWithConfig(gemini.Config{
+		BaseURL:                 "https://example.invalid",
+		ReasoningEffortToBudget: map[string]int64{"low": 640},
+	})
+	require.NoError(t, err)
+	channel := &biz.Channel{
+		Channel: &ent.Channel{Type: entchannel.TypeGemini, Settings: &objects.ChannelSettings{
+			TransformOptions: objects.TransformOptions{
+				ReasoningEffortMapping: []llm.ReasoningEffortMapping{{From: "high", To: "low"}},
+			},
+		}},
+		Outbound: outbound,
+	}
+	for _, tc := range []struct{ model, want string }{
+		{"gemini-2.5-pro", `{"includeThoughts":true,"thinkingBudget":640}`},
+		{"gemini-3.1-pro-preview", `{"includeThoughts":true,"thinkingLevel":"low"}`},
+		{"private-model", `{"includeThoughts":true,"thinkingBudget":640}`},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			processor := &PersistentOutboundTransformer{state: &PersistenceState{
+				ChannelModelsCandidates: []*ChannelModelsCandidate{{
+					Channel:   channel,
+					Models:    []biz.ChannelModelEntry{{RequestModel: "alias", ActualModel: tc.model}},
+					APIFormat: llm.APIFormatGeminiContents.String(),
+				}},
+			}}
+			request, err := processor.TransformRequest(t.Context(), &llm.Request{
+				Model: "alias", ReasoningEffort: "high",
+				Messages: []llm.Message{{Role: "user", Content: llm.MessageContent{Content: lo.ToPtr("hello")}}},
+			})
+			require.NoError(t, err)
+			require.JSONEq(t, tc.want, gjson.GetBytes(request.Body, "generationConfig.thinkingConfig").Raw)
+		})
+	}
+}
+
+func TestGeminiNativeLevelChannelMapping(t *testing.T) {
+	native, err := gemini.NewOutboundTransformer("https://example.invalid", "test")
+	require.NoError(t, err)
+	compatible, err := geminioai.NewOutboundTransformer("https://example.invalid", "test")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		model      string
+		out        transformer.Outbound
+		kind       entchannel.Type
+		path, want string
+	}{
+		{"gemini-3.1-pro-preview", native, entchannel.TypeGemini, "generationConfig.thinkingConfig", `{"thinkingLevel":"low","includeThoughts":true}`},
+		{"gemini-2.5-flash", native, entchannel.TypeGemini, "generationConfig.thinkingConfig", `{"thinkingBudget":1024,"includeThoughts":true}`},
+		{"gemini-3.1-pro-preview", compatible, entchannel.TypeGeminiOpenai, "extra_body.google.thinking_config", `{"thinking_level":"low","include_thoughts":true}`},
+		{"gemini-2.5-flash", compatible, entchannel.TypeGeminiOpenai, "extra_body.google.thinking_config", `{"thinking_budget":1024,"include_thoughts":true}`},
+	} {
+		t.Run(string(tc.kind)+"/"+tc.model, func(t *testing.T) {
+			req, err := gemini.NewInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{
+				Path: "/v1beta/models/alias:generateContent",
+				Body: []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH","includeThoughts":true}}}`),
+			})
+			require.NoError(t, err)
+			channel := &biz.Channel{
+				Channel: &ent.Channel{Type: tc.kind, Settings: &objects.ChannelSettings{
+					TransformOptions: objects.TransformOptions{ReasoningEffortMapping: []llm.ReasoningEffortMapping{{From: "high", To: "low"}}},
+				}},
+				Outbound: tc.out,
+			}
+			processor := &PersistentOutboundTransformer{state: &PersistenceState{
+				ChannelModelsCandidates: []*ChannelModelsCandidate{{
+					Channel: channel, Models: []biz.ChannelModelEntry{{RequestModel: "alias", ActualModel: tc.model}},
+					APIFormat: tc.out.APIFormat().String(),
+				}},
+			}}
+			wire, err := processor.TransformRequest(t.Context(), req)
+			require.NoError(t, err)
+			require.JSONEq(t, tc.want, gjson.GetBytes(wire.Body, tc.path).Raw)
+			require.Equal(t, "high", gjson.GetBytes(req.ExtraBody, "google.thinking_config.thinking_level").String())
+		})
+	}
 }
 
 func TestPersistentOutboundTransformer_TransformRequest_ReasoningEffortMapping(t *testing.T) {

@@ -146,6 +146,9 @@ func (p *pipeline) preReadLlmStream(
 		content := hasResponseContent(event)
 		if p.streamOutputCommit {
 			content = hasResponseOutput(event)
+		} else if !content && p.inboundFormat == llm.APIFormatAnthropicMessage {
+			// Messages 客户端需要在下一轮原样回传加密块，即使本轮没有正文。
+			content = hasRedactedReasoning(event)
 		}
 		if content {
 			// Meaningful output commits the attempt immediately. Do not apply the

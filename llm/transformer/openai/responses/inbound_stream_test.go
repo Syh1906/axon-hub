@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/looplj/axonhub/llm"
+	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/internal/pkg/xtest"
 	"github.com/looplj/axonhub/llm/streams"
 )
@@ -383,6 +384,238 @@ func TestInboundTransformer_TransformStream_UsesItemMetadataForSummaryDeltas(t *
 	require.Equal(t, "rs_second", doneItems[1].ID)
 	require.Equal(t, "second", doneItems[1].Summary[0].Text)
 	require.Equal(t, "gAAAA_SECOND_BLOB", lo.FromPtr(doneItems[1].EncryptedContent))
+}
+
+func requireStreamOutputIndexes(t *testing.T, events []StreamEvent, output []Item) {
+	t.Helper()
+	for _, ev := range events {
+		id := lo.FromPtr(ev.ItemID)
+		if ev.Item != nil {
+			id = ev.Item.ID
+		}
+		if id != "" {
+			require.Less(t, ev.OutputIndex, len(output))
+			require.Equal(t, id, output[ev.OutputIndex].ID, "event %s", ev.Type)
+		}
+	}
+}
+
+func TestReasoningDeltasStreamBeforeInterleavedItemsFinish(t *testing.T) {
+	source := []string{
+		`{"type":"response.created","response":{"id":"resp_1","model":"test","output":[]}}`,
+		`{"type":"response.reasoning_summary_text.delta","item_id":"rs_a","output_index":0,"delta":"one"}`,
+		`{"type":"response.reasoning_summary_text.delta","item_id":"rs_b","output_index":1,"delta":"two"}`,
+		`{"type":"response.reasoning_summary_text.delta","item_id":"rs_a","output_index":0,"delta":" more"}`,
+		`{"type":"response.output_item.added","output_index":2,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"search"}}`,
+		`{"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":2,"delta":"{}"}`,
+		`{"type":"response.output_item.done","output_index":1,"item":{"id":"rs_b","type":"reasoning","encrypted_content":"gAAAA_B"}}`,
+		`{"type":"response.output_item.done","output_index":0,"item":{"id":"rs_a","type":"reasoning","encrypted_content":"gAAAA_A"}}`,
+		`{"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[]}}`,
+	}
+	consumed := 0
+	wire := streams.Map(streams.SliceStream(source), func(raw string) *httpclient.StreamEvent {
+		consumed++
+		return &httpclient.StreamEvent{Data: []byte(raw)}
+	})
+	out, err := NewOutboundTransformer("https://example.com", "test")
+	require.NoError(t, err)
+	unified, err := out.TransformStream(t.Context(), nil, wire)
+	require.NoError(t, err)
+	stream, err := NewInboundTransformer().TransformStream(t.Context(), unified)
+	require.NoError(t, err)
+	defer stream.Close()
+
+	var events []StreamEvent
+	var emitted []*httpclient.StreamEvent
+	var deltas, doneIDs []string
+	for stream.Next() {
+		event := stream.Current()
+		emitted = append(emitted, event)
+		var ev StreamEvent
+		require.NoError(t, json.Unmarshal(event.Data, &ev))
+		events = append(events, ev)
+		switch ev.Type {
+		case StreamEventTypeReasoningSummaryTextDelta:
+			deltas = append(deltas, lo.FromPtr(ev.ItemID)+":"+ev.Delta)
+			require.Equal(t, 1+len(deltas), consumed, "delta must be emitted before reading the next event")
+		case StreamEventTypeOutputItemDone:
+			doneIDs = append(doneIDs, ev.Item.ID)
+		}
+	}
+	require.NoError(t, stream.Err())
+	require.Equal(t, []string{"rs_a:one", "rs_b:two", "rs_a: more"}, deltas)
+	require.Equal(t, []string{"rs_b", "rs_a", "call_1"}, doneIDs)
+	last := events[len(events)-1]
+	require.Equal(t, StreamEventTypeResponseCompleted, last.Type)
+	output := last.Response.Output
+	require.Len(t, output, 3)
+	require.Equal(t, "{}", output[2].Arguments)
+	requireStreamOutputIndexes(t, events, output)
+	require.Equal(t, "rs_a", output[0].ID)
+	require.Equal(t, "one more", output[0].Summary[0].Text)
+	require.Equal(t, "gAAAA_A", lo.FromPtr(output[0].EncryptedContent))
+	require.Equal(t, "rs_b", output[1].ID)
+	require.Equal(t, "two", output[1].Summary[0].Text)
+	require.Equal(t, "gAAAA_B", lo.FromPtr(output[1].EncryptedContent))
+
+	body, _, err := AggregateStreamChunks(t.Context(), emitted)
+	require.NoError(t, err)
+	var saved Response
+	require.NoError(t, json.Unmarshal(body, &saved))
+	require.Equal(t, output, saved.Output)
+}
+
+func TestReasoningAddedOrderAndLateSignaturesAfterText(t *testing.T) {
+	source := []string{
+		`{"type":"response.created","response":{"id":"resp_1","model":"test","output":[]}}`,
+		`{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_a","type":"reasoning","encrypted_content":"gAAAA_provisional"}}`,
+		`{"type":"response.output_item.added","output_index":1,"item":{"id":"rs_b","type":"reasoning"}}`,
+		`{"type":"response.reasoning_summary_text.delta","item_id":"rs_b","output_index":1,"delta":"two"}`,
+		`{"type":"response.output_item.added","output_index":2,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"search"}}`,
+		`{"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":2,"delta":"{}"}`,
+		`{"type":"response.output_text.delta","output_index":3,"item_id":"msg_1","delta":"OK"}`,
+		`{"type":"response.output_item.done","output_index":1,"item":{"id":"rs_b","type":"reasoning","encrypted_content":"gAAAA_B"}}`,
+		`{"type":"response.output_item.done","output_index":0,"item":{"id":"rs_a","type":"reasoning","encrypted_content":"gAAAA_A"}}`,
+		`{"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[]}}`,
+	}
+	consumed := 0
+	wire := streams.Map(streams.SliceStream(source), func(raw string) *httpclient.StreamEvent {
+		consumed++
+		return &httpclient.StreamEvent{Data: []byte(raw)}
+	})
+	out, err := NewOutboundTransformer("https://example.invalid", "test")
+	require.NoError(t, err)
+	unified, err := out.TransformStream(t.Context(), nil, wire)
+	require.NoError(t, err)
+	stream, err := NewInboundTransformer().TransformStream(t.Context(), unified)
+	require.NoError(t, err)
+	defer stream.Close()
+
+	var events []StreamEvent
+	var added, done []string
+	for stream.Next() {
+		var ev StreamEvent
+		require.NoError(t, json.Unmarshal(stream.Current().Data, &ev))
+		events = append(events, ev)
+		switch ev.Type {
+		case StreamEventTypeOutputItemAdded:
+			added = append(added, ev.Item.ID)
+			require.Nil(t, ev.Item.EncryptedContent)
+		case StreamEventTypeReasoningSummaryTextDelta:
+			require.Equal(t, 4, consumed)
+			require.Equal(t, 1, ev.OutputIndex)
+		case StreamEventTypeOutputTextDelta:
+			require.Equal(t, 7, consumed)
+		case StreamEventTypeOutputItemDone:
+			if ev.Item.Type == "reasoning" {
+				done = append(done, ev.Item.ID)
+				require.NotNil(t, ev.Item.EncryptedContent)
+			}
+		}
+	}
+	require.NoError(t, stream.Err())
+	require.Equal(t, []string{"rs_b", "rs_a"}, done)
+	last := events[len(events)-1]
+	require.Equal(t, StreamEventTypeResponseCompleted, last.Type)
+	output := last.Response.Output
+	require.Len(t, output, 4)
+	requireStreamOutputIndexes(t, events, output)
+	require.Equal(t, []string{"rs_a", "rs_b", "call_1", output[3].ID}, added)
+	require.Equal(t, "gAAAA_A", lo.FromPtr(output[0].EncryptedContent))
+	require.Equal(t, "gAAAA_B", lo.FromPtr(output[1].EncryptedContent))
+	require.Equal(t, "two", output[1].Summary[0].Text)
+	require.Equal(t, "message", output[3].Type)
+}
+
+func TestUnsignedReasoningItemsCloseAtOutputBoundaries(t *testing.T) {
+	reasoning := func(id, text string) *llm.Response {
+		return &llm.Response{
+			TransformerMetadata: map[string]any{
+				responsesReasoningItemTransformerMetadataKey: responsesReasoningItemMetadata{ID: id},
+			},
+			Choices: []llm.Choice{{Delta: &llm.Message{ReasoningContent: &text}}},
+		}
+	}
+	source := []*llm.Response{
+		reasoning("rs_a", "one"),
+		reasoning("rs_b", "two"),
+		reasoning("rs_a", " more"),
+		{Choices: []llm.Choice{{Delta: &llm.Message{ToolCalls: []llm.ToolCall{{
+			ID: "call_1", Type: "function", Function: llm.FunctionCall{Name: "search", Arguments: `{"q":`},
+		}}}}}},
+		reasoning("rs_c", "three"),
+		{Choices: []llm.Choice{{Delta: &llm.Message{ToolCalls: []llm.ToolCall{{
+			Function: llm.FunctionCall{Arguments: `"test"}`},
+		}}}}}},
+		{Choices: []llm.Choice{{Delta: &llm.Message{Content: llm.MessageContent{Content: lo.ToPtr("answer")}}}}},
+		reasoning("rs_d", "four"),
+		{Choices: []llm.Choice{{FinishReason: lo.ToPtr("stop")}}},
+	}
+	stream, err := NewInboundTransformer().TransformStream(t.Context(), streams.SliceStream(source))
+	require.NoError(t, err)
+	defer stream.Close()
+
+	var events []StreamEvent
+	var closed []string
+	for stream.Next() {
+		var ev StreamEvent
+		require.NoError(t, json.Unmarshal(stream.Current().Data, &ev))
+		events = append(events, ev)
+		if ev.Type == StreamEventTypeOutputItemDone {
+			closed = append(closed, ev.Item.ID)
+		}
+	}
+	require.NoError(t, stream.Err())
+	last := events[len(events)-1]
+	require.Equal(t, StreamEventTypeResponseCompleted, last.Type)
+	output := last.Response.Output
+	require.Len(t, output, 6)
+	requireStreamOutputIndexes(t, events, output)
+	require.Equal(t, []string{"rs_a", "rs_b", "rs_c", output[4].ID, "rs_d", "call_1"}, closed)
+	require.Equal(t, "call_1", output[2].ID)
+	require.JSONEq(t, `{"q":"test"}`, output[2].Arguments)
+	require.Equal(t, "message", output[4].Type)
+	for index, text := range map[int]string{0: "one more", 1: "two", 3: "three", 5: "four"} {
+		require.Equal(t, text, output[index].Summary[0].Text)
+		require.Nil(t, output[index].EncryptedContent)
+	}
+}
+
+func TestReasoningWithoutItemMetadataKeepsSignatureFragmentsTogether(t *testing.T) {
+	source := []*llm.Response{
+		{
+			TransformerMetadata: map[string]any{
+				responsesReasoningItemTransformerMetadataKey: responsesReasoningItemMetadata{ID: "rs_1"},
+			},
+			Choices: []llm.Choice{{Delta: &llm.Message{ReasoningContent: lo.ToPtr("named")}}},
+		},
+		{Choices: []llm.Choice{{Delta: &llm.Message{ReasoningContent: lo.ToPtr("thinking")}}}},
+		{Choices: []llm.Choice{{Delta: &llm.Message{ID: "sig", ReasoningSignature: lo.ToPtr("part1")}}}},
+		{Choices: []llm.Choice{{Delta: &llm.Message{ID: "sig", ReasoningSignature: lo.ToPtr("part2")}}}},
+		{Choices: []llm.Choice{{Delta: &llm.Message{ID: "sig2", ReasoningSignature: lo.ToPtr("next")}}}},
+		{Choices: []llm.Choice{{FinishReason: lo.ToPtr("stop")}}},
+	}
+	stream, err := NewInboundTransformer().TransformStream(t.Context(), streams.SliceStream(source))
+	require.NoError(t, err)
+	defer stream.Close()
+
+	var done []Item
+	for stream.Next() {
+		var ev StreamEvent
+		require.NoError(t, json.Unmarshal(stream.Current().Data, &ev))
+		if ev.Type == StreamEventTypeOutputItemDone {
+			done = append(done, *ev.Item)
+		}
+	}
+	require.NoError(t, stream.Err())
+	require.Len(t, done, 3)
+	require.Equal(t, "thinking", done[0].Summary[0].Text)
+	require.Equal(t, "part1part2", lo.FromPtr(done[0].EncryptedContent))
+	require.Equal(t, "rs_1", done[1].ID)
+	require.Equal(t, "named", done[1].Summary[0].Text)
+	require.Nil(t, done[1].EncryptedContent)
+	require.Equal(t, "sig2", done[2].ID)
+	require.Equal(t, "next", lo.FromPtr(done[2].EncryptedContent))
 }
 
 func TestInboundTransformer_TransformStream_PreservesWebSearchCallsFromChunkMetadata(t *testing.T) {

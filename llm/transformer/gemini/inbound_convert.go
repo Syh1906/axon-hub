@@ -82,9 +82,6 @@ func convertGeminiToLLMRequest(geminiReq *GenerateContentRequest) (*llm.Request,
 			} else if gc.ThinkingConfig.ThinkingBudget != nil {
 				// No ThinkingLevel, convert from ThinkingBudget
 				chatReq.ReasoningEffort = thinkingBudgetToReasoningEffort(*gc.ThinkingConfig.ThinkingBudget)
-			} else {
-				// No level or budget, use default
-				chatReq.ReasoningEffort = "medium"
 			}
 			// Always preserve the original budget if present
 			if gc.ThinkingConfig.ThinkingBudget != nil {
@@ -378,12 +375,8 @@ func convertGeminiThinkingConfigToGeminiOpenAIExtraBody(thinkingConfig *Thinking
 	}
 
 	if thinkingConfig.ThinkingLevel != "" {
-		level := strings.ToLower(thinkingConfig.ThinkingLevel)
-		if level == "minimal" {
-			level = "low"
-		}
-
-		extraThinkingConfig.ThinkingLevel = level
+		// 保留原生档位，目标型号支持 minimal 时可以直接使用。
+		extraThinkingConfig.ThinkingLevel = strings.ToLower(thinkingConfig.ThinkingLevel)
 	}
 
 	extraBody := &geminioai.ExtraBody{

@@ -152,7 +152,14 @@ A renewal can return 502 with `domain=axonhub` and `reason=GEMINI_CACHE_RENEWAL_
 
 ## API Translation Capabilities
 
-AxonHub automatically translates between API formats, enabling powerful scenarios:
+### Thinking settings
+
+During conversion, AxonHub selects thinking settings for the actual model after channel mapping. Requests passed through unchanged retain the client's settings.
+
+- Gemini 2.5 text models use `thinkingBudget`. A budget of `0` disables thinking on Flash and Flash-Lite and selects the minimum budget of 128 on Pro. A budget of `-1` preserves dynamic thinking.
+- Recognized level-based Gemini 3 and 4 models use `thinkingLevel`. A budget of `0` selects the lowest supported level and may still incur thinking charges. A budget of `-1` leaves level selection to the provider.
+- If both a native level and a budget are present, the level takes precedence. Setting only `includeThoughts` controls whether the response includes summaries and leaves the effort unspecified.
+- For unrecognized models, AxonHub preserves explicit Google settings and numeric budgets. If only a generic reasoning effort is supplied, AxonHub keeps it for custom names and skips level inference for unlisted `gemini-` and `gemma-` variants.
 
 ### Use Gemini SDK with OpenAI Models
 ```go

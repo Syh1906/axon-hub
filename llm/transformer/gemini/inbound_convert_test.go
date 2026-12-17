@@ -261,7 +261,12 @@ func TestConvertGeminiToLLMRequest_Basic(t *testing.T) {
 			},
 			validate: func(t *testing.T, result *llm.Request) {
 				t.Helper()
-				require.Equal(t, "medium", result.ReasoningEffort)
+				require.Empty(t, result.ReasoningEffort)
+				require.Nil(t, result.ReasoningBudget)
+
+				var extra geminioai.ExtraBody
+				require.NoError(t, json.Unmarshal(result.ExtraBody, &extra))
+				require.True(t, extra.Google.ThinkingConfig.IncludeThoughts)
 			},
 		},
 		{
@@ -1748,7 +1753,8 @@ func TestConvertGeminiToLLMRequest_Testdata(t *testing.T) {
 				require.NotNil(t, result.Messages[1].ReasoningContent)
 				require.Contains(t, *result.Messages[1].ReasoningContent, "25 * 47")
 				require.Equal(t, "user", result.Messages[2].Role)
-				require.Equal(t, "high", result.ReasoningEffort) // ThinkingLevel "high" takes priority
+				require.Equal(t, "high", result.ReasoningEffort)
+				require.Equal(t, lo.ToPtr(int64(24576)), result.ReasoningBudget)
 			},
 		},
 		{

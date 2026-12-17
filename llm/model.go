@@ -424,6 +424,8 @@ type Message struct {
 	// https://platform.claude.com/docs/en/build-with-claude/extended-thinking
 	// This field will be ignore when convert anthropic to other API format.
 	RedactedReasoningContent *string `json:"redacted_reasoning_content,omitempty"`
+	// 同一次 Messages 请求重组时，按原位置回填加密块。单值字段仍供其他转换器使用。
+	AnthropicRedactedBlocks []AnthropicRedactedBlock `json:"-"`
 
 	// CacheControl is used for provider-specific cache control (e.g., Anthropic).
 	// This field is not serialized in JSON.
@@ -448,6 +450,11 @@ type Message struct {
 	InlineToolResults []InlineToolResult `json:"inline_tool_results,omitempty"`
 }
 
+type AnthropicRedactedBlock struct {
+	Index int
+	Data  string
+}
+
 // ResponsesToolOutput identifies the output item, not the call it answers.
 // The original type matters when the corresponding call is in a previous response.
 type ResponsesToolOutput struct {
@@ -465,6 +472,8 @@ type ReasoningItem struct {
 	// Responses retains the native content/summary distinction and records that
 	// Signature came from Responses encrypted_content, not another API's signature.
 	Responses *ResponsesReasoning `json:"responses,omitempty"`
+	// Messages 混合普通思考和加密块时，用原位置恢复顺序。
+	AnthropicBlockIndex int `json:"-"`
 }
 
 // ResponsesReasoning preserves native reasoning parts across normalization.

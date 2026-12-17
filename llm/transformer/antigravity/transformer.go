@@ -17,6 +17,8 @@ import (
 	"github.com/looplj/axonhub/llm/streams"
 	"github.com/looplj/axonhub/llm/transformer"
 	"github.com/looplj/axonhub/llm/transformer/gemini"
+	geminioai "github.com/looplj/axonhub/llm/transformer/gemini/openai"
+	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
 // Token exchange timeout - maximum time to wait for token refresh/retrieval.
@@ -162,10 +164,10 @@ func (t *Transformer) TransformRequest(ctx context.Context, llmReq *llm.Request)
 		}
 	}
 
-	// 1. Use Gemini transformer to get the base request body (serialized)
-	// We pass the llmReq to geminiTransformer.TransformRequest.
-	// This gives us an httpclient.Request with Body being JSON of GenerateContentRequest.
-	geminiHttpReq, err := t.geminiTransformer.TransformRequest(ctx, llmReq)
+	// 先按实际模型转换请求，封装时再加回 Antigravity 的档位后缀。
+	geminiInput, claudeThinking := antigravityGeminiInput(llmReq)
+
+	geminiHttpReq, err := t.geminiTransformer.TransformRequest(ctx, &geminiInput)
 	if err != nil {
 		return nil, fmt.Errorf("gemini conversion failed: %w", err)
 	}
@@ -176,15 +178,26 @@ func (t *Transformer) TransformRequest(ctx context.Context, llmReq *llm.Request)
 		return nil, fmt.Errorf("failed to unmarshal gemini request body: %w", err)
 	}
 
+	if claudeThinking != nil {
+		if geminiReq.GenerationConfig == nil {
+			geminiReq.GenerationConfig = &gemini.GenerationConfig{}
+		}
+
+		geminiReq.GenerationConfig.ThinkingConfig = claudeThinking
+	}
+
 	// 3. Patch Gemini request for Antigravity
 	if err := t.patchGeminiRequest(ctx, &geminiReq, llmReq); err != nil {
 		return nil, err
 	}
 
-	// 4. Transform model name for Antigravity API compatibility
-	// Antigravity API requires tier suffixes for gemini-3-pro (e.g., gemini-3-pro-low)
-	// Store the original model name in metadata for the executor to use for routing
-	transformedModel := transformModelForAntigravity(llmReq.Model)
+	// Gemini 3 Pro 文本型号未指定后缀时，使用转换后的档位。
+	var thinkingLevel string
+	if geminiReq.GenerationConfig != nil && geminiReq.GenerationConfig.ThinkingConfig != nil {
+		thinkingLevel = geminiReq.GenerationConfig.ThinkingConfig.ThinkingLevel
+	}
+
+	transformedModel := transformModelForAntigravity(llmReq.Model, thinkingLevel)
 
 	// 5. Wrap in Antigravity Envelope
 	envelope := NewAntigravityEnvelope(t.config.Project, transformedModel, geminiReq)
@@ -244,6 +257,55 @@ func (t *Transformer) TransformRequest(ctx context.Context, llmReq *llm.Request)
 	httpReq.Metadata["antigravity_model"] = llmReq.Model
 
 	return httpReq, nil
+}
+
+// 模型名的档位优先于请求体。Claude 思考型号只转发明确指定的数字预算。
+func antigravityGeminiInput(llmReq *llm.Request) (llm.Request, *gemini.ThinkingConfig) {
+	geminiInput := *llmReq
+	model := NormalizeModelName(llmReq.Model)
+	lowerModel := strings.ToLower(model)
+
+	var tier string
+	geminiInput.Model, tier = splitAntigravityTier(model)
+
+	var explicitConfig *geminioai.ThinkingConfig
+	if extraBody := geminioai.ParseExtraBody(llmReq.ExtraBody); extraBody != nil && extraBody.Google != nil {
+		explicitConfig = extraBody.Google.ThinkingConfig
+	}
+
+	switch {
+	case strings.HasPrefix(lowerModel, "claude"):
+		geminiInput.ReasoningEffort, geminiInput.ReasoningBudget, geminiInput.ExtraBody = "", nil, nil
+		if !strings.Contains(lowerModel, "thinking") {
+			return geminiInput, nil
+		}
+
+		input := shared.GeminiThinkingInput{Budget: llmReq.ReasoningBudget}
+		if explicitConfig != nil {
+			input = explicitConfig.ThinkingInput(input)
+		}
+
+		if input.Budget == nil {
+			return geminiInput, nil
+		}
+
+		return geminiInput, &gemini.ThinkingConfig{
+			IncludeThoughts: input.IncludeThoughts == nil || *input.IncludeThoughts,
+			ThinkingBudget:  input.Budget,
+		}
+	case tier != "":
+		geminiInput.ReasoningEffort, geminiInput.ReasoningBudget, geminiInput.ExtraBody = tier, nil, nil
+		if explicitConfig != nil {
+			geminiInput.ExtraBody = xjson.MustMarshal(geminioai.ExtraBody{Google: &geminioai.GoogleExtraBody{
+				ThinkingConfig: &geminioai.ThinkingConfig{IncludeThoughts: explicitConfig.IncludeThoughts},
+			}})
+		}
+	case llmReq.ReasoningEffort == "" && llmReq.ReasoningBudget == nil && explicitConfig == nil &&
+		strings.HasPrefix(lowerModel, "gemini-3") && shared.GeminiUsesThinkingLevel(geminiInput.Model):
+		geminiInput.ReasoningEffort = "low"
+	}
+
+	return geminiInput, nil
 }
 
 func (t *Transformer) patchGeminiRequest(ctx context.Context, req *gemini.GenerateContentRequest, llmReq *llm.Request) error {
@@ -353,33 +415,7 @@ func (t *Transformer) patchGeminiRequest(ctx context.Context, req *gemini.Genera
 	// Crucial: Set role to "user" for system instruction
 	req.SystemInstruction.Role = "user"
 
-	// D. Thinking / Cross-Model Sanitization
 	isClaude := strings.Contains(strings.ToLower(llmReq.Model), "claude")
-	isGemini3 := strings.Contains(strings.ToLower(llmReq.Model), "gemini-3")
-
-	// Fix Thinking Config for Gemini 3 vs 2.5
-	if isGemini3 {
-		if req.GenerationConfig == nil {
-			req.GenerationConfig = &gemini.GenerationConfig{}
-		}
-
-		if req.GenerationConfig.ThinkingConfig == nil {
-			// Default to 'low' thinking level for Gemini 3 as per reference
-			// Gemini 3 Flash/Pro require thinkingLevel (string) not budget
-			req.GenerationConfig.ThinkingConfig = &gemini.ThinkingConfig{
-				IncludeThoughts: true,
-				ThinkingLevel:   "low",
-			}
-		}
-	}
-
-	if req.GenerationConfig != nil && req.GenerationConfig.ThinkingConfig != nil {
-		if isGemini3 {
-			// Gemini 3 uses ThinkingLevel (string)
-			// Ensure Budget is nil if we are enforcing strictness
-			req.GenerationConfig.ThinkingConfig.ThinkingBudget = nil
-		}
-	}
 
 	if isClaude {
 		for _, content := range req.Contents {

@@ -210,6 +210,7 @@ type pipeline struct {
 	retriesDisabled         bool
 	retryDelay              time.Duration
 	emptyResponseDetection  bool
+	inboundFormat           llm.APIFormat
 	streamFirstEventTimeout time.Duration
 	nonStreamTimeout        time.Duration
 	requestUploadTimeout    time.Duration
@@ -395,6 +396,7 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 	for _, option := range options {
 		option(p)
 	}
+	p.inboundFormat = llmRequest.APIFormat
 	originalStream := llmRequest.Stream
 
 	var lastErr error

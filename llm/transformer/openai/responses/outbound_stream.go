@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/samber/lo"
@@ -64,8 +66,7 @@ type outboundStreamState struct {
 	created            int64
 
 	// Content accumulation
-	textContent      strings.Builder
-	reasoningContent strings.Builder
+	textContent strings.Builder
 
 	// Tool call tracking
 	toolCalls     map[string]*llm.ToolCall // callID -> tool call
@@ -74,11 +75,54 @@ type outboundStreamState struct {
 
 	// Reasoning signature tracking
 	pendingReasoningEncryptedContent map[string]*string
+	openReasoningIDs                 []string
+	reasoningAdded                   bool
 
 	// Transformer metadata tracking
 	transformerMetadata        map[string]any
 	transformerMetadataEmitted bool
 	responseHeaders            http.Header
+}
+
+const responsesOpenReasoningIDsKey = "openai_responses_open_reasoning_ids"
+
+func (s *outboundStreamState) startReasoning(id string, encrypted *string) {
+	if _, exists := s.pendingReasoningEncryptedContent[id]; !exists {
+		s.openReasoningIDs = append(s.openReasoningIDs, id)
+		s.reasoningAdded = true
+		s.pendingReasoningEncryptedContent[id] = encrypted
+	} else if encrypted != nil {
+		s.pendingReasoningEncryptedContent[id] = encrypted
+	}
+}
+
+func (s *outboundStreamState) finishReasoning(id string) {
+	delete(s.pendingReasoningEncryptedContent, id)
+	if i := slices.Index(s.openReasoningIDs, id); i >= 0 {
+		s.openReasoningIDs = slices.Delete(s.openReasoningIDs, i, i+1)
+	}
+}
+
+// 有些思考项直到结束才携带签名。把开始顺序附在下一个实际分片上，
+// 正文分片也需标明哪些思考项仍在等待签名。
+func (s *outboundStreamState) attachOpenReasoning(resp *llm.Response) {
+	if len(s.openReasoningIDs) == 0 || len(resp.Choices) == 0 || resp.Choices[0].Delta == nil {
+		return
+	}
+	delta := resp.Choices[0].Delta
+	if !s.reasoningAdded && delta.Content.Content == nil {
+		return
+	}
+	s.reasoningAdded = false
+	if len(s.openReasoningIDs) == 1 {
+		if item, ok := getResponsesReasoningItemMetadata(resp.TransformerMetadata); ok && item.ID == s.openReasoningIDs[0] {
+			return
+		}
+	}
+	metadata := make(map[string]any, len(resp.TransformerMetadata)+1)
+	maps.Copy(metadata, resp.TransformerMetadata)
+	resp.TransformerMetadata = metadata
+	resp.TransformerMetadata[responsesOpenReasoningIDsKey] = slices.Clone(s.openReasoningIDs)
 }
 
 func newResponsesOutboundStream(stream streams.Stream[*httpclient.StreamEvent]) *responsesOutboundStream {
@@ -311,14 +355,14 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 		item := streamEvent.Item
 		switch item.Type {
 		case "reasoning":
-			if item.ID == "" || item.EncryptedContent == nil || *item.EncryptedContent == "" {
+			if item.ID == "" {
 				return nil // Intentionally skip this event
 			}
 
 			// Responses streams may send a provisional encrypted_content on item.added
 			// and the final blob on item.done. Hold the value until item.done so the
 			// final blob replaces the provisional one instead of being concatenated.
-			s.state.pendingReasoningEncryptedContent[item.ID] = shared.EncodeOpenAIEncryptedContent(item.EncryptedContent)
+			s.state.startReasoning(item.ID, shared.EncodeOpenAIEncryptedContent(item.EncryptedContent))
 			return nil
 
 		case "web_search_call":
@@ -545,12 +589,11 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 		}
 
 	case StreamEventTypeReasoningSummaryTextDelta, StreamEventTypeReasoningTextDelta:
-		// Reasoning content delta
-		s.state.reasoningContent.WriteString(streamEvent.Delta)
 		itemID := lo.FromPtr(streamEvent.ItemID)
 		if itemID == "" {
 			return nil // Intentionally skip an unassociated reasoning delta
 		}
+		s.state.startReasoning(itemID, nil)
 		resp.TransformerMetadata = map[string]any{
 			responsesReasoningItemTransformerMetadataKey: map[string]any{
 				"id": itemID,
@@ -662,7 +705,7 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 			if encryptedContent == nil || *encryptedContent == "" {
 				encryptedContent = s.state.pendingReasoningEncryptedContent[streamEvent.Item.ID]
 			}
-			delete(s.state.pendingReasoningEncryptedContent, streamEvent.Item.ID)
+			defer s.state.finishReasoning(streamEvent.Item.ID)
 			if encryptedContent == nil || *encryptedContent == "" {
 				return nil // Intentionally skip this event
 			}
@@ -847,6 +890,7 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 		}
 	}
 
+	s.state.attachOpenReasoning(resp)
 	s.enqueue(resp)
 
 	// Preserve usage on every terminal outcome, after its finish_reason chunk.

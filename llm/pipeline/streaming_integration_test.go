@@ -47,6 +47,55 @@ func (w *emptyJSONObjectAggregateInboundWrapper) AggregateStreamChunks(ctx conte
 	return []byte(`{}`), llm.ResponseMeta{ID: "agg-empty"}, nil
 }
 
+func TestStreamingRedactedThinkingOnly(t *testing.T) {
+	source := []*httpclient.StreamEvent{
+		{Type: "message_start", Data: []byte(`{"type":"message_start","message":{"type":"message","id":"msg_sample","model":"claude","role":"assistant","usage":{"input_tokens":2}}}`)},
+		{Type: "content_block_start", Data: []byte(`{"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"first+/=="}}`)},
+		{Type: "content_block_stop", Data: []byte(`{"type":"content_block_stop","index":0}`)},
+		{Type: "message_delta", Data: []byte(`{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":100}}`)},
+		{Type: "message_stop", Data: []byte(`{"type":"message_stop"}`)},
+	}
+	for _, tc := range []struct {
+		name    string
+		inbound transformer.Inbound
+		option  pipeline.Option
+		empty   bool
+	}{
+		{"messages", anthropic.NewInboundTransformer(), pipeline.WithEmptyResponseDetection(), false},
+		{"visible output required", anthropic.NewInboundTransformer(), pipeline.WithStreamOutputCommit(), true},
+		{"chat", openai.NewInboundTransformer(), pipeline.WithEmptyResponseDetection(), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := anthropic.NewOutboundTransformer("https://example.invalid", "test")
+			require.NoError(t, err)
+			executor := &mockExecutor{doStreamFunc: func(context.Context, *httpclient.Request) (streams.Stream[*httpclient.StreamEvent], error) {
+				return streams.SliceStream(source), nil
+			}}
+			pipe := pipeline.NewFactory(executor).Pipeline(tc.inbound, out, tc.option)
+			result, err := pipe.Process(t.Context(), &httpclient.Request{
+				Method: http.MethodPost, Headers: http.Header{"Content-Type": {"application/json"}},
+				Body: []byte(`{"model":"claude","stream":true,"max_tokens":100,"messages":[{"role":"user","content":"hello"}]}`),
+			})
+			if tc.empty {
+				require.ErrorIs(t, err, pipeline.ErrEmptyResponse)
+				return
+			}
+			require.NoError(t, err)
+			defer result.EventStream.Close()
+			var blocks []string
+			for result.EventStream.Next() {
+				var event anthropic.StreamEvent
+				require.NoError(t, json.Unmarshal(result.EventStream.Current().Data, &event))
+				if event.ContentBlock != nil && event.ContentBlock.Type == "redacted_thinking" {
+					blocks = append(blocks, event.ContentBlock.Data)
+				}
+			}
+			require.NoError(t, result.EventStream.Err())
+			require.Equal(t, []string{"first+/=="}, blocks)
+		})
+	}
+}
+
 // TestPipeline_Streaming_OpenAI_to_OpenAI tests streaming pipeline with OpenAI inbound and outbound transformers.
 func TestPipeline_Streaming_OpenAI_to_OpenAI(t *testing.T) {
 	ctx := context.Background()

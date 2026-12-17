@@ -7,8 +7,10 @@ import (
 	"github.com/samber/lo"
 
 	"github.com/looplj/axonhub/internal/objects"
+	"github.com/looplj/axonhub/internal/pkg/xjson"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/transformer/anthropic"
+	geminioai "github.com/looplj/axonhub/llm/transformer/gemini/openai"
 )
 
 // applyTransformOptions applies channel transform options to create a new llm.Request.
@@ -113,6 +115,15 @@ func applyReasoningEffortMapping(req *llm.Request, channelSettings *objects.Chan
 
 	if !nativeOnly {
 		newReq.ReasoningEffort = mapped
+	}
+
+	// Contents 入站会把原生档位同时保存到 Google 配置。仅更新本次渠道尝试，保留数字预算。
+	if req.APIFormat == llm.APIFormatGeminiContents {
+		extra := geminioai.ParseExtraBody(req.ExtraBody)
+		if extra != nil && extra.Google != nil && extra.Google.ThinkingConfig != nil && extra.Google.ThinkingConfig.ThinkingLevel != "" {
+			extra.Google.ThinkingConfig.ThinkingLevel = mapped
+			newReq.ExtraBody = xjson.MustMarshal(extra)
+		}
 	}
 
 	return &newReq

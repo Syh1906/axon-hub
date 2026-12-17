@@ -437,7 +437,7 @@ func validateDroppedContentParts(messages []llm.Message) error {
 		}
 
 		// Reuse the converter so this check cannot drift from what it accepts.
-		content, ok := convertMultiplePartContent(msg)
+		content, ok := convertMultiplePartContent(msg, nil)
 		if ok && (content.Content != nil || len(content.MultipleContent) > 0 || len(content.Raw) > 0) {
 			continue
 		}
@@ -688,21 +688,36 @@ func convertAssistantMessage(msg llm.Message, config *Config) ([]MessageParam, b
 
 // convertAssistantWithToolCalls handles assistant messages that have tool calls.
 func convertAssistantWithToolCalls(msg llm.Message, config *Config) ([]MessageParam, bool) {
-	preBlocks := buildPreBlocks(msg, config)
-	toolContent, hasToolContent := convertMultiplePartContent(msg)
-
+	var preBlocks []MessageContentBlock
+	var ordered []orderedContentBlock
+	if len(msg.AnthropicRedactedBlocks) == 0 {
+		preBlocks = buildPreBlocks(msg, config)
+	} else {
+		// 空文本等内容可能已被过滤，所有保留的块都按原始序号一起排序。
+		for _, block := range msg.AnthropicRedactedBlocks {
+			ordered = append(ordered, orderedContentBlock{idx: block.Index, block: MessageContentBlock{
+				Type: "redacted_thinking", Data: block.Data,
+			}})
+		}
+		for _, item := range msg.ReasoningItems {
+			if block := thinkingBlockFromItem(item, config); block != nil {
+				ordered = append(ordered, orderedContentBlock{idx: item.AnthropicBlockIndex, block: *block})
+			}
+		}
+	}
+	content, hasParts := convertMultiplePartContent(msg, ordered)
 	switch {
-	case hasToolContent && len(preBlocks) > 0:
-		toolContent.MultipleContent = append(preBlocks, toolContent.MultipleContent...)
-	case hasToolContent:
-		// Use toolContent directly
+	case hasParts:
+		if len(preBlocks) > 0 {
+			content.MultipleContent = append(preBlocks, content.MultipleContent...)
+		}
 	case len(preBlocks) > 0:
-		toolContent = buildContentFromBlocks(preBlocks)
+		content = buildContentFromBlocks(preBlocks)
 	default:
 		return nil, false
 	}
 
-	return []MessageParam{{Role: "assistant", Content: toolContent}}, true
+	return []MessageParam{{Role: "assistant", Content: content}}, true
 }
 
 // buildPreBlocks creates thinking and text blocks that precede tool use.
@@ -756,7 +771,7 @@ func buildMessageContent(msg llm.Message, config *Config) (MessageContent, bool)
 		}
 	}
 
-	content, ok := convertMultiplePartContent(msg)
+	content, ok := convertMultiplePartContent(msg, nil)
 
 	switch {
 	case ok && len(blocks) > 0:
@@ -810,19 +825,21 @@ func buildThinkingBlocks(msg llm.Message, config *Config) []MessageContentBlock 
 
 	blocks := make([]MessageContentBlock, 0, len(reasoningItems))
 	for _, reasoningItem := range reasoningItems {
-		reasoningContent := lo.ToPtr(reasoningItem.Content)
-		var reasoningSignature *string
-		if reasoningItem.Signature != "" {
-			reasoningSignature = lo.ToPtr(reasoningItem.Signature)
-		}
-
-		reasoningContent, reasoningSignature = prepareAnthropicReasoning(reasoningContent, reasoningSignature, config)
-		if block := buildThinkingBlock(reasoningContent, reasoningSignature); block != nil {
+		if block := thinkingBlockFromItem(reasoningItem, config); block != nil {
 			blocks = append(blocks, *block)
 		}
 	}
 
 	return blocks
+}
+
+func thinkingBlockFromItem(item llm.ReasoningItem, config *Config) *MessageContentBlock {
+	var signature *string
+	if item.Signature != "" {
+		signature = &item.Signature
+	}
+	content, signature := prepareAnthropicReasoning(&item.Content, signature, config)
+	return buildThinkingBlock(content, signature)
 }
 
 // buildThinkingBlock creates a thinking block from reasoning content.
@@ -1008,9 +1025,7 @@ func convertToAnthropicSystemPrompt(chatReq *llm.Request) *SystemPrompt {
 	}
 }
 
-func convertMultiplePartContent(msg llm.Message) (MessageContent, bool) {
-	var ordered []orderedContentBlock
-
+func convertMultiplePartContent(msg llm.Message, ordered []orderedContentBlock) (MessageContent, bool) {
 	appendOrdered := func(meta map[string]any, b MessageContentBlock) {
 		ordered = append(ordered, orderedContentBlock{
 			idx:   getAnthropicBlockIndex(meta),

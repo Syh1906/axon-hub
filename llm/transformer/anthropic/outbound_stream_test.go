@@ -2,10 +2,12 @@ package anthropic
 
 import (
 	"encoding/json"
+	"net/http"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 
 	"github.com/looplj/axonhub/llm"
@@ -14,6 +16,71 @@ import (
 	"github.com/looplj/axonhub/llm/internal/pkg/xtest"
 	"github.com/looplj/axonhub/llm/streams"
 )
+
+func TestStreamRedactedThinkingRoundTrip(t *testing.T) {
+	out, err := NewOutboundTransformer("https://example.invalid", "test")
+	require.NoError(t, err)
+	raw := []string{
+		`{"type":"message_start","message":{"type":"message","role":"assistant","id":"msg_a","model":"claude","usage":{"input_tokens":2}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"first+/=="}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"OK"}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"content_block_start","index":2,"content_block":{"type":"redacted_thinking","data":"second=="}}`,
+		`{"type":"content_block_stop","index":2}`,
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}`,
+		`{"type":"message_stop"}`,
+	}
+	var source []*httpclient.StreamEvent
+	for _, data := range raw {
+		var ev StreamEvent
+		require.NoError(t, json.Unmarshal([]byte(data), &ev))
+		source = append(source, &httpclient.StreamEvent{Type: ev.Type, Data: []byte(data)})
+	}
+	unified, err := out.TransformStream(t.Context(), nil, streams.SliceStream(source))
+	require.NoError(t, err)
+	stream, err := NewInboundTransformer().TransformStream(t.Context(), unified)
+	require.NoError(t, err)
+	defer stream.Close()
+
+	var events []*httpclient.StreamEvent
+	for stream.Next() {
+		events = append(events, stream.Current())
+	}
+	require.NoError(t, stream.Err())
+	body, _, err := NewInboundTransformer().AggregateStreamChunks(t.Context(), events)
+	require.NoError(t, err)
+	var message Message
+	require.NoError(t, json.Unmarshal(body, &message))
+	require.Len(t, message.Content, 3)
+	for i, data := range map[int]string{0: "first+/==", 2: "second=="} {
+		require.Equal(t, "redacted_thinking", message.Content[i].Type)
+		require.Equal(t, data, message.Content[i].Data)
+	}
+	require.Equal(t, lo.ToPtr("OK"), message.Content[1].Text)
+
+	history := MessageRequest{
+		Model: "claude", MaxTokens: 100,
+		Messages: []MessageParam{
+			{Role: "user", Content: MessageContent{Content: lo.ToPtr("hello")}},
+			{Role: "assistant", Content: MessageContent{MultipleContent: message.Content}},
+			{Role: "user", Content: MessageContent{Content: lo.ToPtr("continue")}},
+		},
+	}
+	input, err := json.Marshal(history)
+	require.NoError(t, err)
+	req, err := NewInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{
+		Headers: http.Header{"Content-Type": {"application/json"}}, Body: input,
+	})
+	require.NoError(t, err)
+	next, err := out.TransformRequest(t.Context(), req)
+	require.NoError(t, err)
+	var replay MessageRequest
+	require.NoError(t, json.Unmarshal(next.Body, &replay))
+	require.Len(t, replay.Messages, 3)
+	require.Equal(t, message.Content, replay.Messages[1].Content.MultipleContent)
+}
 
 func TestOutboundTransformer_StreamTransformation_WithTestData(t *testing.T) {
 	tests := []struct {

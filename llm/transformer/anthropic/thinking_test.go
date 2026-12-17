@@ -1128,6 +1128,45 @@ func TestOutputConfig_Inbound(t *testing.T) {
 	}
 }
 
+func TestRedactedThinkingHistoryKeepsBlockOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+		want          []string
+	}{
+		{"empty text", `{"type":"text","text":""},{"type":"redacted_thinking","data":"first+/=="},{"type":"text","text":"OK"}`,
+			[]string{"redacted_thinking", "text"}},
+		{"mixed thinking", `{"type":"redacted_thinking","data":"first+/=="},{"type":"thinking","thinking":"summary"},{"type":"text","text":"OK"}`,
+			[]string{"redacted_thinking", "thinking", "text"}},
+		{"server tool", `{"type":"server_tool_use","id":"srvtoolu_abc","name":"web_search","input":{"query":"hello"}},
+			{"type":"web_search_tool_result","tool_use_id":"srvtoolu_abc","content":[{"type":"web_search_result","url":"https://example.invalid","title":"Example","encrypted_content":"abc"}]},
+			{"type":"redacted_thinking","data":"first+/=="},{"type":"text","text":"OK"}`,
+			[]string{"server_tool_use", "web_search_tool_result", "redacted_thinking", "text"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := NewInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{
+				Headers: http.Header{"Content-Type": {"application/json"}},
+				Body:    []byte(`{"model":"claude","max_tokens":32,"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":[` + tc.content + `]},{"role":"user","content":"continue"}]}`),
+			})
+			require.NoError(t, err)
+			tr, err := NewOutboundTransformer("https://example.invalid", "test")
+			require.NoError(t, err)
+			out, err := tr.TransformRequest(t.Context(), req)
+			require.NoError(t, err)
+			var history MessageRequest
+			require.NoError(t, json.Unmarshal(out.Body, &history))
+			require.Len(t, history.Messages, 3)
+			var kinds []string
+			for _, block := range history.Messages[1].Content.MultipleContent {
+				kinds = append(kinds, block.Type)
+				if block.Type == "redacted_thinking" {
+					require.Equal(t, "first+/==", block.Data)
+				}
+			}
+			require.Equal(t, tc.want, kinds)
+		})
+	}
+}
+
 func TestInboundTransformer_RedactedThinkingInRequest(t *testing.T) {
 	const (
 		thinking     = "Let me analyze this step by step..."

@@ -29,7 +29,7 @@ func (t *OutboundTransformer) TransformStream(
 }
 
 // filterStreamEvent determines if a stream event should be processed
-// Filters out unnecessary events like ping, content_block_start, and content_block_stop.
+// 起始事件可能包含完整的加密思考块或工具结果。
 func filterStreamEvent(event *httpclient.StreamEvent) bool {
 	if event == nil || len(event.Data) == 0 {
 		return false
@@ -229,6 +229,17 @@ func (s *outboundStream) transformStreamChunk(event *httpclient.StreamEvent) (*l
 				},
 			}
 			resp.Choices = []llm.Choice{choice}
+		case cb.Type == "redacted_thinking" && cb.Data != "":
+			// 加密块只在开始事件中携带完整数据，后续没有增量。
+			resp.Choices = []llm.Choice{
+				{
+					Index: 0,
+					Delta: &llm.Message{
+						Role:                     "assistant",
+						RedactedReasoningContent: lo.ToPtr(cb.Data),
+					},
+				},
+			}
 		default:
 			//nolint:nilnil // Ignore other content block starts (text, thinking, etc.).
 			return nil, nil

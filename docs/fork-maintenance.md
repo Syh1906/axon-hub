@@ -6,6 +6,9 @@
 - [Gemini 流式转换](../llm/transformer/gemini/inbound_stream.go)按候选处理独立结束帧和用量。`tool_calls` 结束时无参数调用发送空对象，截断参数报错。核对 [ChouUn 9d6e6c33](https://github.com/ChouUn/axon-hub/commit/9d6e6c33) 和 [looplj f1e20434](https://github.com/looplj/axonhub/commit/f1e20434) 时，保留原生分片顺序、独立签名以及 Chat 同帧的引用、结束原因和用量。
 - [引用转换](../llm/transformer/gemini/citations.go)和[增量聚合](../llm/transformer/gemini/aggregator.go)兼容 [ChouUn 7d68fb0b](https://github.com/ChouUn/axon-hub/commit/7d68fb0b) 和 [f3329a5e](https://github.com/ChouUn/axon-hub/commit/f3329a5e)。核对中文偏移、多段正文、同网址不同区间和非连续候选编号。用[流式集成测试](../internal/server/orchestrator/orchestrator_streaming_test.go)检查客户端、请求记录和渠道执行记录。
 - 转换请求时核对 [零思考预算](https://github.com/looplj/axonhub/commit/f2a04f0a)、[工具参数的字符串整数](https://github.com/looplj/axonhub/commit/a4f0765a)、[嵌套 additionalProperties](https://github.com/looplj/axonhub/commit/7c77b0b6) 和 [Gemini、Anthropic 空文本块](https://github.com/looplj/axonhub/commit/e3822d40)。两处 `xjson` 的子 Schema 遍历规则需保持一致。
+- 同步 [Gemini 思考参数适配](https://github.com/looplj/axonhub/commit/7771e869) 时，按[实际型号](zh/api-reference/gemini-api.md#思考参数)核对预算、档位和摘要开关。保留自定义型号的显式设置，用[跨渠道测试](../llm/transformer/gemini/thinking_outbound_test.go)和 `TestGeminiThinkingAfterChannelMapping` 核对原生、OpenAI 兼容和 Antigravity 请求。
+- 同步 [Responses 增量思考](https://github.com/looplj/axonhub/commit/cd252cae) 时，核对[每段思考和签名](../llm/transformer/openai/responses/inbound_stream_test.go)的 `item_id` 和输出顺序，确保工具参数在思考分片之后仍可继续接收。用 `TestPassThroughResponsesStream_DeepSeekReasoningDoesNotDeadlock` 检查透传时每段思考的交付时机。
+- 同步 [Anthropic 加密思考块](https://github.com/looplj/axonhub/commit/4003a115) 时，用 [TestStreamRedactedThinkingRoundTrip](../llm/transformer/anthropic/outbound_stream_test.go) 检查 `redacted_thinking` 在流式转换、聚合和下一轮 Messages 请求中的数据及顺序。
 
 ## New API 的 Gemini 流中断结算
 

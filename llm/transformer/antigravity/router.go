@@ -2,6 +2,7 @@ package antigravity
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/samber/lo"
@@ -131,26 +132,37 @@ func ShouldRetryWithDifferentEndpoint(statusCode int) bool {
 	return statusCode == 429 || statusCode == 403 || statusCode == 404 || (statusCode >= 500 && statusCode < 600)
 }
 
-// transformModelForAntigravity transforms model names to match Antigravity API requirements.
-// The Antigravity API requires tier suffixes for gemini-3-pro models (e.g., gemini-3-pro-low).
-// Reference: opencode-antigravity-auth/src/plugin/transform/model-resolver.ts lines 196-217.
-func transformModelForAntigravity(modelName string) string {
-	// First normalize to remove any existing prefixes/suffixes
-	normalized := NormalizeModelName(modelName)
-	lowerModel := strings.ToLower(normalized)
+var antigravityTiers = []string{"low", "medium", "high"}
 
-	// Check if this is gemini-3-pro without a tier suffix
-	if strings.HasPrefix(lowerModel, "gemini-3-pro") {
-		// Check if it already has a tier suffix
-		hasTierSuffix := strings.HasSuffix(lowerModel, "-low") ||
-			strings.HasSuffix(lowerModel, "-medium") ||
-			strings.HasSuffix(lowerModel, "-high")
+// splitAntigravityTier 分离模型名中显式指定的 Gemini 3 档位。
+func splitAntigravityTier(modelName string) (string, string) {
+	lowerModel := strings.ToLower(modelName)
+	if !strings.HasPrefix(lowerModel, "gemini-3") {
+		return modelName, ""
+	}
 
-		if !hasTierSuffix {
-			// Append default tier (-low) as per reference implementation
-			return normalized + "-low"
+	for _, tier := range antigravityTiers {
+		if strings.HasSuffix(lowerModel, "-"+tier) {
+			return modelName[:len(modelName)-len(tier)-1], tier
 		}
 	}
 
-	return normalized
+	return modelName, ""
+}
+
+// transformModelForAntigravity transforms model names to match Antigravity API requirements.
+// The Antigravity API requires tier suffixes for gemini-3-pro models (e.g., gemini-3-pro-low).
+// Reference: opencode-antigravity-auth/src/plugin/transform/model-resolver.ts lines 196-217.
+func transformModelForAntigravity(modelName, thinkingLevel string) string {
+	// First normalize to remove any existing prefixes/suffixes
+	normalized := NormalizeModelName(modelName)
+	if _, tier := splitAntigravityTier(normalized); tier != "" || !strings.HasPrefix(strings.ToLower(normalized), "gemini-3-pro") {
+		return normalized
+	}
+
+	if slices.Contains(antigravityTiers, thinkingLevel) && !strings.Contains(strings.ToLower(normalized), "image") {
+		return normalized + "-" + thinkingLevel
+	}
+
+	return normalized + "-low"
 }
