@@ -302,7 +302,7 @@ func TestOpenAIHandlers_RetrieveModel_ReturnsNotFound(t *testing.T) {
 	require.Contains(t, got.Detail.Message, "missing-model")
 }
 
-func TestOpenAIHandlers_ListModels_UsesBasicFieldsByDefault(t *testing.T) {
+func TestOpenAIHandlers_ListModels_UsesDiscoveryFieldsByDefault(t *testing.T) {
 	client, channelSvc, _, router, ctx := setupOpenAIRetrieveTest(t)
 
 	createdAt := time.Unix(1712345698, 0)
@@ -361,6 +361,10 @@ func TestOpenAIHandlers_ListModels_UsesBasicFieldsByDefault(t *testing.T) {
 	require.Len(t, got.Data, 1)
 	require.Equal(t, "gpt-4.1", got.Data[0].ID)
 	require.Empty(t, got.Data[0].Name)
+	require.Equal(t, 200000, got.Data[0].ContextLength)
+	require.Equal(t, 8192, got.Data[0].MaxOutputTokens)
+	require.Equal(t, []string{"text", "image"}, got.Data[0].InputModalities)
+	require.Equal(t, lo.ToPtr(true), got.Data[0].Reasoning)
 	require.Nil(t, got.Data[0].Capabilities)
 	require.Nil(t, got.Data[0].Pricing)
 	require.Nil(t, got.Data[0].Modalities)
@@ -819,6 +823,7 @@ func TestPublicModelAPIs_MappedTargetsRequireEnabledRegistration(t *testing.T) {
 	router.GET("/anthropic/models", anthropicHandlers.ListModels)
 	router.GET("/anthropic/models/*model", anthropicHandlers.RetrieveModel)
 	router.GET("/gemini/models", geminiHandlers.ListModels)
+	router.GET("/gemini/v1/models", geminiHandlers.ListDiscoveryModels)
 
 	for _, tc := range []struct {
 		path      string
@@ -829,6 +834,7 @@ func TestPublicModelAPIs_MappedTargetsRequireEnabledRegistration(t *testing.T) {
 		{path: "/openai/models", listField: "data", idField: "id", want: []string{"public-alias", "shadow"}},
 		{path: "/openai/models?include=all", listField: "data", idField: "id", want: []string{"public-alias", "shadow"}},
 		{path: "/anthropic/models", listField: "data", idField: "id", want: []string{"public-alias", "shadow"}},
+		{path: "/gemini/v1/models", listField: "data", idField: "id", want: []string{"public-alias", "shadow"}},
 		{path: "/gemini/models", listField: "models", idField: "name", want: []string{"models/public-alias", "models/shadow"}},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
@@ -844,6 +850,13 @@ func TestPublicModelAPIs_MappedTargetsRequireEnabledRegistration(t *testing.T) {
 				var id string
 				require.NoError(t, json.Unmarshal(m[tc.idField], &id))
 				ids = append(ids, id)
+				if tc.listField == "data" {
+					require.JSONEq(t, "12345", string(m["context_length"]))
+					require.JSONEq(t, "1200", string(m["max_output_tokens"]))
+					require.JSONEq(t, `["text","image"]`, string(m["input_modalities"]))
+					require.JSONEq(t, `["low","high"]`, string(m["supported_reasoning_levels"]))
+					require.JSONEq(t, "true", string(m["reasoning"]))
+				}
 				if tc.path == "/openai/models?include=all" {
 					var name string
 					require.NoError(t, json.Unmarshal(m["name"], &name))
@@ -886,6 +899,10 @@ func TestPublicModelAPIs_MappedTargetsRequireEnabledRegistration(t *testing.T) {
 	require.Equal(t, true, included["reasoning"])
 	require.NotContains(t, included, "pricing")
 	require.NotContains(t, get("/openai/models/public-alias", 200), "reasoning")
+	for _, item := range get("/openai/models?include=name", 200)["data"].([]any) {
+		require.NotContains(t, item, "reasoning")
+		require.NotContains(t, item, "context_length")
+	}
 
 	detail := get("/anthropic/models/public-alias", 200)
 	require.Equal(t, "public-alias", detail["id"])

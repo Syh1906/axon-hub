@@ -334,7 +334,9 @@ func registerGeminiRoutes(server *Server, handlers *api.GeminiHandlers, services
 			middleware.WithSource(request.SourceAPI),
 		)
 
-		group.Group("", requestTracking(server, services)...).GET("/models", handlers.ListModels)
+		catalog := group.Group("", requestTracking(server, services)...)
+		catalog.GET("/models", handlers.ListModels)
+		catalog.GET("/v1/models", handlers.ListDiscoveryModels)
 		// Require a model name so /models/ keeps Gin's redirect to the list.
 		group.GET("/models/:model", handlers.RetrieveModel)
 		group.GET("/models/:model/*suffix", handlers.RetrieveModel)

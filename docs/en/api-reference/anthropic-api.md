@@ -69,6 +69,15 @@ but no inference usage log or debit is created. Missing, negative, or invalid
 
 Models are ordered by descending release date, then by public ID. The default page size is 20; `limit` accepts 1–1000. Use the last ID as `after_id` for the next page or the first ID as `before_id` for the previous page. `has_more` refers to the requested direction. Project and key visibility apply before pagination.
 
+OMP's `openai-models-list` reads one page. Set this header on the Messages provider to fetch every model visible to the calling key in one request. An explicit `limit` or cursor still selects a page. Invalid parameters still return 400.
+
+```yaml
+headers:
+  X-AxonHub-Model-List: all
+```
+
+Chat models available through Messages include known values for `context_length`, `max_output_tokens`, `input_modalities`, `reasoning` and `supported_reasoning_levels`. Reasoning levels reflect eligible Messages routes.
+
 `created_at` uses the model card's release day or timestamp. A month-only or missing date yields the Unix epoch. The legacy `created` field retains the registration time.
 
 Chat models with a Messages route available to the calling key report known `max_input_tokens` and `max_tokens` independently. Unknown limits are null. Discovery checks each upstream model's protocol override and the association's request-format conditions. An association restricted to Responses cannot supply limits or capabilities for Messages.

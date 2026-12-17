@@ -446,10 +446,7 @@ type WebhookSubscription struct {
 
 // SystemModelSettings represents model-related configuration settings.
 type SystemModelSettings struct {
-	// DefaultModelAPIIncludeAll controls whether GET /v1/models returns extended model
-	// metadata by default when the include query parameter is omitted.
-	// When true, /v1/models behaves like /v1/models?include=all.
-	// When false, /v1/models returns only the basic compatibility fields by default.
+	// 未指定 include 时，开启此项等同于 ?include=all。关闭时仍返回基础字段和模型发现字段。
 	DefaultModelAPIIncludeAll bool `json:"default_model_api_include_all"`
 
 	// AutoReasoningEffort controls whether model names with reasoning effort suffixes

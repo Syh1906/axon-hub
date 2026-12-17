@@ -641,19 +641,27 @@ AxonHub 提供增强的 `/v1/models` 端点，可列出可用模型并选择性�
 | `icon` | 字符串 | 模型图标 URL |
 | `type` | 字符串 | 模型类型（chat, embedding, image, rerank, moderation, tts, stt） |
 
-### 响应格式（基础 - 默认）
+### 默认模型列表
 
-未指定 `include` 时，列表遵循模型设置中的「/v1/models 默认返回完整模型信息」。该选项默认关闭。单型号详情默认返回基础字段，使用 `?include=all` 或字段名读取扩展信息。
+`GET /v1/models` 省略 `include` 或传空值时，默认返回基础字段和已知的模型发现字段。OMP 的 `openai-models-list` 可直接读取这些字段。
+
+- 开启「/v1/models 默认返回完整模型信息」后，默认列表等同于 `?include=all`。指定字段名时仅附加所选字段。
+- `GET /v1/models/{model}` 默认只返回基础字段。需要扩展信息时传 `?include=all` 或字段名。
 
 ```json
 {
   "object": "list",
   "data": [
     {
-      "id": "gpt-4",
+      "id": "example-chat",
       "object": "model",
       "created": 1686935002,
-      "owned_by": "openai"
+      "owned_by": "configured",
+      "context_length": 128000,
+      "max_output_tokens": 8192,
+      "input_modalities": ["text", "image"],
+      "reasoning": true,
+      "supported_reasoning_levels": ["low", "high"]
     }
   ]
 }
@@ -795,7 +803,7 @@ for model in models.data:
 
 ### 字段可用性说明
 
-卡片没有声明的顶层输入类型、推理支持和档位会省略。启用模型列表默认扩展信息后，OMP 可在普通查询中发现这些能力。已有嵌套字段继续按原格式返回。
+未声明的输入类型、推理支持和推理档位会省略。`reasoning: false` 表示模型卡明确声明不支持推理。聊天模型的推理档位还要满足当前密钥可用的渠道限制。
 
 ## 认证
 

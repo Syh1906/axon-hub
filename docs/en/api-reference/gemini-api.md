@@ -37,7 +37,10 @@ or change default pass-through settings.
 - `POST /v1beta/models/{model}:generateContent` - Text and multi-modal content generation (alternative)
 - `GET /gemini/v1beta/models` - List available models
 - `GET /v1beta/models` - List available models (alternative)
+- `GET /gemini/v1beta/v1/models` or `GET /v1beta/v1/models` - Return the models visible to the calling key in OpenAI's `data[]` format. Native lists still return `models[]`.
 - `GET /gemini/v1beta/models/{model}` or `GET /v1beta/models/{model}` - Append the listed `name` (for example, `models/my-alias`) to the same version prefix to retrieve that key's catalog entry. Hidden and unknown models both return 404. The lookup incurs no inference charges.
+
+For OMP's Contents provider, set `api: google-generative-ai` and `discovery.type: openai-models-list`. Use an inference `baseUrl` ending in `/gemini/v1beta` or `/v1beta`. OMP appends `/v1/models`. The list includes known context and output limits, input types, and reasoning support. Reasoning levels reflect eligible Contents routes.
 
 **Example Request:**
 ```go

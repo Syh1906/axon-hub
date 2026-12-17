@@ -684,19 +684,27 @@ AxonHub provides an enhanced `/v1/models` endpoint that lists available models w
 | `icon` | string | Model icon URL |
 | `type` | string | Model type (chat, embedding, image, rerank, moderation, tts, stt) |
 
-### Response Format (Basic - Default)
+### Default model list
 
-Without `include`, the list follows the model setting for full model information (off by default). Single-model retrieval returns basic fields unless extended fields are requested.
+With `include` omitted or empty, `GET /v1/models` defaults to basic fields and known discovery fields. OMP's `openai-models-list` can read them directly.
+
+- Enabling full model information makes the default list equivalent to `?include=all`. An explicit field list selects only those extensions.
+- `GET /v1/models/{model}` defaults to basic fields. Use `?include=all` or select specific fields for details.
 
 ```json
 {
   "object": "list",
   "data": [
     {
-      "id": "gpt-4",
+      "id": "example-chat",
       "object": "model",
       "created": 1686935002,
-      "owned_by": "openai"
+      "owned_by": "configured",
+      "context_length": 128000,
+      "max_output_tokens": 8192,
+      "input_modalities": ["text", "image"],
+      "reasoning": true,
+      "supported_reasoning_levels": ["low", "high"]
     }
   ]
 }
@@ -838,7 +846,7 @@ for model in models.data:
 
 ### Field Availability Note
 
-Top-level input types, reasoning support and levels are omitted when unknown. Enable full list information by default for clients such as OMP that discover models without an explicit include parameter. Existing nested fields keep their published format.
+Unknown input types, reasoning support and reasoning levels are omitted. A value of `reasoning: false` means the model card explicitly disables reasoning. Chat models advertise only levels allowed by the routes available to the calling key.
 
 ## Authentication
 

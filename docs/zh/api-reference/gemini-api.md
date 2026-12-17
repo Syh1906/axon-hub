@@ -31,7 +31,10 @@ Interactions API，也未改变默认透传设置。
 - `POST /v1beta/models/{model}:generateContent` - 文本和多模态内容生成 (可选)
 - `GET /gemini/v1beta/models` - 列出可用模型
 - `GET /v1beta/models` - 列出可用模型 (可选)
+- `GET /gemini/v1beta/v1/models` 或 `GET /v1beta/v1/models` - 按 OpenAI 的 `data[]` 格式返回当前密钥可见的模型。原生列表仍返回 `models[]`。
 - `GET /gemini/v1beta/models/{model}` 或 `GET /v1beta/models/{model}` - 读取单个模型的目录信息。将列表返回的 `name`（如 `models/my-alias`）接到相同的版本前缀后即可。详情与该密钥的列表项一致，模型不可见或不存在时均返回 404。查询详情不产生推理费用。
+
+OMP 的 Contents 提供商使用 `api: google-generative-ai`、`discovery.type: openai-models-list`，将 `baseUrl` 指向以 `/gemini/v1beta` 或 `/v1beta` 结尾的推理地址。OMP 会自动追加 `/v1/models`。列表包含已知的上下文长度、输出上限、输入类型和推理能力，推理档位按 Contents 实际可用的路线筛选。
 
 **示例请求：**
 ```go

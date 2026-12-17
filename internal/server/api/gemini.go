@@ -240,6 +240,20 @@ func (handlers *GeminiHandlers) ListModels(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"models": geminiModels})
 }
 
+func (handlers *GeminiHandlers) ListDiscoveryModels(c *gin.Context) {
+	models, ok := handlers.visibleModels(c)
+	if !ok {
+		return
+	}
+	rows := make([]OpenAIModel, 0, len(models))
+	for _, m := range models {
+		row := convertModelFacadeToOpenAIModel(m)
+		row.ModelDiscoveryFields = modelDiscoveryFields(c.Request.Context(), m, llm.APIFormatGeminiContents)
+		rows = append(rows, row)
+	}
+	c.JSON(http.StatusOK, gin.H{"object": "list", "data": rows})
+}
+
 func (handlers *GeminiHandlers) RetrieveModel(c *gin.Context) {
 	models, ok := handlers.visibleModels(c)
 	if !ok {

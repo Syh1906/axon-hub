@@ -22,6 +22,7 @@ import (
 )
 
 type AnthropicModel struct {
+	ModelDiscoveryFields
 	ID             string         `json:"id"`
 	Type           string         `json:"type"`
 	DisplayName    string         `json:"display_name"`
@@ -60,6 +61,7 @@ func anthropicModel(ctx context.Context, m biz.ModelFacade) AnthropicModel {
 	if card := target.ModelCard; card != nil && target.Type == model.TypeChat {
 		routes := modelDiscoveryRoutes(ctx, m, llm.APIFormatAnthropicMessage)
 		if len(routes.channels) > 0 {
+			result.ModelDiscoveryFields = routes.fields(card)
 			result.MaxInputTokens = card.Limit.Input
 			if card.Limit.Output > 0 {
 				result.MaxTokens = lo.ToPtr(card.Limit.Output)
@@ -117,6 +119,11 @@ func (handlers *AnthropicHandlers) ListModels(c *gin.Context) {
 	visible, ok := handlers.visibleModels(c)
 	if !ok {
 		return
+	}
+	if c.GetHeader("X-AxonHub-Model-List") == "all" && after == "" && before == "" {
+		if _, specified := c.GetQuery("limit"); !specified {
+			limit = len(visible)
+		}
 	}
 	// Resolve routes and native capabilities only for rows in the returned page.
 	dates := make(map[string]time.Time, len(visible))

@@ -36,7 +36,11 @@ func TestDiscoveryUsesOnlyClientVisibleEffortMappings(t *testing.T) {
 	require.Equal(t, []string{"low"}, modelDiscoveryRoutes(ctx, m, llm.APIFormatOpenAIResponse).reasoningLevels(card))
 	require.Equal(t, []string{"low", "high"}, modelDiscoveryRoutes(ctx, m, llm.APIFormatAnthropicMessage).reasoningLevels(card))
 	require.Equal(t, []string{"low", "high"}, card.ReasoningEfforts)
+	require.Equal(t, []string{"low"}, modelDiscoveryFields(ctx, m, llm.APIFormatOpenAIResponse).SupportedReasoningLevels)
+	require.Equal(t, []string{"low", "high"}, anthropicModel(ctx, m).SupportedReasoningLevels)
 	m.Connections = []*biz.ModelChannelConnection{restricted}
+	require.Empty(t, modelDiscoveryFields(ctx, m, llm.APIFormatGeminiContents))
+	require.Empty(t, anthropicModel(ctx, m).ModelDiscoveryFields)
 	require.Nil(t, anthropicModel(ctx, m).Capabilities)
 	require.Empty(t, modelDiscoveryRoutes(ctx, m, llm.APIFormatAnthropicMessage).channels)
 }

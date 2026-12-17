@@ -623,22 +623,18 @@ type Pricing struct {
 }
 
 type OpenAIModel struct {
-	ID                       string        `json:"id"`
-	Object                   string        `json:"object"`
-	Created                  int64         `json:"created"`
-	OwnedBy                  string        `json:"owned_by"`
-	Name                     string        `json:"name,omitempty"`
-	Description              string        `json:"description,omitempty"`
-	ContextLength            int           `json:"context_length,omitempty"`
-	MaxOutputTokens          int           `json:"max_output_tokens,omitempty"`
-	Modalities               *Modalities   `json:"modalities,omitempty"`
-	InputModalities          []string      `json:"input_modalities,omitempty"`
-	Reasoning                *bool         `json:"reasoning,omitempty"`
-	SupportedReasoningLevels []string      `json:"supported_reasoning_levels,omitempty"`
-	Capabilities             *Capabilities `json:"capabilities,omitempty"`
-	Pricing                  *Pricing      `json:"pricing,omitempty"`
-	Icon                     string        `json:"icon,omitempty"`
-	Type                     string        `json:"type,omitempty"`
+	ModelDiscoveryFields
+	ID           string        `json:"id"`
+	Object       string        `json:"object"`
+	Created      int64         `json:"created"`
+	OwnedBy      string        `json:"owned_by"`
+	Name         string        `json:"name,omitempty"`
+	Description  string        `json:"description,omitempty"`
+	Modalities   *Modalities   `json:"modalities,omitempty"`
+	Capabilities *Capabilities `json:"capabilities,omitempty"`
+	Pricing      *Pricing      `json:"pricing,omitempty"`
+	Icon         string        `json:"icon,omitempty"`
+	Type         string        `json:"type,omitempty"`
 }
 
 const (
@@ -735,21 +731,15 @@ func convertModelToOpenAIExtended(ctx context.Context, visible biz.ModelFacade, 
 	}
 
 	if m.ModelCard != nil && (shouldInclude("input_modalities") || shouldInclude("reasoning") || shouldInclude("supported_reasoning_levels")) {
-		var routes discoveryRoutes
-		isChat := m.Type == "chat"
-		if isChat {
-			routes = modelDiscoveryRoutes(ctx, visible, llm.APIFormatOpenAIChatCompletion, llm.APIFormatOpenAIResponse)
+		fields := modelDiscoveryFields(ctx, visible, llm.APIFormatOpenAIChatCompletion, llm.APIFormatOpenAIResponse)
+		if shouldInclude("input_modalities") {
+			result.InputModalities = fields.InputModalities
 		}
-		if !isChat || len(routes.channels) > 0 {
-			if shouldInclude("input_modalities") {
-				result.InputModalities = m.ModelCard.Modalities.Input
-			}
-			if shouldInclude("reasoning") && (m.ModelCard.Reasoning.Supported || m.ModelCard.Reasoning.SupportDeclared) {
-				result.Reasoning = lo.ToPtr(m.ModelCard.Reasoning.Supported)
-			}
-			if shouldInclude("supported_reasoning_levels") {
-				result.SupportedReasoningLevels = routes.reasoningLevels(m.ModelCard)
-			}
+		if shouldInclude("reasoning") {
+			result.Reasoning = fields.Reasoning
+		}
+		if shouldInclude("supported_reasoning_levels") {
+			result.SupportedReasoningLevels = fields.SupportedReasoningLevels
 		}
 	}
 	if m.ModelCard != nil {
@@ -896,7 +886,8 @@ func (handlers *OpenAIHandlers) ListModels(c *gin.Context) {
 
 	requestID, _ := contexts.GetRequestID(ctx)
 
-	include, needFullData := parseOpenAIModelInclude(c.Query("include"), handlers.SystemService.ModelSettingsOrDefault(ctx).DefaultModelAPIIncludeAll)
+	includeParam := c.Query("include")
+	include, needFullData := parseOpenAIModelInclude(includeParam, handlers.SystemService.ModelSettingsOrDefault(ctx).DefaultModelAPIIncludeAll)
 
 	var openaiModels []OpenAIModel
 
@@ -921,7 +912,11 @@ func (handlers *OpenAIHandlers) ListModels(c *gin.Context) {
 
 	if !needFullData {
 		openaiModels = lo.Map(visibleModels, func(m biz.ModelFacade, _ int) OpenAIModel {
-			return convertModelFacadeToOpenAIModel(m)
+			row := convertModelFacadeToOpenAIModel(m)
+			if includeParam == "" {
+				row.ModelDiscoveryFields = modelDiscoveryFields(ctx, m, llm.APIFormatOpenAIChatCompletion, llm.APIFormatOpenAIResponse)
+			}
+			return row
 		})
 	} else {
 		openaiModels = lo.Map(visibleModels, func(m biz.ModelFacade, _ int) OpenAIModel {

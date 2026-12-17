@@ -104,6 +104,11 @@ func TestCodeGatewayReadOnlyIntegration(t *testing.T) {
 		for key, count := range map[string]int{h.key.Key: 2, operator: 1} {
 			list := gjson.Get(call("GET", prefix+"/models", key, "", 200), "models").Array()
 			require.Len(t, list, count)
+			discovery := gjson.Get(call("GET", prefix+"/v1/models", key, "", 200), "data").Array()
+			require.Len(t, discovery, count)
+			for i, row := range discovery {
+				require.Equal(t, list[i].Get("baseModelId").String(), row.Get("id").String())
+			}
 			for _, item := range list {
 				detail := call("GET", prefix+"/"+item.Get("name").String(), key, "", 200)
 				require.JSONEq(t, item.Raw, detail)
@@ -114,6 +119,7 @@ func TestCodeGatewayReadOnlyIntegration(t *testing.T) {
 		require.JSONEq(t, hidden, call("GET", prefix+"/models/missing", operator, "", 404))
 	}
 	call("GET", "/v1beta/models/model-b", reader, "", 403)
+	call("GET", "/v1beta/v1/models", reader, "", 403)
 	body := `{"contents":[{"parts":[{"text":"ping"}]}]}`
 	call("POST", "/v1beta/models/model-b:generateContent", reader, body, 403)
 	call("POST", "/v1/chat/completions", operator, `{"model":"model-b","messages":[{"role":"user","content":"ping"}]}`, 403)

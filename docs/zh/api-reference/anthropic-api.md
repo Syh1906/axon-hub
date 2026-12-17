@@ -56,6 +56,15 @@ Anthropic Messages 协议的渠道，并请求其 `/messages/count_tokens`；不
 
 模型列表按发布日期倒序，同日按对外 ID 排序。每页默认 20 个，`limit` 支持 1–1000。向后翻页传 `after_id=上一页的last_id`，向前传 `before_id=当前页的first_id`；`has_more` 表示请求方向是否还有数据。先按项目和密钥过滤，再分页。
 
+OMP 使用 `openai-models-list` 时只读取一页。在 Messages 提供商的 `headers` 下添加以下配置，即可一次读取当前密钥可见的全部模型。请求指定 `limit` 或有效游标时仍按原规则分页，非法参数仍返回 400。
+
+```yaml
+headers:
+  X-AxonHub-Model-List: all
+```
+
+可通过 Messages 调用的聊天模型会附带已知的 `context_length`、`max_output_tokens`、`input_modalities`、`reasoning` 和 `supported_reasoning_levels`。推理档位按 Messages 实际可用的路线筛选。
+
 `created_at` 是模型卡精确到日的发布日期或完整时间戳。只知道月份或缺少日期时使用 Unix 纪元。旧字段 `created` 保留平台注册时间。
 
 聊天模型有当前密钥可用的 Messages 路线时，目录分别返回已知的最大输入 `max_input_tokens` 和最大输出 `max_tokens`，未知值为 `null`。目录逐个检查实际型号的协议覆盖和关联中的请求协议条件。只允许 Responses 请求的关联不会为 Messages 提供上限或能力。

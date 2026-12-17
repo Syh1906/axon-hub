@@ -1,5 +1,9 @@
 # Fork 维护台账
 
+## OMP 模型发现与 Gemini 协议兼容
+
+- [模型发现](../internal/server/api/model_discovery.go)沿用当前项目和密钥的可见模型、别名及渠道映射。同步 [ChouUn 4106842f](https://github.com/ChouUn/axon-hub/commit/4106842f) 时，核对 [OpenAI 默认列表和字段选择](zh/api-reference/openai-api.md#默认模型列表)、[Messages 全量请求头和游标优先级](zh/api-reference/anthropic-api.md#支持的端点)、[Contents 的两条发现路径](zh/api-reference/gemini-api.md#支持的端点)。保留原生分页、Gemini 原生列表和 OpenAI 单模型详情的默认行为。
+
 ## New API 的 Gemini 流中断结算
 
 客户端在等待响应头或接收内容时断开，上游可能已收取输入费用。Gemini 原生流与 Sub2API HTTP Responses 流共用[中断结算机制](zh/guides/cost-tracking.md#流式响应)。

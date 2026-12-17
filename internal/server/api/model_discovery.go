@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/looplj/axonhub/internal/ent"
+	"github.com/looplj/axonhub/internal/ent/model"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/orchestrator"
@@ -15,6 +16,42 @@ type discoveryRoutes struct {
 	channels       []*ent.Channel
 	nativeMessages bool
 	forwardsEffort bool
+}
+
+type ModelDiscoveryFields struct {
+	ContextLength            int      `json:"context_length,omitempty"`
+	MaxOutputTokens          int      `json:"max_output_tokens,omitempty"`
+	InputModalities          []string `json:"input_modalities,omitempty"`
+	Reasoning                *bool    `json:"reasoning,omitempty"`
+	SupportedReasoningLevels []string `json:"supported_reasoning_levels,omitempty"`
+}
+
+func (r discoveryRoutes) fields(card *objects.ModelCard) ModelDiscoveryFields {
+	fields := ModelDiscoveryFields{
+		ContextLength:            card.Limit.Context,
+		MaxOutputTokens:          card.Limit.Output,
+		InputModalities:          card.Modalities.Input,
+		SupportedReasoningLevels: r.reasoningLevels(card),
+	}
+	if card.Reasoning.Supported || card.Reasoning.SupportDeclared {
+		fields.Reasoning = &card.Reasoning.Supported
+	}
+	return fields
+}
+
+func modelDiscoveryFields(ctx context.Context, m biz.ModelFacade, formats ...llm.APIFormat) ModelDiscoveryFields {
+	card := m.ConfiguredModel.ModelCard
+	if card == nil {
+		return ModelDiscoveryFields{}
+	}
+	var routes discoveryRoutes
+	if m.ConfiguredModel.Type == model.TypeChat {
+		routes = modelDiscoveryRoutes(ctx, m, formats...)
+		if len(routes.channels) == 0 {
+			return ModelDiscoveryFields{}
+		}
+	}
+	return routes.fields(card)
 }
 
 func modelDiscoveryRoutes(ctx context.Context, m biz.ModelFacade, formats ...llm.APIFormat) discoveryRoutes {
