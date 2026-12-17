@@ -1,5 +1,11 @@
 # Fork 维护台账
 
+## rc1-fork.44 后台清理超时与增量清理（2026-12-17）
+
+本版沿用 `looplj/axonhub` 的 `v1.0.0-rc1` 基线。相对 fork.43，[后台清理修复](https://github.com/Syh1906/axon-hub/commit/2faa9478)优化请求和执行记录分页、分批归档与超时恢复，增加扫描进度和历史补查。沿用原任务记录和保留策略，无需数据库迁移或新增必填配置。精简正式版提供 Linux amd64、arm64 镜像和 `release.json`。
+
+同步时按[后台清理维护项](#后台清理与长期存储维护)检查查询计划和数据保护。用 `TestCleanupBoundsExecutionArchivesBeforeDeletingDetails` 核对归档限量，用 `TestCleanupPausesAfterRepeatedDatabaseContention` 核对持续繁忙时的暂停与恢复。回切 fork.43 可恢复旧版应用行为，但旧版不维护新增的扫描范围和退让计数，已清理的数据无法随镜像回切恢复。
+
 ## rc1-fork.43 模型发现、流式转换与中断结算（2026-12-17）
 
 本版沿用 `looplj/axonhub` 的 `v1.0.0-rc1` 基线。相对 fork.42，包含 [New API 的 Gemini 中断结算](https://github.com/Syh1906/axon-hub/commit/a88935dc)、[OMP 模型发现](https://github.com/Syh1906/axon-hub/commit/b464f720)、[Gemini 流式与工具兼容](https://github.com/Syh1906/axon-hub/commit/2fb120d7)和[多协议思考转换](https://github.com/Syh1906/axon-hub/commit/8527aaf4)。无需数据库迁移或新增必填配置。精简正式版仅提供双架构镜像和 `release.json`。
@@ -728,14 +734,14 @@ fork 改动，由用户决定。
 
 ### 后台清理与长期存储维护
 
-- 后台清理超时修复（未发布）。`internal/server/gc/` 先按时间和编号分页，再核验当前批次的保护条件。批次超时会缩小批量，连续超时或长期无进展会自动暂停。`internal/server/biz/usage_archive_execution.go` 分批归档执行统计，归档齐全后才能删除请求或用量明细。各类别完成后在原任务中保存扫描范围，自动任务优先处理新到期数据，再轮流补查历史。沿用原任务键和现有索引，无需数据库迁移。
+- 后台清理超时修复（fork.44）。`internal/server/gc/` 先按时间和编号分页，再核验当前批次的保护条件。批次超时会缩小批量，连续超时或长期无进展会自动暂停。`internal/server/biz/usage_archive_execution.go` 分批归档执行统计，归档齐全后才能删除请求或用量明细。各类别完成后在原任务中保存扫描范围，自动任务优先处理新到期数据，再轮流补查历史。沿用原任务键和现有索引，无需数据库迁移。
 - 合并上游时核对 `maintenance.graphql` 和存储策略进度卡片的字段，复验同时间分页、整页受保护、超时回滚与恢复、增量边界和历史补查。设置隔离测试库的 `AXONHUB_TEST_PG_DSN` 后运行 `TestCleanupDeepPagesPostgres`，检查深分页和关联保护查询的实际访问行数。运行规则见下方中英文维护手册。
 
 - 图片数字摘要（已随 `.syh.14` 发布）：开启请求正文保存时，按接入与渠道日志实际保存的正文，分别在原有标记中保存图片次数、内嵌次数、编码总字节和最大单图编码字节；HTTP 续聊恢复的历史也计入，不等同于本轮上传量。不保存内容／地址／文件 ID，不扩大缓存。超过 5 MiB 或正文过期后摘要仍可由正文接口读取；随正文标记清理，不能等同于 5 分钟期限。旧 marker 的可选字段兼容，无迁移。代码与回归：`request_payload_summary.go`、`request_payload_summary_test.go`；中英文存储手册同步，前端未新增展示。
 
 - 正文短缓存（未发布）：新请求／响应／分片使用有期限、大小、容量和数量限制的 gzip 缓存，Responses 续聊与调试副本分开。实现为 `internal/pkg/payloadcache/`、`internal/server/biz/request_payload.go`；开关、旧正文和二进制资源边界见下列中英手册。仅改变新增留存，不自动清理历史正文或缩小数据库文件。无新增 data migration，既有正文保持可读；定向回归和独立审查记录见[本阶段汇总](../.agent/summary/request-stage-review-20261101.md)。
 
-- 状态：已实现，本地验收及独立复审通过，未发布、未部署。使用与运行边界见
+- 清理任务的使用与运行边界见
   [中文维护手册](zh/guides/storage-maintenance.md)及[英文维护手册](en/guides/storage-maintenance.md)。
 - 请求/用量默认 60 天，精简统计 365 天；正文 7 天、分片/探测 3 天，均可配置。
   新初始化启用清理；升级保留已有显式设置。活动请求、未结算预算、保留追踪及必要统计引用受保护。

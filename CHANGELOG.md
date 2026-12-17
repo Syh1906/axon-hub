@@ -1,3 +1,10 @@
+## [v1.0.0-rc1-fork.44] - 2026-12-17
+
+- 修复后台清理翻页和关联查询反复扫描历史记录导致的超时。继续保护执行中的请求、保留的会话和未结算费用。
+- 自动清理按已完成范围处理新到期数据，定期补查历史。分批归档执行统计，归档完成后才删除明细。
+- 批次超时会缩小批量，连续超时或长期没有进展时自动暂停。存储策略页可查看原因、扫描位置、处理速度和最近成功时间，并从已保存的位置继续。[清理进度与恢复](docs/zh/guides/storage-maintenance.md#手动清理与进度)
+- 从 fork.43 升级无需数据库迁移或新增必填配置。保留期限不变。
+
 ## [v1.0.0-rc1-fork.43] - 2026-12-17
 
 - OMP 可通过 [OpenAI](docs/zh/api-reference/openai-api.md)、[Anthropic Messages](docs/zh/api-reference/anthropic-api.md) 和 [Gemini Contents](docs/zh/api-reference/gemini-api.md) 获取可用模型及已知能力。Messages 可按需一次读取全部模型。
