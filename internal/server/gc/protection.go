@@ -1,6 +1,7 @@
 package gc
 
 import (
+	"entgo.io/ent/dialect"
 	"entgo.io/ent/dialect/sql"
 
 	"github.com/looplj/axonhub/internal/ent/budgetcharge"
@@ -31,24 +32,35 @@ func safeRequests() []predicate.Request {
 	}
 }
 
+// PostgreSQL 可能把相关 EXISTS 改写成全表哈希。OFFSET 0 保留按候选请求主键查询的执行方式。
+func lookupParent(s *sql.Selector) {
+	if s.Dialect() == dialect.Postgres {
+		s.Offset(0)
+	}
+}
+
 func safeExecutions() []predicate.RequestExecution {
 	return []predicate.RequestExecution{
 		requestexecution.StatusIn(requestexecution.StatusCompleted, requestexecution.StatusFailed, requestexecution.StatusCanceled),
-		requestexecution.Or(requestexecution.HasRequestWith(safeRequests()...), requestexecution.Not(requestexecution.HasRequestWith())),
+		requestexecution.Or(requestexecution.HasRequestWith(append(safeRequests(), lookupParent)...), requestexecution.Not(requestexecution.HasRequestWith(lookupParent))),
 		func(s *sql.Selector) { s.Where(sql.Not(unsettledCharge(s, requestexecution.FieldRequestID))) },
 	}
 }
 
 func safeUsageLogs() []predicate.UsageLog {
 	return []predicate.UsageLog{
-		usagelog.Or(usagelog.HasRequestWith(safeRequests()...), usagelog.Not(usagelog.HasRequestWith())),
+		usagelog.Or(usagelog.HasRequestWith(append(safeRequests(), lookupParent)...), usagelog.Not(usagelog.HasRequestWith(lookupParent))),
 		func(s *sql.Selector) { s.Where(sql.Not(unsettledCharge(s, usagelog.FieldRequestID))) },
 	}
 }
 
 func afterCheckpoint(s *sql.Selector, stage *CleanupStage, timeColumn string) {
 	if !stage.CursorTime.IsZero() {
-		s.Where(sql.Or(sql.GT(s.C(timeColumn), stage.CursorTime), sql.And(sql.EQ(s.C(timeColumn), stage.CursorTime), sql.GT(s.C("id"), stage.CursorID))))
+		// 单独给出索引下界，同一时间的剩余记录按 ID 继续。
+		s.Where(sql.GTE(s.C(timeColumn), stage.CursorTime))
+		s.Where(sql.Or(sql.GT(s.C(timeColumn), stage.CursorTime), sql.GT(s.C("id"), stage.CursorID)))
+	} else if stage.FromTime != nil {
+		s.Where(sql.GTE(s.C(timeColumn), *stage.FromTime))
 	}
 }
 

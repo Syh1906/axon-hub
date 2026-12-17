@@ -24,10 +24,16 @@ export interface CleanupTask {
   finishedAt: string | null;
   pauseRequested: boolean;
   currentStage: number;
+  lastSuccessAt: string | null;
+  effectiveBatchSize: number;
+  consecutiveTimeouts: number;
   stages: {
     resourceType: string;
     retentionDays: number;
     cutoffTime: string;
+    fromTime: string | null;
+    dataTime: string | null;
+    recheck: boolean;
     estimatedCount: number | null;
     scannedCount: number;
     processedCount: number;
@@ -51,7 +57,8 @@ export interface StorageOverview {
 }
 
 const TASK_FIELDS = `id status automatic createdAt updatedAt finishedAt pauseRequested currentStage error waitReason
-  stages { resourceType retentionDays cutoffTime estimatedCount scannedCount processedCount completed }`;
+  lastSuccessAt effectiveBatchSize consecutiveTimeouts
+  stages { resourceType retentionDays cutoffTime fromTime dataTime recheck estimatedCount scannedCount processedCount completed }`;
 
 export function cleanupIsActive(task?: CleanupTask | null) {
   return !!task && ['queued', 'running', 'waiting', 'paused'].includes(task.status);
@@ -71,7 +78,11 @@ export function useCleanupTask() {
           { signal }
         )
       ).cleanupTask,
-    refetchInterval: (query) => (cleanupIsActive(query.state.data) ? 1500 : 15000),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      if (status === 'running' || status === 'queued') return 1500;
+      return status === 'waiting' ? 5000 : 15000;
+    },
     refetchIntervalInBackground: false,
     staleTime: 1000,
     retry: 1,

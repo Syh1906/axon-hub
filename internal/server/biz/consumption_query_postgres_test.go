@@ -91,7 +91,8 @@ func TestConsumptionPostgresQueryIdentifiers(t *testing.T) {
 				_, err := queryChannelAttemptGroups(ctx, client, 1, ConsumptionFilter{}, nil, &start, end)
 				require.ErrorIs(t, err, errCaptureConsumptionQuery)
 			} else {
-				require.ErrorIs(t, archiveExecutionStatistics(ctx, client, []int{1}), errCaptureConsumptionQuery)
+				_, err := archiveExecutionStatistics(ctx, client, []int{1}, 25)
+				require.ErrorIs(t, err, errCaptureConsumptionQuery)
 			}
 			require.NotContains(t, driver.query, "`")
 		})

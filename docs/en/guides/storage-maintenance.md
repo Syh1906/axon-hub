@@ -95,7 +95,19 @@ Budget balances, lifetime accounting, unsettled charges, and duplicate-charge pr
 
 Open **Manual cleanup**, select categories, set retention, and inspect the impact. Preview reads at most 10,000 IDs; `≥` means a lower bound. Payload preview counts candidates, while execution skips already empty payloads. Categories overlap and cannot be summed as distinct requests. Table sizes include entire tables and indexes, not bytes this operation will release. External object sizes are unknown; SQLite falls back to total database size rather than scanning payloads for estimates.
 
-The server persists the latest task. Active status polls about every 1.5 seconds while the page is visible; closing the page does not stop execution. Pause takes effect after the current batch; resume follows committed checkpoints. Ordinary timeouts or database contention wait about 30 seconds before continuing. Other failures require investigation and explicit resume.
+The visible page refreshes every 1.5 seconds while queued or running, every 5 seconds during retry waits and every 15 seconds when paused or finished. Closing it leaves the task running. Pause takes effect after the current batch. After investigating a timeout or failure, select **Resume** to retry from the last committed position. Scheduled runs leave paused and failed tasks in place.
+
+Manual cleanup checks all selected records older than the cutoff. Scheduled runs also check the full range for categories with no completed scan. For other categories, scheduled runs use the range saved by the last manual or scheduled cleanup to reduce repeated checks.
+
+- Bodies, chunks, requests, usage logs and compact statistics are checked from the previous cutoff (inclusive) to the new cutoff (exclusive). Each category saves its range on completion.
+- After seven days without a full check, a category qualifies for a history recheck. After processing newly expired records, each run revisits at most one category, starting with the least recently checked. Active requests, retained records and unsettled charges stay protected. For an earlier recheck, run manual cleanup for that category after the current task finishes.
+- Cleanup deletes expired cache windows and channel probes outright. Each run processes the remaining expired rows without a separate recheck.
+
+Scanned counts include protected and already empty records. Processed counts include only cleared or deleted rows. For bodies and chunks, a page with no writes lets the next batch inspect more candidates, up to 500. The batch limit still caps the number of rows cleared.
+
+Before deleting request or usage details, cleanup saves execution statistics in batches. When one request has more attempts than the batch limit, cleanup commits statistics first and keeps the source rows and scan position. The last successful batch time can advance while deletion counts stay unchanged.
+
+Both rates average over the task lifetime through its last update, including waits. The time gap compares the last committed candidate with the stage cutoff. It can grow when the task switches tables and does not predict completion time.
 
 Automatic and manual submissions share one database task slot. Active tasks, including paused tasks, are reused; retrying the last submission key returns its existing result. Processes must share the primary database for mutual exclusion. Batch changes and checkpoints commit together, and an expired 30-second owner lease allows restart recovery. Only the latest task is retained, not a full task history. External deletion cannot be atomic with the database; a retry may delete an already absent object again.
 
@@ -111,7 +123,11 @@ The stream-rate tooltip shows the matched output tokens, reported reasoning toke
 
 ## Protecting request traffic
 
-Defaults are 100 records per batch, 250 ms between batches, 3 seconds per batch, and a 300-second execution slice. Cleanup yields when primary connection use reaches 60% of the configured pool limit. PostgreSQL lock waits are limited to 250 ms per batch; a lock timeout rolls back the current batch, preserves progress, and waits before continuing automatically. Other database errors remain failed and require investigation before resuming. Save limits through **Manual configuration**, then save page settings; a running task keeps its starting settings.
+Defaults are 100 records per batch, 250 ms between batches and 3 seconds per batch. Cleanup yields for about 30 seconds after 300 seconds of continuous work, at 60% primary connection use or after a 250 ms PostgreSQL lock wait. These waits do not count as batch timeouts.
+
+Cleanup pauses after 60 consecutive attempts without a commit due to database contention, lock waits or batch timeouts. Check connection usage and lock waits, then select **Resume** when load returns to normal. Routine breaks between execution slices and service restarts do not count toward this limit.
+
+A batch timeout preserves the checkpoint, halves the batch limit down to one row and triggers a retry after about 30 seconds. Six consecutive timeouts pause cleanup. Check database load and external storage. If needed, adjust limits in **Manual configuration**, apply them and save page settings. **Resume** reloads batch settings while keeping the task range and reduced batch size. Every eight successful commits double the limit up to the configured maximum. Check server logs for other failures before resuming.
 
 These are contention controls, not a guarantee of zero latency impact or a hard CPU/memory quota. Large individual payloads, storage, and database I/O still matter. For a historical backlog, start with 20–50 records and 500–1000 ms intervals. Watch success rate, P95/P99 latency, connection waits, disk latency, and WAL growth; pause cleanup if request performance degrades.
 

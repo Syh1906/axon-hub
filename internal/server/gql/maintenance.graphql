@@ -36,12 +36,18 @@ type CleanupTask {
   stages: [CleanupStage!]!
   error: String!
   waitReason: String!
+  lastSuccessAt: Time
+  effectiveBatchSize: Int!
+  consecutiveTimeouts: Int!
 }
 
 type CleanupStage {
   resourceType: String!
   retentionDays: Int!
   cutoffTime: Time!
+  fromTime: Time
+  dataTime: Time
+  recheck: Boolean!
   estimatedCount: Int
   scannedCount: Int!
   processedCount: Int!

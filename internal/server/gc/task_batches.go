@@ -3,6 +3,7 @@ package gc
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"entgo.io/ent/dialect/sql"
@@ -24,7 +25,7 @@ func (w *Worker) processTaskStage(ctx context.Context, task *CleanupTask) error 
 		return nil
 	}
 	stage := task.Stages[task.CurrentStage]
-	size := task.Settings.BatchSize
+	size := task.EffectiveBatchSize()
 	var scanned, processed int
 	var done bool
 	var err error
@@ -36,27 +37,11 @@ func (w *Worker) processTaskStage(ctx context.Context, task *CleanupTask) error 
 	case biz.CleanupResourceUsageLogs:
 		scanned, processed, done, err = w.processUsageBatch(ctx, stage, size)
 	case biz.CleanupResourceCacheWindows:
-		ids, queryErr := w.Ent.CacheEffectivenessWindow.Query().Where(cacheeffectivenesswindow.WindowEndLT(stage.CutoffTime)).Order(ent.Asc(cacheeffectivenesswindow.FieldWindowEnd)).Limit(size).IDs(ctx)
-		err = queryErr
-		if err == nil && len(ids) > 0 {
-			processed, err = w.Ent.CacheEffectivenessWindow.Delete().Where(cacheeffectivenesswindow.IDIn(ids...)).Exec(ctx)
-		}
-		scanned, done = len(ids), len(ids) == 0
+		scanned, processed, done, err = w.processWindowBatch(ctx, stage, size)
 	case biz.CleanupResourceUsageArchive:
-		ids, queryErr := w.Ent.UsageArchive.Query().Where(usagearchive.OccurredAtLT(stage.CutoffTime)).
-			Modify(protectReferencedArchive).Order(ent.Asc(usagearchive.FieldOccurredAt)).Limit(size).IDs(ctx)
-		err = queryErr
-		if err == nil && len(ids) > 0 {
-			processed, err = w.Ent.UsageArchive.Delete().Where(usagearchive.IDIn(ids...)).Exec(ctx)
-		}
-		scanned, done = len(ids), len(ids) == 0
+		scanned, processed, done, err = w.processArchiveBatch(ctx, stage, size)
 	case biz.CleanupResourceChannelProbes:
-		ids, queryErr := w.Ent.ChannelProbe.Query().Where(channelprobe.TimestampLT(stage.CutoffTime.Unix())).Order(ent.Asc(channelprobe.FieldID)).Limit(size).IDs(ctx)
-		err = queryErr
-		if err == nil && len(ids) > 0 {
-			processed, err = w.Ent.ChannelProbe.Delete().Where(channelprobe.IDIn(ids...)).Exec(ctx)
-		}
-		scanned, done = len(ids), len(ids) == 0
+		scanned, processed, done, err = w.processProbeBatch(ctx, stage, size)
 	default:
 		return fmt.Errorf("unsupported cleanup resource %q", stage.ResourceType)
 	}
@@ -66,12 +51,68 @@ func (w *Worker) processTaskStage(ctx context.Context, task *CleanupTask) error 
 	stage.ScannedCount += scanned
 	stage.ProcessedCount += processed
 	if done {
-		stage.Completed = true
-		total := stage.ScannedCount
-		stage.EstimatedCount = &total
-		task.CurrentStage++
+		task.completeStage(stage)
 	}
 	return nil
+}
+
+func (w *Worker) processWindowBatch(ctx context.Context, stage *CleanupStage, size int) (int, int, bool, error) {
+	rows, err := w.Ent.CacheEffectivenessWindow.Query().Where(cacheeffectivenesswindow.WindowEndLT(stage.CutoffTime)).
+		Modify(func(s *sql.Selector) { afterCheckpoint(s, stage, cacheeffectivenesswindow.FieldWindowEnd) }).
+		Order(ent.Asc(cacheeffectivenesswindow.FieldWindowEnd), ent.Asc(cacheeffectivenesswindow.FieldID)).
+		Select(cacheeffectivenesswindow.FieldID, cacheeffectivenesswindow.FieldWindowEnd).Limit(size).All(ctx)
+	if err != nil || len(rows) == 0 {
+		return 0, 0, len(rows) == 0, err
+	}
+	last := rows[len(rows)-1]
+	stage.CursorID, stage.CursorTime = last.ID, last.WindowEnd
+	ids := make([]int, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	n, err := w.Ent.CacheEffectivenessWindow.Delete().Where(cacheeffectivenesswindow.IDIn(ids...)).Exec(ctx)
+	return len(rows), n, false, err
+}
+
+func (w *Worker) processArchiveBatch(ctx context.Context, stage *CleanupStage, size int) (int, int, bool, error) {
+	rows, err := w.Ent.UsageArchive.Query().Where(usagearchive.OccurredAtLT(stage.CutoffTime)).
+		Modify(func(s *sql.Selector) { afterCheckpoint(s, stage, usagearchive.FieldOccurredAt) }).
+		Order(ent.Asc(usagearchive.FieldOccurredAt), ent.Asc(usagearchive.FieldID)).
+		Select(usagearchive.FieldID, usagearchive.FieldOccurredAt).Limit(size).All(ctx)
+	if err != nil || len(rows) == 0 {
+		return 0, 0, len(rows) == 0, err
+	}
+	last := rows[len(rows)-1]
+	stage.CursorID, stage.CursorTime = last.ID, last.OccurredAt
+	ids := make([]int, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	n, err := w.Ent.UsageArchive.Delete().Where(usagearchive.IDIn(ids...), protectReferencedArchive).Exec(ctx)
+	return len(rows), n, false, err
+}
+
+func (w *Worker) processProbeBatch(ctx context.Context, stage *CleanupStage, size int) (int, int, bool, error) {
+	q := w.Ent.ChannelProbe.Query().Where(channelprobe.TimestampLT(stage.CutoffTime.Unix()), channelprobe.IDGT(stage.CursorID))
+	rows, err := q.Order(ent.Asc(channelprobe.FieldID)).Select(channelprobe.FieldID, channelprobe.FieldTimestamp).Limit(size).All(ctx)
+	if err != nil || len(rows) == 0 {
+		return 0, 0, len(rows) == 0, err
+	}
+	last := rows[len(rows)-1]
+	stage.CursorID, stage.CursorTime = last.ID, time.Unix(last.Timestamp, 0).UTC()
+	ids := make([]int, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	n, err := w.Ent.ChannelProbe.Delete().Where(channelprobe.IDIn(ids...)).Exec(ctx)
+	return len(rows), n, false, err
+}
+
+func (w *Worker) requestPage(ctx context.Context, stage *CleanupStage, size int) ([]*ent.Request, error) {
+	return w.Ent.Request.Query().Select(request.FieldID, request.FieldCreatedAt).
+		Where(request.CreatedAtLT(stage.CutoffTime)).
+		Modify(func(s *sql.Selector) { afterCheckpoint(s, stage, request.FieldCreatedAt) }).
+		Order(ent.Asc(request.FieldCreatedAt), ent.Asc(request.FieldID)).Limit(size).All(ctx)
 }
 
 // The first query reads only a bounded page of IDs. Payload predicates are then
@@ -83,31 +124,37 @@ func (w *Worker) processBodyBatch(ctx context.Context, stage *CleanupStage, size
 		return 0, 0, false, err
 	}
 	cache := make(map[int]*ent.DataStorage)
+	readSize := max(stage.ReadSize, size)
 	if stage.Table == "" {
 		stage.Table = request.Table
 	}
 	if stage.Table == request.Table {
-		rows, err := w.Ent.Request.Query().Select(request.FieldID, request.FieldCreatedAt).
-			Where(request.CreatedAtLT(stage.CutoffTime)).Where(safeRequests()...).
-			Modify(func(s *sql.Selector) { afterCheckpoint(s, stage, request.FieldCreatedAt) }).
-			Order(ent.Asc(request.FieldCreatedAt), ent.Asc(request.FieldID)).Limit(size).All(ctx)
+		rows, err := w.requestPage(ctx, stage, readSize)
 		if err != nil {
 			return 0, 0, false, err
 		}
 		if len(rows) == 0 {
-			stage.Table, stage.CursorID, stage.CursorTime = requestexecution.Table, 0, time.Time{}
+			stage.Table, stage.CursorID, stage.CursorTime, stage.ReadSize = requestexecution.Table, 0, time.Time{}, 0
 			return 0, 0, false, nil
 		}
 		ids := make([]int, len(rows))
 		for i, row := range rows {
 			ids[i] = row.ID
 		}
-		matches, err := w.Ent.Request.Query().Select(request.FieldID, request.FieldProjectID, request.FieldDataStorageID).
+		q := w.Ent.Request.Query().Select(request.FieldID, request.FieldProjectID, request.FieldDataStorageID).
 			Where(request.IDIn(ids...)).Where(safeRequests()...).Modify(func(s *sql.Selector) {
 			applyBodyPayloadPredicate(s, kind, primaryID, request.FieldRequestBody, request.FieldRequestHeaders, request.FieldResponseBody, request.FieldResponseHeaders, request.FieldResponseChunks, request.FieldDataStorageID)
-		}).All(ctx)
+		})
+		if len(ids) > size {
+			q.Order(ent.Asc(request.FieldCreatedAt), ent.Asc(request.FieldID))
+		}
+		matches, err := q.All(ctx)
 		if err != nil {
 			return 0, 0, false, err
+		}
+		if len(matches) > size {
+			matches = matches[:size]
+			rows = rows[:slices.Index(ids, matches[size-1].ID)+1]
 		}
 		ids = ids[:0]
 		for _, row := range matches {
@@ -122,13 +169,13 @@ func (w *Worker) processBodyBatch(ctx context.Context, stage *CleanupStage, size
 			}
 		}
 		last := rows[len(rows)-1]
-		stage.CursorID, stage.CursorTime = last.ID, last.CreatedAt
+		stage.advanceBodyPage(last.ID, last.CreatedAt, len(rows), len(ids), readSize)
 		return len(rows), len(ids), false, nil
 	}
 	rows, err := w.Ent.RequestExecution.Query().Select(requestexecution.FieldID, requestexecution.FieldCreatedAt).
-		Where(requestexecution.CreatedAtLT(stage.CutoffTime)).Where(safeExecutions()...).
+		Where(requestexecution.CreatedAtLT(stage.CutoffTime)).
 		Modify(func(s *sql.Selector) { afterCheckpoint(s, stage, requestexecution.FieldCreatedAt) }).
-		Order(ent.Asc(requestexecution.FieldCreatedAt), ent.Asc(requestexecution.FieldID)).Limit(size).All(ctx)
+		Order(ent.Asc(requestexecution.FieldCreatedAt), ent.Asc(requestexecution.FieldID)).Limit(readSize).All(ctx)
 	if err != nil || len(rows) == 0 {
 		return 0, 0, len(rows) == 0, err
 	}
@@ -136,12 +183,20 @@ func (w *Worker) processBodyBatch(ctx context.Context, stage *CleanupStage, size
 	for i, row := range rows {
 		ids[i] = row.ID
 	}
-	matches, err := w.Ent.RequestExecution.Query().Select(requestexecution.FieldID, requestexecution.FieldProjectID, requestexecution.FieldRequestID, requestexecution.FieldDataStorageID).
+	q := w.Ent.RequestExecution.Query().Select(requestexecution.FieldID, requestexecution.FieldProjectID, requestexecution.FieldRequestID, requestexecution.FieldDataStorageID).
 		Where(requestexecution.IDIn(ids...)).Where(safeExecutions()...).Modify(func(s *sql.Selector) {
 		applyBodyPayloadPredicate(s, kind, primaryID, requestexecution.FieldRequestBody, requestexecution.FieldRequestHeaders, requestexecution.FieldResponseBody, requestexecution.FieldResponseHeaders, requestexecution.FieldResponseChunks, requestexecution.FieldDataStorageID)
-	}).All(ctx)
+	})
+	if len(ids) > size {
+		q.Order(ent.Asc(requestexecution.FieldCreatedAt), ent.Asc(requestexecution.FieldID))
+	}
+	matches, err := q.All(ctx)
 	if err != nil {
 		return 0, 0, false, err
+	}
+	if len(matches) > size {
+		matches = matches[:size]
+		rows = rows[:slices.Index(ids, matches[size-1].ID)+1]
 	}
 	ids = ids[:0]
 	for _, row := range matches {
@@ -156,89 +211,160 @@ func (w *Worker) processBodyBatch(ctx context.Context, stage *CleanupStage, size
 		}
 	}
 	last := rows[len(rows)-1]
-	stage.CursorID, stage.CursorTime = last.ID, last.CreatedAt
+	stage.advanceBodyPage(last.ID, last.CreatedAt, len(rows), len(ids), readSize)
 	return len(rows), len(ids), false, nil
 }
 
+// 只有整页无需写入时才扩大下一页的读取范围，最多读取 500 条。
+// 重新遇到正文时仍按写入上限截断，并从最后一条已处理记录继续。
+func (s *CleanupStage) advanceBodyPage(id int, at time.Time, scanned, processed, readSize int) {
+	s.CursorID, s.CursorTime, s.ReadSize = id, at, 0
+	if processed == 0 && scanned == readSize {
+		s.ReadSize = min(readSize*2, 500)
+	}
+}
+
 func (w *Worker) processUsageBatch(ctx context.Context, stage *CleanupStage, size int) (int, int, bool, error) {
-	rows, err := w.Ent.UsageLog.Query().Where(usagelog.CreatedAtLT(stage.CutoffTime)).Where(safeUsageLogs()...).
+	page, err := w.Ent.UsageLog.Query().Where(usagelog.CreatedAtLT(stage.CutoffTime)).
+		Modify(func(s *sql.Selector) { afterCheckpoint(s, stage, usagelog.FieldCreatedAt) }).
 		Order(ent.Asc(usagelog.FieldCreatedAt), ent.Asc(usagelog.FieldID)).Limit(size).
-		Select(biz.ArchivedUsageFields...).All(ctx)
-	if err != nil || len(rows) == 0 {
-		return 0, 0, len(rows) == 0, err
+		Select(usagelog.FieldID, usagelog.FieldCreatedAt).All(ctx)
+	if err != nil || len(page) == 0 {
+		return 0, 0, len(page) == 0, err
+	}
+	last := page[len(page)-1]
+	candidates := make([]int, len(page))
+	for i, row := range page {
+		candidates[i] = row.ID
+	}
+	rows, err := w.Ent.UsageLog.Query().Where(usagelog.IDIn(candidates...)).Where(safeUsageLogs()...).Select(biz.ArchivedUsageFields...).All(ctx)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if len(rows) == 0 {
+		stage.CursorID, stage.CursorTime = last.ID, last.CreatedAt
+		return len(page), 0, false, nil
 	}
 	ids, requestIDs := make([]int, len(rows)), make([]int, len(rows))
 	for i, row := range rows {
 		ids[i], requestIDs[i] = row.ID, row.RequestID
 	}
-	if err := biz.ArchiveRequestStatistics(ctx, w.Ent, requestIDs); err != nil {
+	ready, err := biz.ArchiveRequestStatisticsBatch(ctx, w.Ent, requestIDs, size)
+	if err != nil || !ready {
 		return 0, 0, false, err
 	}
 	if err := biz.ArchiveUsageStatistics(ctx, w.Ent, rows); err != nil {
 		return 0, 0, false, err
 	}
 	n, err := w.Ent.UsageLog.Delete().Where(usagelog.IDIn(ids...)).Exec(ctx)
-	return len(rows), n, false, err
+	stage.CursorID, stage.CursorTime = last.ID, last.CreatedAt
+	return len(page), n, false, err
 }
 
 func (w *Worker) processRequestBatch(ctx context.Context, stage *CleanupStage, size int) (int, int, bool, error) {
-	if stage.Table == trace.Table {
-		ids, err := w.Ent.Trace.Query().Where(trace.CreatedAtLT(stage.CutoffTime), trace.StatusNEQ(trace.StatusRetained), trace.Not(trace.HasRequests()), trace.Not(trace.HasThreadWith(thread.StatusEQ(thread.StatusRetained)))).Limit(size).IDs(ctx)
+	switch stage.Table {
+	case trace.Table:
+		q := w.Ent.Trace.Query().Where(trace.CreatedAtLT(stage.CutoffTime), trace.IDGT(stage.CursorID))
+		if stage.FromTime != nil {
+			q.Where(trace.CreatedAtGTE(*stage.FromTime))
+		}
+		rows, err := q.Order(ent.Asc(trace.FieldID)).Limit(size).Select(trace.FieldID, trace.FieldCreatedAt).All(ctx)
 		if err != nil {
 			return 0, 0, false, err
 		}
-		if len(ids) == 0 {
-			stage.Table = thread.Table
+		if len(rows) == 0 {
+			stage.Table, stage.CursorID, stage.CursorTime = thread.Table, 0, time.Time{}
 			return 0, 0, false, nil
 		}
-		n, err := w.Ent.Trace.Delete().Where(trace.IDIn(ids...)).Exec(ctx)
-		return len(ids), n, false, err
-	}
-	if stage.Table == thread.Table {
-		ids, err := w.Ent.Thread.Query().Where(thread.CreatedAtLT(stage.CutoffTime), thread.StatusNEQ(thread.StatusRetained), thread.Not(thread.HasTraces())).Limit(size).IDs(ctx)
-		if err != nil || len(ids) == 0 {
-			return 0, 0, len(ids) == 0, err
+		ids := make([]int, len(rows))
+		for i, row := range rows {
+			ids[i] = row.ID
 		}
-		n, err := w.Ent.Thread.Delete().Where(thread.IDIn(ids...)).Exec(ctx)
+		last := rows[len(rows)-1]
+		stage.CursorID, stage.CursorTime = last.ID, last.CreatedAt
+		n, err := w.Ent.Trace.Delete().Where(trace.IDIn(ids...), trace.StatusNEQ(trace.StatusRetained),
+			trace.Not(trace.HasRequests()), trace.Not(trace.HasThreadWith(thread.StatusEQ(thread.StatusRetained)))).Exec(ctx)
+		return len(ids), n, false, err
+	case thread.Table:
+		q := w.Ent.Thread.Query().Where(thread.CreatedAtLT(stage.CutoffTime), thread.IDGT(stage.CursorID))
+		if stage.FromTime != nil {
+			q.Where(thread.CreatedAtGTE(*stage.FromTime))
+		}
+		rows, err := q.Order(ent.Asc(thread.FieldID)).Limit(size).Select(thread.FieldID, thread.FieldCreatedAt).All(ctx)
+		if err != nil || len(rows) == 0 {
+			return 0, 0, len(rows) == 0, err
+		}
+		ids := make([]int, len(rows))
+		for i, row := range rows {
+			ids[i] = row.ID
+		}
+		last := rows[len(rows)-1]
+		stage.CursorID, stage.CursorTime = last.ID, last.CreatedAt
+		n, err := w.Ent.Thread.Delete().Where(thread.IDIn(ids...), thread.StatusNEQ(thread.StatusRetained), thread.Not(thread.HasTraces())).Exec(ctx)
 		return len(ids), n, false, err
 	}
-	// One request is finalized at a time; even a historical request with many
-	// attempts only removes at most size execution rows per transaction.
-	row, err := w.Ent.Request.Query().Where(request.CreatedAtLT(stage.CutoffTime)).Where(safeRequests()...).
-		Select(request.FieldID, request.FieldProjectID, request.FieldDataStorageID).
-		Order(ent.Asc(request.FieldCreatedAt), ent.Asc(request.FieldID)).First(ctx)
-	if ent.IsNotFound(err) {
-		stage.Table = trace.Table
-		return 0, 0, false, nil
-	}
+
+	page, err := w.requestPage(ctx, stage, size)
 	if err != nil {
 		return 0, 0, false, err
 	}
-	if err := biz.ArchiveRequestStatistics(ctx, w.Ent, []int{row.ID}); err != nil {
+	if len(page) == 0 {
+		stage.Table, stage.CursorID, stage.CursorTime = trace.Table, 0, time.Time{}
+		return 0, 0, false, nil
+	}
+	ids := make([]int, len(page))
+	for i, row := range page {
+		ids[i] = row.ID
+	}
+	rows, err := w.Ent.Request.Query().Where(request.IDIn(ids...)).Where(safeRequests()...).
+		Select(request.FieldID, request.FieldProjectID, request.FieldDataStorageID).All(ctx)
+	if err != nil {
 		return 0, 0, false, err
 	}
-	executions, err := w.Ent.RequestExecution.Query().Where(requestexecution.RequestIDEQ(row.ID), requestexecution.ProjectIDEQ(row.ProjectID)).
+	ids = ids[:0]
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	last := page[len(page)-1]
+	if len(rows) == 0 {
+		stage.CursorID, stage.CursorTime = last.ID, last.CreatedAt
+		return len(page), 0, false, nil
+	}
+	ready, err := biz.ArchiveRequestStatisticsBatch(ctx, w.Ent, ids, size)
+	if err != nil || !ready {
+		return 0, 0, false, err
+	}
+	// 一个请求可能有多次尝试。执行记录单独限量，删完前保持请求游标不变，下一批重新检查保护条件。
+	executions, err := w.Ent.RequestExecution.Query().Where(requestexecution.RequestIDIn(ids...)).
+		Modify(func(s *sql.Selector) {
+			r := sql.Table(request.Table).As("gc_parent")
+			s.Where(sql.Exists(sql.Dialect(s.Dialect()).Select(r.C("id")).From(r).Where(sql.And(
+				sql.ColumnsEQ(r.C("id"), s.C("request_id")), sql.ColumnsEQ(r.C("project_id"), s.C("project_id"))))))
+		}).
 		Select(requestexecution.FieldID, requestexecution.FieldRequestID, requestexecution.FieldProjectID, requestexecution.FieldDataStorageID).Limit(size).All(ctx)
 	if err != nil {
 		return 0, 0, false, err
 	}
 	cache := make(map[int]*ent.DataStorage)
 	if len(executions) > 0 {
-		ids := make([]int, len(executions))
+		executionIDs := make([]int, len(executions))
 		for i, execution := range executions {
 			if err := w.deleteExecutionObjects(ctx, execution, cache); err != nil {
 				return 0, 0, false, err
 			}
-			ids[i] = execution.ID
+			executionIDs[i] = execution.ID
 		}
-		n, err := w.Ent.RequestExecution.Delete().Where(requestexecution.IDIn(ids...)).Exec(ctx)
-		return len(ids), n, false, err
+		n, err := w.Ent.RequestExecution.Delete().Where(requestexecution.IDIn(executionIDs...)).Exec(ctx)
+		return len(executions), n, false, err
 	}
-	if err := w.deleteRequestObjects(ctx, row, cache); err != nil {
-		return 0, 0, false, err
+	for _, row := range rows {
+		if err := w.deleteRequestObjects(ctx, row, cache); err != nil {
+			return 0, 0, false, err
+		}
 	}
-	n, err := w.Ent.Request.Delete().Where(request.IDEQ(row.ID)).Exec(ctx)
-	return 1, n, false, err
+	n, err := w.Ent.Request.Delete().Where(request.IDIn(ids...)).Exec(ctx)
+	stage.CursorID, stage.CursorTime = last.ID, last.CreatedAt
+	return len(page), n, false, err
 }
 
 func (w *Worker) deleteExecutionObjects(ctx context.Context, row *ent.RequestExecution, cache map[int]*ent.DataStorage) error {

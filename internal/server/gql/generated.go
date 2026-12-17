@@ -965,25 +965,31 @@ type ComplexityRoot struct {
 	CleanupStage struct {
 		Completed      func(childComplexity int) int
 		CutoffTime     func(childComplexity int) int
+		DataTime       func(childComplexity int) int
 		EstimatedCount func(childComplexity int) int
+		FromTime       func(childComplexity int) int
 		ProcessedCount func(childComplexity int) int
+		Recheck        func(childComplexity int) int
 		ResourceType   func(childComplexity int) int
 		RetentionDays  func(childComplexity int) int
 		ScannedCount   func(childComplexity int) int
 	}
 
 	CleanupTask struct {
-		Automatic      func(childComplexity int) int
-		CreatedAt      func(childComplexity int) int
-		CurrentStage   func(childComplexity int) int
-		Error          func(childComplexity int) int
-		FinishedAt     func(childComplexity int) int
-		ID             func(childComplexity int) int
-		PauseRequested func(childComplexity int) int
-		Stages         func(childComplexity int) int
-		Status         func(childComplexity int) int
-		UpdatedAt      func(childComplexity int) int
-		WaitReason     func(childComplexity int) int
+		Automatic           func(childComplexity int) int
+		ConsecutiveTimeouts func(childComplexity int) int
+		CreatedAt           func(childComplexity int) int
+		CurrentStage        func(childComplexity int) int
+		EffectiveBatchSize  func(childComplexity int) int
+		Error               func(childComplexity int) int
+		FinishedAt          func(childComplexity int) int
+		ID                  func(childComplexity int) int
+		LastSuccessAt       func(childComplexity int) int
+		PauseRequested      func(childComplexity int) int
+		Stages              func(childComplexity int) int
+		Status              func(childComplexity int) int
+		UpdatedAt           func(childComplexity int) int
+		WaitReason          func(childComplexity int) int
 	}
 
 	ClearCachePayload struct {
@@ -7798,18 +7804,36 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.CleanupStage.CutoffTime(childComplexity), true
+	case "CleanupStage.dataTime":
+		if e.complexity.CleanupStage.DataTime == nil {
+			break
+		}
+
+		return e.complexity.CleanupStage.DataTime(childComplexity), true
 	case "CleanupStage.estimatedCount":
 		if e.complexity.CleanupStage.EstimatedCount == nil {
 			break
 		}
 
 		return e.complexity.CleanupStage.EstimatedCount(childComplexity), true
+	case "CleanupStage.fromTime":
+		if e.complexity.CleanupStage.FromTime == nil {
+			break
+		}
+
+		return e.complexity.CleanupStage.FromTime(childComplexity), true
 	case "CleanupStage.processedCount":
 		if e.complexity.CleanupStage.ProcessedCount == nil {
 			break
 		}
 
 		return e.complexity.CleanupStage.ProcessedCount(childComplexity), true
+	case "CleanupStage.recheck":
+		if e.complexity.CleanupStage.Recheck == nil {
+			break
+		}
+
+		return e.complexity.CleanupStage.Recheck(childComplexity), true
 	case "CleanupStage.resourceType":
 		if e.complexity.CleanupStage.ResourceType == nil {
 			break
@@ -7835,6 +7859,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.CleanupTask.Automatic(childComplexity), true
+	case "CleanupTask.consecutiveTimeouts":
+		if e.complexity.CleanupTask.ConsecutiveTimeouts == nil {
+			break
+		}
+
+		return e.complexity.CleanupTask.ConsecutiveTimeouts(childComplexity), true
 	case "CleanupTask.createdAt":
 		if e.complexity.CleanupTask.CreatedAt == nil {
 			break
@@ -7847,6 +7877,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.CleanupTask.CurrentStage(childComplexity), true
+	case "CleanupTask.effectiveBatchSize":
+		if e.complexity.CleanupTask.EffectiveBatchSize == nil {
+			break
+		}
+
+		return e.complexity.CleanupTask.EffectiveBatchSize(childComplexity), true
 	case "CleanupTask.error":
 		if e.complexity.CleanupTask.Error == nil {
 			break
@@ -7865,6 +7901,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.CleanupTask.ID(childComplexity), true
+	case "CleanupTask.lastSuccessAt":
+		if e.complexity.CleanupTask.LastSuccessAt == nil {
+			break
+		}
+
+		return e.complexity.CleanupTask.LastSuccessAt(childComplexity), true
 	case "CleanupTask.pauseRequested":
 		if e.complexity.CleanupTask.PauseRequested == nil {
 			break
@@ -44678,6 +44720,93 @@ func (ec *executionContext) fieldContext_CleanupStage_cutoffTime(_ context.Conte
 	return fc, nil
 }
 
+func (ec *executionContext) _CleanupStage_fromTime(ctx context.Context, field graphql.CollectedField, obj *gc.CleanupStage) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_CleanupStage_fromTime,
+		func(ctx context.Context) (any, error) {
+			return obj.FromTime, nil
+		},
+		nil,
+		ec.marshalOTime2ᚖtimeᚐTime,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_CleanupStage_fromTime(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "CleanupStage",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Time does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _CleanupStage_dataTime(ctx context.Context, field graphql.CollectedField, obj *gc.CleanupStage) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_CleanupStage_dataTime,
+		func(ctx context.Context) (any, error) {
+			return obj.DataTime(), nil
+		},
+		nil,
+		ec.marshalOTime2ᚖtimeᚐTime,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_CleanupStage_dataTime(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "CleanupStage",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Time does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _CleanupStage_recheck(ctx context.Context, field graphql.CollectedField, obj *gc.CleanupStage) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_CleanupStage_recheck,
+		func(ctx context.Context) (any, error) {
+			return obj.Recheck, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_CleanupStage_recheck(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "CleanupStage",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _CleanupStage_estimatedCount(ctx context.Context, field graphql.CollectedField, obj *gc.CleanupStage) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -45056,6 +45185,12 @@ func (ec *executionContext) fieldContext_CleanupTask_stages(_ context.Context, f
 				return ec.fieldContext_CleanupStage_retentionDays(ctx, field)
 			case "cutoffTime":
 				return ec.fieldContext_CleanupStage_cutoffTime(ctx, field)
+			case "fromTime":
+				return ec.fieldContext_CleanupStage_fromTime(ctx, field)
+			case "dataTime":
+				return ec.fieldContext_CleanupStage_dataTime(ctx, field)
+			case "recheck":
+				return ec.fieldContext_CleanupStage_recheck(ctx, field)
 			case "estimatedCount":
 				return ec.fieldContext_CleanupStage_estimatedCount(ctx, field)
 			case "scannedCount":
@@ -45124,6 +45259,93 @@ func (ec *executionContext) fieldContext_CleanupTask_waitReason(_ context.Contex
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _CleanupTask_lastSuccessAt(ctx context.Context, field graphql.CollectedField, obj *gc.CleanupTask) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_CleanupTask_lastSuccessAt,
+		func(ctx context.Context) (any, error) {
+			return obj.LastSuccessAt, nil
+		},
+		nil,
+		ec.marshalOTime2ᚖtimeᚐTime,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_CleanupTask_lastSuccessAt(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "CleanupTask",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Time does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _CleanupTask_effectiveBatchSize(ctx context.Context, field graphql.CollectedField, obj *gc.CleanupTask) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_CleanupTask_effectiveBatchSize,
+		func(ctx context.Context) (any, error) {
+			return obj.EffectiveBatchSize(), nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_CleanupTask_effectiveBatchSize(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "CleanupTask",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _CleanupTask_consecutiveTimeouts(ctx context.Context, field graphql.CollectedField, obj *gc.CleanupTask) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_CleanupTask_consecutiveTimeouts,
+		func(ctx context.Context) (any, error) {
+			return obj.ConsecutiveTimeouts, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_CleanupTask_consecutiveTimeouts(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "CleanupTask",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
 		},
 	}
 	return fc, nil
@@ -64522,6 +64744,12 @@ func (ec *executionContext) fieldContext_Mutation_startCleanupTask(ctx context.C
 				return ec.fieldContext_CleanupTask_error(ctx, field)
 			case "waitReason":
 				return ec.fieldContext_CleanupTask_waitReason(ctx, field)
+			case "lastSuccessAt":
+				return ec.fieldContext_CleanupTask_lastSuccessAt(ctx, field)
+			case "effectiveBatchSize":
+				return ec.fieldContext_CleanupTask_effectiveBatchSize(ctx, field)
+			case "consecutiveTimeouts":
+				return ec.fieldContext_CleanupTask_consecutiveTimeouts(ctx, field)
 			}
 			return nil, fmt.Errorf("no field named %q was found under type CleanupTask", field.Name)
 		},
@@ -64587,6 +64815,12 @@ func (ec *executionContext) fieldContext_Mutation_setCleanupTaskPaused(ctx conte
 				return ec.fieldContext_CleanupTask_error(ctx, field)
 			case "waitReason":
 				return ec.fieldContext_CleanupTask_waitReason(ctx, field)
+			case "lastSuccessAt":
+				return ec.fieldContext_CleanupTask_lastSuccessAt(ctx, field)
+			case "effectiveBatchSize":
+				return ec.fieldContext_CleanupTask_effectiveBatchSize(ctx, field)
+			case "consecutiveTimeouts":
+				return ec.fieldContext_CleanupTask_consecutiveTimeouts(ctx, field)
 			}
 			return nil, fmt.Errorf("no field named %q was found under type CleanupTask", field.Name)
 		},
@@ -79779,6 +80013,12 @@ func (ec *executionContext) fieldContext_Query_cleanupTask(_ context.Context, fi
 				return ec.fieldContext_CleanupTask_error(ctx, field)
 			case "waitReason":
 				return ec.fieldContext_CleanupTask_waitReason(ctx, field)
+			case "lastSuccessAt":
+				return ec.fieldContext_CleanupTask_lastSuccessAt(ctx, field)
+			case "effectiveBatchSize":
+				return ec.fieldContext_CleanupTask_effectiveBatchSize(ctx, field)
+			case "consecutiveTimeouts":
+				return ec.fieldContext_CleanupTask_consecutiveTimeouts(ctx, field)
 			}
 			return nil, fmt.Errorf("no field named %q was found under type CleanupTask", field.Name)
 		},
@@ -151247,6 +151487,15 @@ func (ec *executionContext) _CleanupStage(ctx context.Context, sel ast.Selection
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "fromTime":
+			out.Values[i] = ec._CleanupStage_fromTime(ctx, field, obj)
+		case "dataTime":
+			out.Values[i] = ec._CleanupStage_dataTime(ctx, field, obj)
+		case "recheck":
+			out.Values[i] = ec._CleanupStage_recheck(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "estimatedCount":
 			out.Values[i] = ec._CleanupStage_estimatedCount(ctx, field, obj)
 		case "scannedCount":
@@ -151347,6 +151596,18 @@ func (ec *executionContext) _CleanupTask(ctx context.Context, sel ast.SelectionS
 			}
 		case "waitReason":
 			out.Values[i] = ec._CleanupTask_waitReason(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "lastSuccessAt":
+			out.Values[i] = ec._CleanupTask_lastSuccessAt(ctx, field, obj)
+		case "effectiveBatchSize":
+			out.Values[i] = ec._CleanupTask_effectiveBatchSize(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "consecutiveTimeouts":
+			out.Values[i] = ec._CleanupTask_consecutiveTimeouts(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}

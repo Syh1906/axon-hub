@@ -5,14 +5,19 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"entgo.io/ent/dialect/sql"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/system"
 )
 
 const cleanupTaskKey = "maintenance_cleanup_task_v1"
 
-func readCleanupTask(ctx context.Context, client *ent.Client) (*CleanupTask, string, error) {
-	row, err := client.System.Query().Where(system.KeyEQ(cleanupTaskKey)).Only(ctx)
+func readCleanupTask(ctx context.Context, client *ent.Client, lock bool) (*CleanupTask, string, error) {
+	q := client.System.Query().Where(system.KeyEQ(cleanupTaskKey)).Select(system.FieldValue)
+	if lock {
+		q.Unique(false).Modify(func(s *sql.Selector) { s.ForUpdate() })
+	}
+	row, err := q.Only(ctx)
 	if ent.IsNotFound(err) {
 		return nil, "", nil
 	}

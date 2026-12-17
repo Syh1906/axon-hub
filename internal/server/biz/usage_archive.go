@@ -77,14 +77,22 @@ func excludeArchivedRequests(s *sql.Selector) {
 }
 
 func ArchiveRequestStatistics(ctx context.Context, client *ent.Client, requestIDs []int) error {
+	_, err := ArchiveRequestStatisticsBatch(ctx, client, requestIDs, 0)
+	return err
+}
+
+// ArchiveRequestStatisticsBatch 在调用方事务内先归档执行统计，再保存请求统计。
+// executionLimit 为 0 时一次归档全部执行。返回 false 时须保留明细和游标，下批继续。
+func ArchiveRequestStatisticsBatch(ctx context.Context, client *ent.Client, requestIDs []int, executionLimit int) (bool, error) {
 	if len(requestIDs) == 0 {
-		return nil
+		return true, nil
 	}
-	if err := archiveExecutionStatistics(ctx, client, requestIDs); err != nil {
-		return err
+	ready, err := archiveExecutionStatistics(ctx, client, requestIDs, executionLimit)
+	if err != nil || !ready {
+		return false, err
 	}
 	var rows []archivedRequestFacts
-	err := client.Request.Query().Where(request.IDIn(requestIDs...)).Modify(func(q *sql.Selector) {
+	err = client.Request.Query().Where(request.IDIn(requestIDs...)).Modify(func(q *sql.Selector) {
 		excludeArchivedRequests(q)
 		u, execution := joinConsumption(q, 0, nil, time.Now())
 		// Restrict the usage aggregation itself, not only its outer join.
@@ -109,7 +117,7 @@ func ArchiveRequestStatistics(ctx context.Context, client *ent.Client, requestID
 			sql.As("COALESCE(("+speed+"),0)", "speed_sum"), sql.As("CASE WHEN ("+speed+") IS NULL THEN 0 ELSE 1 END", "speed_count"))
 	}).Scan(ctx, &rows)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, row := range rows {
 		err := client.UsageArchive.Create().SetKind(usagearchive.KindRequest).SetRestoreRef(objects.UsageRestoreRef(row.RestoreRef, "request", row.ProjectID, row.ID, row.CreatedAt)).SetSourceID(row.ID).SetRequestID(row.ID).
@@ -123,8 +131,8 @@ func ArchiveRequestStatistics(ctx context.Context, client *ent.Client, requestID
 			SetFirstTokenSum(row.FirstTokenSum).SetFirstTokenCount(row.FirstTokenCount).SetSpeedSum(row.SpeedSum).SetSpeedCount(row.SpeedCount).
 			OnConflict(sql.ConflictColumns(usagearchive.FieldKind, usagearchive.FieldSourceID)).DoNothing().Exec(ctx)
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return true, nil
 }

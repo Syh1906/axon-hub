@@ -12,7 +12,7 @@ import (
 	"github.com/looplj/axonhub/internal/pkg/usageanalytics"
 )
 
-func archiveExecutionStatistics(ctx context.Context, client *ent.Client, requestIDs []int) error {
+func archiveExecutionStatistics(ctx context.Context, client *ent.Client, requestIDs []int, limit int) (bool, error) {
 	var rows []struct {
 		ID         int       `json:"id"`
 		RequestID  int       `json:"request_id"`
@@ -26,13 +26,20 @@ func archiveExecutionStatistics(ctx context.Context, client *ent.Client, request
 	}
 	err := client.RequestExecution.Query().Where(requestexecution.RequestIDIn(requestIDs...), requestexecution.StatusIn("completed", "failed", "canceled")).Modify(func(q *sql.Selector) {
 		excludeArchivedExecutions(q)
+		if limit > 0 {
+			q.Limit(limit + 1)
+		}
 		outcome, first, speed := channelAttemptExpressions(q)
 		q.Select(q.C("id"), q.C("request_id"), q.C("project_id"), q.C("channel_id"), q.C("created_at"),
 			sql.As("COALESCE(NULLIF(TRIM("+q.C("model_id")+"), ''), "+sql.Table(request.Table).As("attempt_request").C("model_id")+")", "model"),
 			sql.As(outcome, "outcome"), sql.As(first, "first_token"), sql.As(speed, "speed"))
 	}).Scan(ctx, &rows)
 	if err != nil {
-		return err
+		return false, err
+	}
+	more := limit > 0 && len(rows) > limit
+	if more {
+		rows = rows[:limit]
 	}
 	for _, row := range rows {
 		create := client.UsageArchive.Create().SetKind(usagearchive.KindExecution).SetSourceID(row.ID).SetRequestID(row.RequestID).
@@ -48,8 +55,8 @@ func archiveExecutionStatistics(ctx context.Context, client *ent.Client, request
 			create.SetSpeedCount(1).SetSpeedSum(*row.Speed)
 		}
 		if err := create.OnConflict(sql.ConflictColumns(usagearchive.FieldKind, usagearchive.FieldSourceID)).DoNothing().Exec(ctx); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return !more, nil
 }

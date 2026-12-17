@@ -728,6 +728,9 @@ fork 改动，由用户决定。
 
 ### 后台清理与长期存储维护
 
+- 后台清理超时修复（未发布）。`internal/server/gc/` 先按时间和编号分页，再核验当前批次的保护条件。批次超时会缩小批量，连续超时或长期无进展会自动暂停。`internal/server/biz/usage_archive_execution.go` 分批归档执行统计，归档齐全后才能删除请求或用量明细。各类别完成后在原任务中保存扫描范围，自动任务优先处理新到期数据，再轮流补查历史。沿用原任务键和现有索引，无需数据库迁移。
+- 合并上游时核对 `maintenance.graphql` 和存储策略进度卡片的字段，复验同时间分页、整页受保护、超时回滚与恢复、增量边界和历史补查。设置隔离测试库的 `AXONHUB_TEST_PG_DSN` 后运行 `TestCleanupDeepPagesPostgres`，检查深分页和关联保护查询的实际访问行数。运行规则见下方中英文维护手册。
+
 - 图片数字摘要（已随 `.syh.14` 发布）：开启请求正文保存时，按接入与渠道日志实际保存的正文，分别在原有标记中保存图片次数、内嵌次数、编码总字节和最大单图编码字节；HTTP 续聊恢复的历史也计入，不等同于本轮上传量。不保存内容／地址／文件 ID，不扩大缓存。超过 5 MiB 或正文过期后摘要仍可由正文接口读取；随正文标记清理，不能等同于 5 分钟期限。旧 marker 的可选字段兼容，无迁移。代码与回归：`request_payload_summary.go`、`request_payload_summary_test.go`；中英文存储手册同步，前端未新增展示。
 
 - 正文短缓存（未发布）：新请求／响应／分片使用有期限、大小、容量和数量限制的 gzip 缓存，Responses 续聊与调试副本分开。实现为 `internal/pkg/payloadcache/`、`internal/server/biz/request_payload.go`；开关、旧正文和二进制资源边界见下列中英手册。仅改变新增留存，不自动清理历史正文或缩小数据库文件。无新增 data migration，既有正文保持可读；定向回归和独立审查记录见[本阶段汇总](../.agent/summary/request-stage-review-20261101.md)。
