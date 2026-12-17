@@ -368,7 +368,7 @@ func convertLLMMessageToGeminiContent(msg *llm.Message) *Content {
 		for _, part := range msg.Content.MultipleContent {
 			switch part.Type {
 			case "text":
-				if part.Text != nil {
+				if part.Text != nil && *part.Text != "" {
 					p := &Part{Text: *part.Text}
 					parts = append(parts, p)
 					lastPart = p
@@ -547,96 +547,10 @@ func isPreviousContentToolResponse(contents []*Content) bool {
 // convertGeminiToLLMResponse converts Gemini GenerateContentResponse to unified Response.
 // When isStream is true, it sets Delta instead of Message in choices.
 func convertGeminiToLLMResponse(geminiResp *GenerateContentResponse, isStream bool) *llm.Response {
-	resp, _ := convertGeminiToLLMResponseWithState(geminiResp, isStream, 0)
-	return resp
+	return convertGeminiToLLMResponseWithState(geminiResp, isStream, &streamState{})
 }
 
-// TransformerMetadataKeyGroundingMetadata is the key for storing GroundingMetadata in TransformerMetadata.
-const TransformerMetadataKeyGroundingMetadata = "gemini_grounding_metadata"
-
-func deriveGeminiAnnotations(candidate *Candidate) []llm.Annotation {
-	if candidate == nil {
-		return nil
-	}
-
-	if candidate.CitationMetadata != nil && len(candidate.CitationMetadata.Citations) > 0 {
-		annotations := make([]llm.Annotation, 0, len(candidate.CitationMetadata.Citations))
-		for _, citation := range candidate.CitationMetadata.Citations {
-			if citation == nil {
-				continue
-			}
-
-			annotations = append(annotations, llm.Annotation{
-				Type:       "url_citation",
-				StartIndex: lo.ToPtr(citation.StartIndex),
-				EndIndex:   lo.ToPtr(citation.EndIndex),
-				URLCitation: &llm.URLCitation{
-					URL:   citation.URI,
-					Title: citation.Title,
-				},
-			})
-		}
-
-		if len(annotations) > 0 {
-			return annotations
-		}
-	}
-
-	if candidate.GroundingMetadata == nil {
-		return nil
-	}
-
-	annotations := make([]llm.Annotation, 0)
-	for _, support := range candidate.GroundingMetadata.GroundingSupports {
-		if support == nil || support.Segment == nil {
-			continue
-		}
-
-		for _, idx := range support.GroundingChunkIndices {
-			if idx < 0 || int(idx) >= len(candidate.GroundingMetadata.GroundingChunks) {
-				continue
-			}
-
-			chunk := candidate.GroundingMetadata.GroundingChunks[idx]
-			if chunk == nil {
-				continue
-			}
-
-			url := ""
-			title := ""
-			switch {
-			case chunk.Web != nil:
-				url = chunk.Web.URI
-				title = chunk.Web.Title
-			case chunk.RetrievedContext != nil:
-				url = chunk.RetrievedContext.URI
-				title = chunk.RetrievedContext.Title
-			default:
-				continue
-			}
-
-			annotations = append(annotations, llm.Annotation{
-				Type:       "url_citation",
-				StartIndex: lo.ToPtr(int64(support.Segment.StartIndex)),
-				EndIndex:   lo.ToPtr(int64(support.Segment.EndIndex)),
-				URLCitation: &llm.URLCitation{
-					URL:   url,
-					Title: title,
-				},
-			})
-		}
-	}
-
-	if len(annotations) == 0 {
-		return nil
-	}
-
-	return annotations
-}
-
-// convertGeminiToLLMResponseWithState converts Gemini response with tool call index tracking.
-// Returns the response and the next tool call index to use.
-func convertGeminiToLLMResponseWithState(geminiResp *GenerateContentResponse, isStream bool, toolCallIndexOffset int) (*llm.Response, int) {
+func convertGeminiToLLMResponseWithState(geminiResp *GenerateContentResponse, isStream bool, state *streamState) *llm.Response {
 	resp := &llm.Response{
 		ID:          geminiResp.ResponseID,
 		Model:       geminiResp.ModelVersion,
@@ -657,49 +571,31 @@ func convertGeminiToLLMResponseWithState(geminiResp *GenerateContentResponse, is
 		resp.ID = "chatcmpl-" + uuid.New().String()
 	}
 
-	// Convert candidates to choices
-	choices := make([]llm.Choice, 0, len(geminiResp.Candidates))
-	nextToolCallIndex := toolCallIndexOffset
-
+	resp.Choices = make([]llm.Choice, 0, len(geminiResp.Candidates))
 	for _, candidate := range geminiResp.Candidates {
-		var choice llm.Choice
-
-		choice, nextToolCallIndex = convertGeminiCandidateToLLMChoiceWithState(candidate, isStream, nextToolCallIndex)
-
-		// Store GroundingMetadata in Choice.TransformerMetadata if present
-		if candidate.GroundingMetadata != nil {
-			if choice.TransformerMetadata == nil {
-				choice.TransformerMetadata = map[string]any{}
-			}
-
-			choice.TransformerMetadata[TransformerMetadataKeyGroundingMetadata] = candidate.GroundingMetadata
-		}
-
-		choices = append(choices, choice)
+		choice := convertGeminiCandidateToLLMChoiceWithState(candidate, isStream, state)
+		resp.Choices = append(resp.Choices, choice)
 	}
-
-	resp.Choices = choices
 	resp.Usage = convertToLLMUsage(geminiResp.UsageMetadata)
-
-	return resp, nextToolCallIndex
+	return resp
 }
 
-// convertGeminiCandidateToLLMChoiceWithState converts a Gemini Candidate to an LLM Choice with tool call index tracking.
-// Returns the choice and the next tool call index to use.
-func convertGeminiCandidateToLLMChoiceWithState(candidate *Candidate, isStream bool, toolCallIndexOffset int) (llm.Choice, int) {
-	choice := llm.Choice{
-		Index: int(candidate.Index),
+func convertGeminiCandidateToLLMChoiceWithState(candidate *Candidate, isStream bool, state *streamState) llm.Choice {
+	choice := llm.Choice{Index: int(candidate.Index)}
+	hasCitations := candidate.CitationMetadata != nil || candidate.GroundingMetadata != nil
+	if hasCitations {
+		choice.TransformerMetadata = make(map[string]any)
+		if candidate.GroundingMetadata != nil {
+			choice.TransformerMetadata[TransformerMetadataKeyGroundingMetadata] = candidate.GroundingMetadata
+		}
+		if candidate.CitationMetadata != nil {
+			choice.TransformerMetadata[citationMetadataKey] = candidate.CitationMetadata
+		}
 	}
 
-	var hasToolCall bool
-
-	nextToolCallIndex := toolCallIndexOffset
-
+	var msg *llm.Message
 	if candidate.Content != nil {
-		msg := &llm.Message{
-			Role: "assistant",
-		}
-
+		msg = &llm.Message{Role: "assistant"}
 		var (
 			contentParts     []llm.MessageContentPart
 			toolCalls        []llm.ToolCall
@@ -746,9 +642,12 @@ func convertGeminiCandidateToLLMChoiceWithState(candidate *Candidate, isStream b
 				contentParts = append(contentParts, convertFileDataToLLMPart(part.FileData))
 
 			case part.FunctionCall != nil:
-				argsJSON, _ := json.Marshal(part.FunctionCall.Args)
+				argsJSON := []byte("{}")
+				if part.FunctionCall.Args != nil {
+					argsJSON, _ = json.Marshal(part.FunctionCall.Args)
+				}
 				tc := llm.ToolCall{
-					Index: nextToolCallIndex,
+					Index: state.toolCallIndex,
 					ID:    part.FunctionCall.ID,
 					Type:  "function",
 					Function: llm.FunctionCall{
@@ -763,17 +662,21 @@ func convertGeminiCandidateToLLMChoiceWithState(candidate *Candidate, isStream b
 
 				setOutboundToolCallThoughtSignature(&tc, part.ThoughtSignature)
 				toolCalls = append(toolCalls, tc)
-				nextToolCallIndex++
+				state.toolCallIndex++
 			}
 		}
 
 		// Keep content part order; signatures refer to these exact positions.
 		if len(contentParts) > 0 && !needsNativePartLayout(candidate.Content.Parts) && lo.EveryBy(contentParts, func(part llm.MessageContentPart) bool { return part.Type == "text" }) {
-			text := ""
+			var text strings.Builder
 			for _, part := range contentParts {
-				text += lo.FromPtr(part.Text)
+				text.WriteString(lo.FromPtr(part.Text))
+				if len(contentParts) > 1 {
+					// Chat 使用合并后的文本，Gemini 后续引用仍然需要原始分段。
+					msg.GeminiParts = append(msg.GeminiParts, llm.GeminiPartRef{Kind: "text_end", Index: text.Len()})
+				}
 			}
-			msg.Content = llm.MessageContent{Content: lo.ToPtr(text)}
+			msg.Content = llm.MessageContent{Content: lo.ToPtr(text.String())}
 		} else if len(contentParts) == 1 && contentParts[0].Type == "text" {
 			msg.Content = llm.MessageContent{Content: contentParts[0].Text}
 		} else if len(contentParts) > 0 {
@@ -782,34 +685,28 @@ func convertGeminiCandidateToLLMChoiceWithState(candidate *Candidate, isStream b
 			}
 		}
 
-		// Set tool calls
-		if len(toolCalls) > 0 {
-			hasToolCall = true
-			msg.ToolCalls = toolCalls
-		}
-
-		// Set reasoning content
+		msg.ToolCalls = toolCalls
 		if reasoningContent != "" {
 			msg.ReasoningContent = &reasoningContent
 		}
 		captureNativeParts(msg, candidate.Content.Parts)
-
-		if annotations := deriveGeminiAnnotations(candidate); len(annotations) > 0 {
-			msg.Annotations = annotations
-		}
-
-		// Set Delta for streaming, Message for non-streaming
-		if isStream {
-			choice.Delta = msg
-		} else {
-			choice.Message = msg
-		}
 	}
 
-	// Convert finish reason
-	choice.FinishReason = convertGeminiFinishReasonToLLM(candidate.FinishReason, hasToolCall)
-
-	return choice, nextToolCallIndex
+	if hasCitations || (isStream && candidate.Content != nil) {
+		if annotations := state.trackCitations(candidate); len(annotations) > 0 {
+			if msg == nil {
+				msg = &llm.Message{Role: "assistant"}
+			}
+			msg.Annotations = annotations
+		}
+	}
+	if isStream {
+		choice.Delta = msg
+	} else {
+		choice.Message = msg
+	}
+	choice.FinishReason = convertGeminiFinishReasonToLLM(candidate.FinishReason, msg != nil && len(msg.ToolCalls) > 0)
+	return choice
 }
 
 // extractJSONSchema extracts the inner "schema" field from an OpenAI json_schema object.

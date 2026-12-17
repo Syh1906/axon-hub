@@ -3,6 +3,9 @@
 ## OMP 模型发现与 Gemini 协议兼容
 
 - [模型发现](../internal/server/api/model_discovery.go)沿用当前项目和密钥的可见模型、别名及渠道映射。同步 [ChouUn 4106842f](https://github.com/ChouUn/axon-hub/commit/4106842f) 时，核对 [OpenAI 默认列表和字段选择](zh/api-reference/openai-api.md#默认模型列表)、[Messages 全量请求头和游标优先级](zh/api-reference/anthropic-api.md#支持的端点)、[Contents 的两条发现路径](zh/api-reference/gemini-api.md#支持的端点)。保留原生分页、Gemini 原生列表和 OpenAI 单模型详情的默认行为。
+- [Gemini 流式转换](../llm/transformer/gemini/inbound_stream.go)按候选处理独立结束帧和用量。`tool_calls` 结束时无参数调用发送空对象，截断参数报错。核对 [ChouUn 9d6e6c33](https://github.com/ChouUn/axon-hub/commit/9d6e6c33) 和 [looplj f1e20434](https://github.com/looplj/axonhub/commit/f1e20434) 时，保留原生分片顺序、独立签名以及 Chat 同帧的引用、结束原因和用量。
+- [引用转换](../llm/transformer/gemini/citations.go)和[增量聚合](../llm/transformer/gemini/aggregator.go)兼容 [ChouUn 7d68fb0b](https://github.com/ChouUn/axon-hub/commit/7d68fb0b) 和 [f3329a5e](https://github.com/ChouUn/axon-hub/commit/f3329a5e)。核对中文偏移、多段正文、同网址不同区间和非连续候选编号。用[流式集成测试](../internal/server/orchestrator/orchestrator_streaming_test.go)检查客户端、请求记录和渠道执行记录。
+- 转换请求时核对 [零思考预算](https://github.com/looplj/axonhub/commit/f2a04f0a)、[工具参数的字符串整数](https://github.com/looplj/axonhub/commit/a4f0765a)、[嵌套 additionalProperties](https://github.com/looplj/axonhub/commit/7c77b0b6) 和 [Gemini、Anthropic 空文本块](https://github.com/looplj/axonhub/commit/e3822d40)。两处 `xjson` 的子 Schema 遍历规则需保持一致。
 
 ## New API 的 Gemini 流中断结算
 

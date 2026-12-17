@@ -457,7 +457,213 @@ func TestInboundTransformer_TransformStream_FinishOnlyChunkWithReasoningSignatur
 	require.Len(t, finishResp.Candidates, 1)
 	require.Equal(t, "STOP", finishResp.Candidates[0].FinishReason)
 	require.NotNil(t, finishResp.Candidates[0].Content)
-	require.Empty(t, finishResp.Candidates[0].Content.Parts)
+	require.Len(t, finishResp.Candidates[0].Content.Parts, 1)
+	require.Equal(t, "finish_only_signature", finishResp.Candidates[0].Content.Parts[0].ThoughtSignature)
+}
+
+func TestGeminiStreamToolFinish(t *testing.T) {
+	for _, tc := range []struct {
+		name, args, finish string
+		delta              *llm.Message
+		invalid            bool
+	}{
+		{"no arguments", "", "tool_calls", nil, false},
+		{"truncated", `{"path":"partial`, "tool_calls", nil, true},
+		{"truncated with empty delta", `{"path":"partial`, "tool_calls", &llm.Message{}, true},
+		{"length", `{"path":"partial`, "length", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := llm.ToolCall{Index: 1, Function: llm.FunctionCall{Name: "lookup", Arguments: tc.args}}
+			wire, err := NewInboundTransformer().TransformStream(t.Context(), streams.SliceStream([]*llm.Response{
+				{Choices: []llm.Choice{{Delta: &llm.Message{ToolCalls: []llm.ToolCall{call}}, FinishReason: lo.ToPtr("")}}},
+				{Choices: []llm.Choice{{Delta: tc.delta, FinishReason: &tc.finish}}, Usage: &llm.Usage{TotalTokens: 15}},
+			}))
+			require.NoError(t, err)
+			defer wire.Close()
+			if tc.invalid {
+				require.False(t, wire.Next())
+				require.ErrorContains(t, wire.Err(), "invalid tool call arguments")
+				require.NotContains(t, wire.Err().Error(), "partial")
+				return
+			}
+			events, err := streams.All(wire)
+			require.NoError(t, err)
+			require.Len(t, events, 1)
+			var resp GenerateContentResponse
+			require.NoError(t, json.Unmarshal(events[0].Data, &resp))
+			require.EqualValues(t, 15, resp.UsageMetadata.TotalTokenCount)
+			candidate := resp.Candidates[0]
+			if tc.finish == "length" {
+				require.Equal(t, "MAX_TOKENS", candidate.FinishReason)
+				require.Nil(t, candidate.Content)
+				return
+			}
+			require.Equal(t, "STOP", candidate.FinishReason)
+			require.NotNil(t, candidate.Content)
+			require.Len(t, candidate.Content.Parts, 1)
+			require.Equal(t, &FunctionCall{Name: "lookup", Args: map[string]any{}}, candidate.Content.Parts[0].FunctionCall)
+		})
+	}
+}
+
+func TestGeminiIndependentCitationFrames(t *testing.T) {
+	events := []*httpclient.StreamEvent{
+		{Data: []byte(`{"candidates":[{"index":3,"content":{"parts":[{"text":"你好"}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"index":3,"content":{"parts":[{"text":"ABC"}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"index":3,"citationMetadata":{"citationSources":[{"uri":"https://example.org","startIndex":6,"endIndex":9}]},
+			"groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://example.org","title":"Title"}}],
+			"groundingSupports":[{"segment":{"startIndex":6,"endIndex":9},"groundingChunkIndices":[0]}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"index":3,"citationMetadata":{"citations":[{"uri":"https://example.org","endIndex":2,"publicationDate":{"year":2024}}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"index":3,"citationMetadata":{"citationSources":[{"uri":"https://example.org","startIndex":6,"endIndex":9},{"uri":"https://example.org","endIndex":6}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"index":3,"finishReason":"STOP"}]}`)},
+	}
+	unified, err := (&OutboundTransformer{}).TransformStream(t.Context(), nil, streams.SliceStream(events))
+	require.NoError(t, err)
+	defer unified.Close()
+	chunks, err := streams.All(unified)
+	require.NoError(t, err)
+	require.Len(t, chunks, len(events)+1)
+	msg := chunks[2].Choices[0].Delta
+	require.NotNil(t, msg)
+	require.Len(t, msg.Annotations, 1)
+	require.Equal(t, "Title", msg.Annotations[0].URLCitation.Title)
+	require.EqualValues(t, 2, *msg.Annotations[0].StartIndex)
+	require.EqualValues(t, 5, *msg.Annotations[0].EndIndex)
+	require.EqualValues(t, 2, *chunks[3].Choices[0].Delta.Annotations[0].EndIndex)
+
+	wire, err := NewInboundTransformer().TransformStream(t.Context(), streams.SliceStream(chunks))
+	require.NoError(t, err)
+	defer wire.Close()
+	roundTrip, err := streams.All(wire)
+	require.NoError(t, err)
+	require.Len(t, roundTrip, len(events))
+	var standalone GenerateContentResponse
+	require.NoError(t, json.Unmarshal(roundTrip[2].Data, &standalone))
+	require.Nil(t, standalone.Candidates[0].Content)
+	require.NotNil(t, standalone.Candidates[0].GroundingMetadata)
+	require.EqualValues(t, 6, standalone.Candidates[0].CitationMetadata.CitationSources[0].StartIndex)
+
+	agg := NewStreamAggregation()
+	for _, event := range roundTrip[:5] {
+		agg.Add(t.Context(), event)
+	}
+	body, meta, err := agg.Result()
+	require.NoError(t, err)
+	require.False(t, meta.Completed)
+	var partial GenerateContentResponse
+	require.NoError(t, json.Unmarshal(body, &partial))
+	require.Len(t, partial.Candidates, 1)
+	c := partial.Candidates[0]
+	require.NotNil(t, c)
+	require.EqualValues(t, 3, c.Index)
+	require.Empty(t, c.FinishReason)
+	require.Equal(t, "你好ABC", c.Content.Parts[0].Text)
+	require.Len(t, c.CitationMetadata.CitationSources, 2)
+	require.Len(t, c.CitationMetadata.Citations, 1)
+	require.Equal(t, 2024, c.CitationMetadata.Citations[0].PublicationDate.Year)
+	agg.Add(t.Context(), roundTrip[5])
+	_, meta, err = agg.Result()
+	require.NoError(t, err)
+	require.True(t, meta.Completed)
+}
+
+func TestGeminiStreamSeparateGroundingSourcesAndSpans(t *testing.T) {
+	events := []*httpclient.StreamEvent{
+		{Data: []byte(`{"candidates":[{"content":{"parts":[{"text":"上海"}]},"index":0}]}`)},
+		{Data: []byte(`{"candidates":[{"index":0,"groundingMetadata":{"webSearchQueries":["上海"],"groundingChunks":[{"web":{"uri":"https://example.org/city"}}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"index":0,"groundingMetadata":{"groundingSupports":[{"segment":{"endIndex":6},"groundingChunkIndices":[0]}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"index":0,"groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://example.org/map"}}],"groundingSupports":[{"segment":{"endIndex":3},"groundingChunkIndices":[0]}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"index":0,"finishReason":"STOP"}]}`)},
+	}
+	unified, err := (&OutboundTransformer{}).TransformStream(t.Context(), nil, streams.SliceStream(events))
+	require.NoError(t, err)
+	defer unified.Close()
+	chunks, err := streams.All(unified)
+	require.NoError(t, err)
+	require.NotNil(t, chunks[2].Choices[0].Delta)
+	annotations := chunks[2].Choices[0].Delta.Annotations
+	require.Len(t, annotations, 1)
+	require.Equal(t, "https://example.org/city", annotations[0].URLCitation.URL)
+	require.EqualValues(t, 2, *annotations[0].EndIndex)
+	wire, err := NewInboundTransformer().TransformStream(t.Context(), streams.SliceStream(chunks))
+	require.NoError(t, err)
+	defer wire.Close()
+	roundTrip, err := streams.All(wire)
+	require.NoError(t, err)
+	require.Len(t, roundTrip, len(events))
+	require.Contains(t, string(roundTrip[1].Data), "groundingChunks")
+	require.NotContains(t, string(roundTrip[2].Data), "groundingChunks")
+	body, meta, err := AggregateStreamChunks(t.Context(), roundTrip)
+	require.NoError(t, err)
+	require.True(t, meta.Completed)
+	var resp GenerateContentResponse
+	require.NoError(t, json.Unmarshal(body, &resp))
+	gm := resp.Candidates[0].GroundingMetadata
+	require.Equal(t, []string{"上海"}, gm.WebSearchQueries)
+	require.Len(t, gm.GroundingChunks, 2)
+	require.Len(t, gm.GroundingSupports, 2)
+	require.Equal(t, "https://example.org/map", gm.GroundingChunks[1].Web.URI)
+	require.Equal(t, []int32{1}, gm.GroundingSupports[1].GroundingChunkIndices)
+	require.Equal(t, []int32{0}, gm.GroundingSupports[0].GroundingChunkIndices)
+	require.EqualValues(t, 6, gm.GroundingSupports[0].Segment.EndIndex)
+}
+
+func TestGeminiGroundingPartPositionsByCandidate(t *testing.T) {
+	events := []*httpclient.StreamEvent{
+		{Data: []byte(`{"candidates":[{"index":1,"content":{"parts":[{"text":"你"},{"text":"A"}]}},{"index":0,"content":{"parts":[{"text":"XYZ"}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"index":1,"content":{"parts":[{"text":"BC"}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"index":1,"groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://example.org"}}],"groundingSupports":[
+			{"segment":{"partIndex":0,"endIndex":3},"groundingChunkIndices":[0]},
+			{"segment":{"partIndex":1,"endIndex":3},"groundingChunkIndices":[0]}]}}]}`)},
+	}
+	unified, err := (&OutboundTransformer{}).TransformStream(t.Context(), nil, streams.SliceStream(events))
+	require.NoError(t, err)
+	defer unified.Close()
+	chunks, err := streams.All(unified)
+	require.NoError(t, err)
+	require.Len(t, chunks, len(events)+1)
+	require.Equal(t, "你A", *chunks[0].Choices[0].Delta.Content.Content)
+	annotations := chunks[2].Choices[0].Delta.Annotations
+	require.Len(t, annotations, 2)
+	require.EqualValues(t, 0, *annotations[0].StartIndex)
+	require.EqualValues(t, 1, *annotations[0].EndIndex)
+	require.EqualValues(t, 1, *annotations[1].StartIndex)
+	require.EqualValues(t, 4, *annotations[1].EndIndex)
+
+	wire, err := NewInboundTransformer().TransformStream(t.Context(), streams.SliceStream(chunks))
+	require.NoError(t, err)
+	defer wire.Close()
+	native, err := streams.All(wire)
+	require.NoError(t, err)
+	body, _, err := AggregateStreamChunks(t.Context(), native)
+	require.NoError(t, err)
+	var result GenerateContentResponse
+	require.NoError(t, json.Unmarshal(body, &result))
+	require.Len(t, result.Candidates, 2)
+	candidate := result.Candidates[1]
+	require.Equal(t, []*Part{{Text: "你"}, {Text: "ABC"}}, candidate.Content.Parts)
+	require.EqualValues(t, 1, candidate.GroundingMetadata.GroundingSupports[1].Segment.PartIndex)
+}
+
+func TestGeminiStreamMetadataDoesNotConsumeSignature(t *testing.T) {
+	signature := &llm.Message{ReasoningSignature: lo.ToPtr("pending")}
+	citation := &llm.Message{Annotations: []llm.Annotation{{Type: "url_citation", URLCitation: &llm.URLCitation{URL: "https://example.org"}}}}
+	wire, err := NewInboundTransformer().TransformStream(t.Context(), streams.SliceStream([]*llm.Response{
+		{Choices: []llm.Choice{{Delta: signature}}},
+		{Choices: []llm.Choice{{Delta: citation}}},
+		{Choices: []llm.Choice{{}}, Usage: &llm.Usage{TotalTokens: 42}},
+		{Choices: []llm.Choice{{FinishReason: lo.ToPtr("stop")}}},
+	}))
+	require.NoError(t, err)
+	defer wire.Close()
+	events, err := streams.All(wire)
+	require.NoError(t, err)
+	require.Len(t, events, 3)
+	require.Contains(t, string(events[0].Data), "citationMetadata")
+	require.NotContains(t, string(events[0].Data), "pending")
+	require.Contains(t, string(events[1].Data), `"totalTokenCount":42`)
+	require.NotContains(t, string(events[1].Data), "finishReason")
+	require.Contains(t, string(events[2].Data), `"thoughtSignature":"pending"`)
 }
 
 func TestInboundTransformer_AggregateStreamChunks(t *testing.T) {

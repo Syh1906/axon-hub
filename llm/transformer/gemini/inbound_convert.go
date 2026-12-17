@@ -1,7 +1,9 @@
 package gemini
 
 import (
+	"bytes"
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -142,31 +144,15 @@ func convertGeminiToLLMRequest(geminiReq *GenerateContentRequest) (*llm.Request,
 			// Handle function declarations
 			if tool.FunctionDeclarations != nil {
 				for _, fd := range tool.FunctionDeclarations {
-					// The gemini sdk use UPPER case for type, but the unified format use lower case.
-					transform := func(schema json.RawMessage) json.RawMessage {
-						if schema == nil {
-							return nil
-						}
-
-						transformed, err := xjson.Transform(schema, func(s *jsonschema.Schema) {
-							s.Type = strings.ToLower(s.Type)
-						})
-						if err != nil {
-							return schema // fallback to original on error
-						}
-
-						return transformed
-					}
-
 					// Determine which format was used and preserve it
 					var parameters, parametersJsonSchema json.RawMessage
 
 					if fd.Parameters != nil {
 						// Old format
-						parameters = transform(fd.Parameters)
+						parameters = normalizeToolSchema(fd.Parameters)
 					} else if fd.ParametersJsonSchema != nil {
 						// New format
-						parametersJsonSchema = transform(fd.ParametersJsonSchema)
+						parametersJsonSchema = normalizeToolSchema(fd.ParametersJsonSchema)
 					}
 
 					llmTool := llm.Tool{
@@ -307,6 +293,60 @@ func convertGeminiContentToLLMMessages(content *Content, previousContents []*Con
 	}
 
 	return messages, nil
+}
+
+func normalizeToolSchema(raw json.RawMessage) json.RawMessage {
+	lowercase := func(s *jsonschema.Schema) { s.Type = strings.ToLower(s.Type) }
+	if result, err := xjson.Transform(raw, lowercase); err == nil {
+		return result
+	}
+
+	// Gemini 的 proto JSON 可把 int64 约束编码为字符串。只处理子 Schema，保留默认值和示例中的同名字段。
+	var schema map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if !json.Valid(raw) || decoder.Decode(&schema) != nil {
+		return raw
+	}
+	normalizeSchemaIntegers(schema)
+	normalized, err := json.Marshal(schema)
+	if err != nil {
+		return raw
+	}
+	result, err := xjson.Transform(normalized, lowercase)
+	if err != nil {
+		return raw
+	}
+	return result
+}
+
+func normalizeSchemaIntegers(node any) {
+	schema, ok := node.(map[string]any)
+	if !ok {
+		return
+	}
+	for _, keyword := range []string{"minItems", "maxItems", "minLength", "maxLength", "minProperties", "maxProperties"} {
+		if value, ok := schema[keyword].(string); ok {
+			if n, err := strconv.ParseInt(value, 10, 64); err == nil {
+				schema[keyword] = n
+			}
+		}
+	}
+	for _, key := range []string{"items", "additionalProperties", "contains", "not", "if", "then", "else", "propertyNames"} {
+		normalizeSchemaIntegers(schema[key])
+	}
+	for _, key := range []string{"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"} {
+		children, _ := schema[key].(map[string]any)
+		for _, child := range children {
+			normalizeSchemaIntegers(child)
+		}
+	}
+	for _, key := range []string{"anyOf", "oneOf", "allOf", "prefixItems", "items"} {
+		children, _ := schema[key].([]any)
+		for _, child := range children {
+			normalizeSchemaIntegers(child)
+		}
+	}
 }
 
 func geminiJSONSchemaResponseFormat(schema json.RawMessage) *llm.ResponseFormat {
@@ -534,12 +574,6 @@ func convertLLMToGeminiResponse(chatResp *llm.Response, isStream bool) *Generate
 	candidates := make([]*Candidate, 0, len(chatResp.Choices))
 	for _, choice := range chatResp.Choices {
 		candidate := convertLLMChoiceToGeminiCandidate(&choice, isStream)
-
-		// Extract GroundingMetadata from Choice.TransformerMetadata if present
-		if gm := xmap.GetPtr[GroundingMetadata](choice.TransformerMetadata, TransformerMetadataKeyGroundingMetadata); gm != nil {
-			candidate.GroundingMetadata = gm
-		}
-
 		candidates = append(candidates, candidate)
 	}
 
@@ -553,7 +587,9 @@ func convertLLMToGeminiResponse(chatResp *llm.Response, isStream bool) *Generate
 // When isStream is true, it reads from Delta instead of Message.
 func convertLLMChoiceToGeminiCandidate(choice *llm.Choice, isStream bool) *Candidate {
 	candidate := &Candidate{
-		Index: int64(choice.Index),
+		Index:             int64(choice.Index),
+		GroundingMetadata: xmap.GetPtr[GroundingMetadata](choice.TransformerMetadata, TransformerMetadataKeyGroundingMetadata),
+		CitationMetadata:  xmap.GetPtr[CitationMetadata](choice.TransformerMetadata, citationMetadataKey),
 	}
 
 	var msg *llm.Message
@@ -678,16 +714,18 @@ func convertLLMChoiceToGeminiCandidate(choice *llm.Choice, isStream bool) *Candi
 				firstFunctionCallPart.ThoughtSignature = *msg.ReasoningSignature
 			} else if lastPart != nil {
 				lastPart.ThoughtSignature = *msg.ReasoningSignature
+			} else if isStream && choice.FinishReason != nil && *choice.FinishReason != "" && len(msg.GeminiParts) == 0 && *msg.ReasoningSignature != "" {
+				parts = append(parts, &Part{ThoughtSignature: *msg.ReasoningSignature})
 			}
 		}
 
 		content.Parts = restoreNativeParts(msg, parts)
-		candidate.Content = content
+		if len(content.Parts) > 0 || len(msg.Annotations) == 0 {
+			candidate.Content = content
+		}
 	}
 
-	if gm := xmap.GetPtr[GroundingMetadata](choice.TransformerMetadata, TransformerMetadataKeyGroundingMetadata); gm != nil {
-		candidate.GroundingMetadata = gm
-	} else if msg != nil && len(msg.Annotations) > 0 {
+	if candidate.CitationMetadata == nil && candidate.GroundingMetadata == nil && msg != nil && len(msg.Annotations) > 0 {
 		candidate.CitationMetadata = citationMetadataFromLLMAnnotations(msg.Annotations)
 	}
 

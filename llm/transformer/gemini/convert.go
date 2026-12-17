@@ -94,7 +94,7 @@ func convertLLMRoleToGeminiRole(role string) string {
 func convertGeminiFinishReasonToLLM(reason string, hasToolCall bool) *string {
 	var llmReason string
 
-	if reason == "" {
+	if reason == "" || reason == "FINISH_REASON_UNSPECIFIED" {
 		return nil
 	}
 
@@ -116,7 +116,7 @@ func convertGeminiFinishReasonToLLM(reason string, hasToolCall bool) *string {
 }
 
 func convertLLMFinishReasonToGemini(reason *string) string {
-	if reason == nil {
+	if reason == nil || *reason == "" {
 		return ""
 	}
 
@@ -414,6 +414,8 @@ func convertLLMToolChoiceToGeminiToolConfig(tc *llm.ToolChoice) *ToolConfig {
 
 func thinkingBudgetToReasoningEffort(budget int64) string {
 	switch {
+	case budget == 0:
+		return llm.ReasoningEffortNone
 	case budget <= 1024:
 		return "low"
 	case budget <= 8192:

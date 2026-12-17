@@ -411,6 +411,7 @@ func TestCleanSchema_NilSchemaInput(t *testing.T) {
 func TestTransform_TypeToLowercase(t *testing.T) {
 	schema := `{
 		"type": "OBJECT",
+		"additionalProperties": {"type":"STRING"},
 		"properties": {
 			"name": {"type": "STRING"},
 			"age": {"type": "INTEGER"},
@@ -439,6 +440,7 @@ func TestTransform_TypeToLowercase(t *testing.T) {
 
 	// Check main schema type
 	require.Equal(t, "object", transformed["type"])
+	require.Equal(t, "string", transformed["additionalProperties"].(map[string]any)["type"])
 
 	// Check properties
 	props := transformed["properties"].(map[string]any)

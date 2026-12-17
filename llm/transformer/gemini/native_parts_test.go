@@ -42,6 +42,10 @@ func TestNativeGeminiResponsePartsRoundTrip(t *testing.T) {
 	testNativeGeminiResponsePartsRoundTrip(t, signedNativeParts)
 }
 
+func TestNativeGeminiAdjacentTextPartsRoundTrip(t *testing.T) {
+	testNativeGeminiResponsePartsRoundTrip(t, `[{"text":"你"},{"text":"ABC"}]`)
+}
+
 func TestNativeGeminiUnsignedMixedPartsRoundTrip(t *testing.T) {
 	const parts = `[{"text":"before"},{"functionCall":{"id":"call_1","name":"lookup","args":{}}},{"text":"after"}]`
 	testNativeGeminiResponsePartsRoundTrip(t, parts)
@@ -115,6 +119,32 @@ func TestNativeGeminiAggregatePartOrder(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, signedNativeParts, string(firstParts))
 	require.JSONEq(t, `{"thoughtSignature":"opaque_final"}`, string(parts[7]))
+}
+
+func TestNativeGeminiSeparateToolFinish(t *testing.T) {
+	events := []*httpclient.StreamEvent{
+		{Data: []byte(`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"time"},"thoughtSignature":"a"}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":{"city":"上海"}}}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"status","args":{}}}]}}]}`)},
+		{Data: []byte(`{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":27}}`)},
+	}
+	unified, err := (&OutboundTransformer{}).TransformStream(t.Context(), nil, streams.SliceStream(events))
+	require.NoError(t, err)
+	wire, err := NewInboundTransformer().TransformStream(t.Context(), unified)
+	require.NoError(t, err)
+	defer wire.Close()
+	chunks, err := streams.All(wire)
+	require.NoError(t, err)
+	require.Len(t, chunks, 4)
+	for i, name := range []string{"time", "lookup", "status"} {
+		parts := gjson.GetBytes(chunks[i].Data, "candidates.0.content.parts").Array()
+		require.Len(t, parts, 1)
+		require.Equal(t, name, parts[0].Get("functionCall.name").String())
+	}
+	require.Equal(t, "a", gjson.GetBytes(chunks[0].Data, "candidates.0.content.parts.0.thoughtSignature").String())
+	require.Equal(t, "STOP", gjson.GetBytes(chunks[3].Data, "candidates.0.finishReason").String())
+	require.False(t, gjson.GetBytes(chunks[3].Data, "candidates.0.content").Exists())
+	require.EqualValues(t, 27, gjson.GetBytes(chunks[3].Data, "usageMetadata.totalTokenCount").Int())
 }
 
 func TestNativeGeminiStandaloneSignatureStream(t *testing.T) {

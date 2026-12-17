@@ -10,6 +10,27 @@ import (
 	"github.com/looplj/axonhub/llm"
 )
 
+func TestAnthropicSkipsEmptyTextParts(t *testing.T) {
+	content := llm.MessageContent{MultipleContent: []llm.MessageContentPart{
+		{Type: "text", Text: lo.ToPtr("")},
+		{Type: "text", Text: lo.ToPtr("ok")},
+	}}
+	messages := convertMessages(&llm.Request{Messages: []llm.Message{
+		{Role: "user", Content: content},
+		{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "c", Type: "function", Function: llm.FunctionCall{Name: "lookup", Arguments: "{}"}}}},
+		{Role: "tool", ToolCallID: lo.ToPtr("c"), Content: content, MessageIndex: lo.ToPtr(1)},
+		{Role: "user", Content: content, MessageIndex: lo.ToPtr(1)},
+	}}, nil)
+	require.Len(t, messages, 3)
+	require.Len(t, messages[0].Content.MultipleContent, 1)
+	blocks := messages[2].Content.MultipleContent
+	require.Len(t, blocks, 2)
+	require.Equal(t, "tool_result", blocks[0].Type)
+	require.Len(t, blocks[0].Content.MultipleContent, 1)
+	require.Equal(t, "ok", *blocks[0].Content.MultipleContent[0].Text)
+	require.Equal(t, "ok", *blocks[1].Text)
+}
+
 func TestConvertToChatCompletionResponse(t *testing.T) {
 	anthropicResp := &Message{
 		ID:   "msg_123",

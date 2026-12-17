@@ -13,6 +13,28 @@ import (
 	"github.com/looplj/axonhub/llm/streams"
 )
 
+func TestChatStreamSignatureKeepsUsageFinishAndCitations(t *testing.T) {
+	signature := &llm.Message{ReasoningSignature: lo.ToPtr("sig")}
+	cited := *signature
+	cited.Annotations = []llm.Annotation{{Type: "url_citation", URLCitation: &llm.URLCitation{URL: "https://example.org"}}}
+	wire, err := NewInboundTransformer().TransformStream(t.Context(), streams.SliceStream([]*llm.Response{
+		openAIInboundTextChunk("hello"),
+		{Choices: []llm.Choice{{Delta: signature}}, Usage: &llm.Usage{}},
+		{Choices: []llm.Choice{{Delta: &cited}}},
+		{Choices: []llm.Choice{{Delta: signature}}, Usage: &llm.Usage{TotalTokens: 15}},
+		{Choices: []llm.Choice{{Delta: signature, FinishReason: lo.ToPtr("stop")}}},
+		llm.DoneResponse,
+	}))
+	require.NoError(t, err)
+	events := collectOpenAIInboundEvents(t, wire)
+	require.NoError(t, wire.Err())
+	require.Len(t, events, 5)
+	require.Contains(t, string(events[1].Data), "https://example.org")
+	require.Contains(t, string(events[2].Data), `"total_tokens":15`)
+	require.Equal(t, "stop", inboundFinishReason(t, events[3]))
+	require.Equal(t, "[DONE]", string(events[4].Data))
+}
+
 func TestInboundTransformer_CleanEOFTextWithUsageSynthesizesFinishAndDone(t *testing.T) {
 	stream, err := NewInboundTransformer().TransformStream(t.Context(), streams.SliceStream([]*llm.Response{
 		openAIInboundTextChunk("hello"),

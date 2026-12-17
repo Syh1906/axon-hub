@@ -2,6 +2,7 @@ package gemini
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/samber/lo"
 
@@ -59,6 +60,9 @@ func restoreNativeParts(msg *llm.Message, generated []*Part) []*Part {
 	if len(msg.GeminiParts) == 0 {
 		return generated
 	}
+	if msg.GeminiParts[0].Kind == "text_end" {
+		return restoreTextParts(msg.GeminiParts, generated)
+	}
 	var content, calls []*Part
 	for _, part := range generated {
 		switch {
@@ -110,4 +114,26 @@ func restoreNativeParts(msg *llm.Message, generated []*Part) []*Part {
 		}
 	}
 	return result
+}
+
+// text_end 记录合并文本中各段的结束字节位置。中间件改写正文后，只有分界仍有效才能按原位置拆分。
+func restoreTextParts(refs []llm.GeminiPartRef, generated []*Part) []*Part {
+	if len(generated) != 1 || !isPlainTextPart(generated[0]) || generated[0].Thought {
+		return generated
+	}
+	text := generated[0].Text
+	if refs[len(refs)-1].Index != len(text) {
+		return generated
+	}
+	parts := make([]*Part, 0, len(refs))
+	start := 0
+	for _, ref := range refs {
+		end := ref.Index
+		if end <= start || end > len(text) || (end < len(text) && !utf8.RuneStart(text[end])) {
+			return generated
+		}
+		parts = append(parts, &Part{Text: text[start:end]})
+		start = end
+	}
+	return parts
 }

@@ -15,7 +15,58 @@ import (
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/internal/pkg/xtest"
+	"github.com/looplj/axonhub/llm/streams"
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 )
+
+func TestResponsesToolCompletionToGemini(t *testing.T) {
+	events := []*httpclient.StreamEvent{
+		{Data: []byte(`{"type":"response.created","response":{"id":"r1","model":"test","status":"in_progress"}}`)},
+		{Data: []byte(`{"type":"response.output_item.added","output_index":0,"item":{"id":"i","type":"function_call","call_id":"call","name":"lookup","arguments":""}}`)},
+		{Data: []byte(`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"i","delta":"{\"city\":\"上海\"}"}`)},
+		{Data: []byte(`{"type":"response.function_call_arguments.done","output_index":0,"item_id":"i","name":"lookup","arguments":"{\"city\":\"上海\"}"}`)},
+		{Data: []byte(`{"type":"response.output_item.done","output_index":0,"item":{"id":"i","type":"function_call","call_id":"call","name":"lookup","arguments":"{\"city\":\"上海\"}","status":"completed"}}`)},
+		{Data: []byte(`{"type":"response.completed","response":{"id":"r1","status":"completed","usage":{"input_tokens":10,"output_tokens":3,"total_tokens":13}}}`)},
+	}
+	unified, err := new(responses.OutboundTransformer).TransformStream(t.Context(), nil, streams.SliceStream(events))
+	require.NoError(t, err)
+	wire, err := NewInboundTransformer().TransformStream(t.Context(), unified)
+	require.NoError(t, err)
+	defer wire.Close()
+	chunks, err := streams.All(wire)
+	require.NoError(t, err)
+	body, meta, err := AggregateStreamChunks(t.Context(), chunks)
+	require.NoError(t, err)
+	require.True(t, meta.Completed)
+	require.NotNil(t, meta.Usage)
+	require.EqualValues(t, 13, meta.Usage.TotalTokens)
+	var result GenerateContentResponse
+	require.NoError(t, json.Unmarshal(body, &result))
+	require.Len(t, result.Candidates, 1)
+	require.Equal(t, "STOP", result.Candidates[0].FinishReason)
+	require.NotNil(t, result.Candidates[0].Content)
+	require.Equal(t, []*Part{{FunctionCall: &FunctionCall{ID: "call", Name: "lookup", Args: map[string]any{"city": "上海"}}}}, result.Candidates[0].Content.Parts)
+}
+
+func TestGeminiZeroThinkingBudgetToResponses(t *testing.T) {
+	req, err := NewInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{
+		Path: "/v1beta/models/test:generateContent",
+		Body: []byte(`{"contents":[{"role":"user","parts":[{"text":"ping"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":0}}}`),
+	})
+	require.NoError(t, err)
+	require.Equal(t, lo.ToPtr(int64(0)), req.ReasoningBudget)
+	out, err := responses.NewOutboundTransformer("https://example.invalid", "test")
+	require.NoError(t, err)
+	httpReq, err := out.TransformRequest(t.Context(), req)
+	require.NoError(t, err)
+	var body struct {
+		Reasoning struct {
+			Effort string `json:"effort"`
+		} `json:"reasoning"`
+	}
+	require.NoError(t, json.Unmarshal(httpReq.Body, &body))
+	require.Equal(t, "none", body.Reasoning.Effort)
+}
 
 func TestGeminiTransformers_Integration(t *testing.T) {
 	inboundTransformer := NewInboundTransformer()

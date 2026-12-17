@@ -162,8 +162,15 @@ func isReasoningSignatureEvent(resp *llm.Response) bool {
 		return false
 	}
 
+	if finish := resp.Choices[0].FinishReason; finish != nil && *finish != "" {
+		return false
+	}
+	if u := resp.Usage; u != nil && (u.TotalTokens > 0 || u.PromptTokens > 0 || u.CompletionTokens > 0) {
+		return false
+	}
+
 	delta := resp.Choices[0].Delta
-	if delta == nil {
+	if delta == nil || len(delta.Annotations) > 0 {
 		return false
 	}
 

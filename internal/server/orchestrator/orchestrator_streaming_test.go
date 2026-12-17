@@ -86,7 +86,11 @@ func TestChatCompletionOrchestrator_Process_Streaming_PreservesGeminiGroundingAn
 					Role:  "model",
 					Parts: []*geminitransformer.Part{{Text: "answer"}},
 				},
-				FinishReason: "STOP",
+			}},
+		})},
+		{Data: mustMarshalGeminiStreamChunk(&geminitransformer.GenerateContentResponse{
+			Candidates: []*geminitransformer.Candidate{{
+				Index: 0,
 				GroundingMetadata: &geminitransformer.GroundingMetadata{
 					WebSearchQueries: []string{"grounded query"},
 					GroundingChunks: []*geminitransformer.GroundingChunk{{
@@ -104,6 +108,13 @@ func TestChatCompletionOrchestrator_Process_Streaming_PreservesGeminiGroundingAn
 						GroundingChunkIndices: []int32{0},
 					}},
 				},
+			}},
+		})},
+		{Data: []byte(`{"candidates":[{"index":0,"citationMetadata":{"citationSources":[{"uri":"https://example.com/gemini-stream","startIndex":9,"endIndex":15}]}}]}`)},
+		{Data: mustMarshalGeminiStreamChunk(&geminitransformer.GenerateContentResponse{
+			Candidates: []*geminitransformer.Candidate{{
+				Index: 0, FinishReason: "STOP",
+				Content: &geminitransformer.Content{Role: "model", Parts: []*geminitransformer.Part{{ThoughtSignature: "final"}}},
 			}},
 			UsageMetadata: &geminitransformer.UsageMetadata{
 				PromptTokenCount:     10,
@@ -199,7 +210,14 @@ func TestChatCompletionOrchestrator_Process_Streaming_PreservesGeminiGroundingAn
 	require.Len(t, persistedResp.Choices, 1)
 	require.NotNil(t, persistedResp.Choices[0].Message)
 	require.Equal(t, "Grounded answer", *persistedResp.Choices[0].Message.Content.Content)
-	require.Len(t, persistedResp.Choices[0].Message.Annotations, 1)
+	require.Len(t, persistedResp.Choices[0].Message.Annotations, 2)
+	second := persistedResp.Choices[0].Message.Annotations[1]
+	require.Equal(t, "https://example.com/gemini-stream", second.URLCitation.URL)
+	require.EqualValues(t, 9, *second.StartIndex)
+	require.EqualValues(t, 15, *second.EndIndex)
+	require.Equal(t, "stop", *persistedResp.Choices[0].FinishReason)
+	require.NotNil(t, persistedResp.Usage)
+	require.EqualValues(t, 15, persistedResp.Usage.TotalTokens)
 	require.Equal(t, "https://example.com/gemini-stream", persistedResp.Choices[0].Message.Annotations[0].URLCitation.URL)
 	require.Equal(t, "Gemini Stream Source", persistedResp.Choices[0].Message.Annotations[0].URLCitation.Title)
 	require.NotNil(t, persistedResp.Choices[0].Message.Annotations[0].StartIndex)
@@ -248,6 +266,15 @@ func TestChatCompletionOrchestrator_Process_Streaming_PreservesGeminiGroundingAn
 	require.NoError(t, err)
 	require.Len(t, executions, 1)
 	assert.Equal(t, requestexecution.StatusCompleted, executions[0].Status)
+	executionBody, err := requestService.LoadRequestExecutionResponseBody(ctx, executions[0])
+	require.NoError(t, err)
+	var native geminitransformer.GenerateContentResponse
+	require.NoError(t, json.Unmarshal(executionBody, &native))
+	require.Len(t, native.Candidates, 1)
+	require.NotNil(t, native.Candidates[0].GroundingMetadata)
+	require.NotNil(t, native.Candidates[0].CitationMetadata)
+	require.Len(t, native.Candidates[0].CitationMetadata.CitationSources, 1)
+	require.EqualValues(t, 9, native.Candidates[0].CitationMetadata.CitationSources[0].StartIndex)
 }
 
 func TestChatCompletionOrchestrator_Process_Streaming_PreservesAnthropicCitations(t *testing.T) {

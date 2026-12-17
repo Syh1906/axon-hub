@@ -3,6 +3,9 @@ package gemini
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/looplj/axonhub/llm"
@@ -17,6 +20,17 @@ type candidateAggregator struct {
 	textPart          *Part
 	finishReason      string
 	groundingMetadata *GroundingMetadata
+	groundingIndices  []int32
+	citationMetadata  *CitationMetadata
+}
+
+func mergeCitations(dst, incoming []*Citation) []*Citation {
+	for _, c := range incoming {
+		if c != nil && !slices.ContainsFunc(dst, func(existing *Citation) bool { return *existing == *c }) {
+			dst = append(dst, c)
+		}
+	}
+	return dst
 }
 
 // AggregateStreamChunks aggregates Gemini streaming response chunks into a complete response.
@@ -86,13 +100,20 @@ func (a *GeminiAggregation) Add(ctx context.Context, chunk *httpclient.StreamEve
 		}
 
 		// Capture finish reason
-		if candidate.FinishReason != "" {
+		if candidate.FinishReason != "" && candidate.FinishReason != "FINISH_REASON_UNSPECIFIED" {
 			agg.finishReason = candidate.FinishReason
 		}
 
-		// Capture grounding metadata (use the last one if multiple chunks have it)
 		if candidate.GroundingMetadata != nil {
-			agg.groundingMetadata = candidate.GroundingMetadata
+			agg.addGrounding(candidate.GroundingMetadata)
+		}
+		if cm := candidate.CitationMetadata; cm != nil {
+			if agg.citationMetadata == nil {
+				agg.citationMetadata = &CitationMetadata{}
+			}
+			dst := agg.citationMetadata
+			dst.CitationSources = mergeCitations(dst.CitationSources, cm.CitationSources)
+			dst.Citations = mergeCitations(dst.Citations, cm.Citations)
 		}
 	}
 
@@ -124,30 +145,22 @@ func buildGeminiResponse(
 	candidates := make([]*Candidate, len(candidateAggs))
 	completed := len(candidateAggs) > 0
 
-	for i := range candidates {
-		agg := candidateAggs[int64(i)]
-		if agg == nil {
-			continue
-		}
-
-		content := &Content{
-			Role: "model",
-		}
-
+	for i, index := range slices.Sorted(maps.Keys(candidateAggs)) {
+		agg := candidateAggs[index]
 		agg.flushText()
-		content.Parts = agg.parts
-
-		// Determine finish reason
-		finishReason := agg.finishReason
-		if finishReason == "" {
+		var content *Content
+		if len(agg.parts) > 0 {
+			content = &Content{Role: "model", Parts: agg.parts}
+		}
+		if agg.finishReason == "" {
 			completed = false
-			finishReason = "STOP"
 		}
 
 		candidates[i] = &Candidate{
 			Index:             agg.index,
 			Content:           content,
-			FinishReason:      finishReason,
+			FinishReason:      agg.finishReason,
+			CitationMetadata:  agg.citationMetadata,
 			GroundingMetadata: agg.groundingMetadata,
 		}
 	}
@@ -177,6 +190,52 @@ func buildGeminiResponse(
 	}, nil
 }
 
+func (a *candidateAggregator) addGrounding(in *GroundingMetadata) {
+	if a.groundingMetadata == nil {
+		a.groundingMetadata = in
+		return
+	}
+	gm := a.groundingMetadata
+	// 各帧的来源编号都从零开始。聚合后把编号映射到同一张表，后续独立引用沿用最近一帧的编号。
+	if len(in.GroundingChunks) > 0 {
+		a.groundingIndices = make([]int32, len(in.GroundingChunks))
+		for i, chunk := range in.GroundingChunks {
+			index := slices.IndexFunc(gm.GroundingChunks, func(old *GroundingChunk) bool { return reflect.DeepEqual(old, chunk) })
+			if index < 0 {
+				index = len(gm.GroundingChunks)
+				gm.GroundingChunks = append(gm.GroundingChunks, chunk)
+			}
+			a.groundingIndices[i] = int32(index)
+		}
+	}
+	for _, support := range in.GroundingSupports {
+		if support == nil {
+			continue
+		}
+		for i, index := range support.GroundingChunkIndices {
+			if index >= 0 && int(index) < len(a.groundingIndices) {
+				support.GroundingChunkIndices[i] = a.groundingIndices[index]
+			}
+		}
+		if !slices.ContainsFunc(gm.GroundingSupports, func(old *GroundingSupport) bool { return reflect.DeepEqual(old, support) }) {
+			gm.GroundingSupports = append(gm.GroundingSupports, support)
+		}
+	}
+	if len(in.WebSearchQueries) > 0 {
+		for _, query := range in.WebSearchQueries {
+			if !slices.Contains(gm.WebSearchQueries, query) {
+				gm.WebSearchQueries = append(gm.WebSearchQueries, query)
+			}
+		}
+	}
+	if in.SearchEntryPoint != nil {
+		gm.SearchEntryPoint = in.SearchEntryPoint
+	}
+	if in.RetrievalMetadata != nil {
+		gm.RetrievalMetadata = in.RetrievalMetadata
+	}
+}
+
 func (a *candidateAggregator) flushText() {
 	if a.textPart != nil {
 		a.textPart.Text = a.text.String()
@@ -185,12 +244,17 @@ func (a *candidateAggregator) flushText() {
 	}
 }
 
+func isPlainTextPart(part *Part) bool {
+	return part.Text != "" && part.ThoughtSignature == "" && part.InlineData == nil && part.FileData == nil &&
+		part.FunctionCall == nil && part.FunctionResponse == nil
+}
+
 func (a *candidateAggregator) appendParts(parts []*Part) {
 	for i, part := range parts {
 		if part == nil {
 			continue
 		}
-		plainText := part.Text != "" && part.ThoughtSignature == "" && part.InlineData == nil && part.FileData == nil && part.FunctionCall == nil && part.FunctionResponse == nil
+		plainText := isPlainTextPart(part)
 		// Merge only a continuation across chunk boundaries. Explicit parts in
 		// one chunk and signed parts retain their own position and identity.
 		if i == 0 && plainText && a.textPart != nil && a.textPart.Thought == part.Thought {

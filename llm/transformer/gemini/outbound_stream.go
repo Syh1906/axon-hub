@@ -15,6 +15,7 @@ import (
 
 // streamState tracks state across streaming events.
 type streamState struct {
+	citations     map[int64]*citationState
 	toolCallIndex int
 	responseID    string
 	// toolCallChoices records the candidates that already streamed a function call.
@@ -79,8 +80,7 @@ func (t *OutboundTransformer) transformStreamChunkWithState(
 	resp.ResponseID = state.responseID
 
 	// Convert to unified response format (streaming) with tool call index tracking
-	llmResp, nextIndex := convertGeminiToLLMResponseWithState(&resp, true, state.toolCallIndex)
-	state.toolCallIndex = nextIndex
+	llmResp := convertGeminiToLLMResponseWithState(&resp, true, state)
 
 	// Choices are built from resp.Candidates in order.
 	for i := range llmResp.Choices {

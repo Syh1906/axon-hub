@@ -19,6 +19,36 @@ import (
 // Basic Tests for convertGeminiToLLMRequest
 // =============================================================================
 
+func TestGeminiToolSchemaIntegerStrings(t *testing.T) {
+	schema := json.RawMessage(`{"type":"OBJECT","minProperties":"1","properties":{
+		"minItems":{"type":"STRING","default":"3"},
+		"steps":{"type":"ARRAY","minItems":"1","maxItems":"5","items":{"anyOf":[{"type":"STRING","minLength":"1"}]}},
+		"env":{"type":"OBJECT","additionalProperties":{"type":"STRING","maxLength":"200"}}
+	},"additionalProperties":false,"default":{"minItems":"2"}}`)
+	result, err := convertGeminiToLLMRequest(&GenerateContentRequest{
+		Tools: []*Tool{{FunctionDeclarations: []*FunctionDeclaration{{Name: "run", Parameters: schema}, {Name: "run_json", ParametersJsonSchema: schema}}}},
+	})
+	require.NoError(t, err)
+	require.Len(t, result.Tools, 2)
+	for _, params := range []json.RawMessage{result.Tools[0].Function.Parameters, result.Tools[1].Function.ParametersJsonSchema} {
+		require.JSONEq(t, `{"type":"object","minProperties":1,"properties":{
+			"minItems":{"type":"string","default":"3"},
+			"steps":{"type":"array","minItems":1,"maxItems":5,"items":{"anyOf":[{"type":"string","minLength":1}]}},
+			"env":{"type":"object","additionalProperties":{"type":"string","maxLength":200}}
+		},"additionalProperties":false,"default":{"minItems":"2"}}`, string(params))
+	}
+}
+
+func TestGeminiSkipsEmptyTextParts(t *testing.T) {
+	req := convertLLMToGeminiRequest(&llm.Request{Messages: []llm.Message{
+		{Role: "user", Content: llm.MessageContent{MultipleContent: []llm.MessageContentPart{
+			{Type: "text", Text: lo.ToPtr("")}, {Type: "text", Text: lo.ToPtr("ok")},
+		}}},
+	}})
+	require.Len(t, req.Contents, 1)
+	require.Equal(t, []*Part{{Text: "ok"}}, req.Contents[0].Parts)
+}
+
 func TestConvertGeminiToLLMRequest_Basic(t *testing.T) {
 	tests := []struct {
 		name     string
