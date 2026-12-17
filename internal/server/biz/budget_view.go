@@ -28,6 +28,8 @@ type BudgetSettingsInput struct {
 }
 
 type BudgetWindowView struct {
+	Recurring         bool             `json:"recurring"`
+	FollowingEnd      *time.Time       `json:"followingEnd,omitempty"`
 	TemporaryAmount   string           `json:"temporaryAmount"`
 	TemporaryUntil    *time.Time       `json:"temporaryUntil,omitempty"`
 	Period            budget.Period    `json:"period"`
@@ -59,6 +61,7 @@ type BudgetView struct {
 	HasLimits           bool                `json:"hasLimits"`
 	Expired             bool                `json:"expired"`
 	Windows             []*BudgetWindowView `json:"windows"`
+	BeforeReset         []*BudgetWindowView `json:"beforeReset,omitempty"`
 }
 
 func buildBudgetView(ctx context.Context, db *ent.Client, account *ent.BudgetAccount, now time.Time) (*BudgetView, error) {
@@ -102,7 +105,15 @@ func buildBudgetViewWithUsage(ctx context.Context, db *ent.Client, account *ent.
 		if grant.Amount > 0 {
 			item.TemporaryUntil = &grant.Until
 		}
-		if includeRelease && rule.Mode == budget.Rolling && u.Settled > 0 {
+		item.Recurring = rule.Mode == budget.Rolling && !rule.IsSliding(clock)
+		if includeRelease && !rule.IsSliding(clock) && w.End != nil && (item.Recurring || rule.Period != budget.FiveHour) {
+			next, err := rule.Bounds(*w.End, clock, loc)
+			if err != nil {
+				return nil, err
+			}
+			item.FollowingEnd = next.End
+		}
+		if includeRelease && rule.IsSliding(clock) && u.Settled > 0 {
 			postings := budgetPostingWindow(w, state.Policy.StartedAt)
 			query := db.BudgetPosting.Query().Where(budgetposting.ProjectIDEQ(account.ProjectID), budgetposting.AccountIDEQ(account.ID), budgetposting.SettledAtLTE(*postings.End), budgetposting.AmountGT(0)).
 				Where(func(s *sql.Selector) { s.Where(sql.EQ(s.C(budgetVersionColumns[rule.Period]), clock.ResetVersion)) }).Order(ent.Asc(budgetposting.FieldSettledAt))
@@ -132,6 +143,7 @@ func buildBudgetViewWithUsage(ctx context.Context, db *ent.Client, account *ent.
 			}
 		}
 		if pending, ok := state.Pending[rule.Period]; ok {
+			item.FollowingEnd = nil
 			item.PendingRule = &BudgetRuleInput{Period: pending.Rule.Period, Mode: pending.Rule.Mode, Limit: pending.Rule.Limit.String(), Minute: pending.Rule.Minute}
 			item.PendingAt = &pending.At
 		}

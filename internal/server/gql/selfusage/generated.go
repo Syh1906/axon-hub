@@ -75,6 +75,7 @@ type ComplexityRoot struct {
 		Available         func(childComplexity int) int
 		CanResetCycle     func(childComplexity int) int
 		EffectiveSchedule func(childComplexity int) int
+		FollowingEnd      func(childComplexity int) int
 		Limit             func(childComplexity int) int
 		Minute            func(childComplexity int) int
 		Mode              func(childComplexity int) int
@@ -82,6 +83,7 @@ type ComplexityRoot struct {
 		PendingAt         func(childComplexity int) int
 		PendingRule       func(childComplexity int) int
 		Period            func(childComplexity int) int
+		Recurring         func(childComplexity int) int
 		Reserved          func(childComplexity int) int
 		ResetAt           func(childComplexity int) int
 		Settled           func(childComplexity int) int
@@ -459,6 +461,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.BudgetWindow.EffectiveSchedule(childComplexity), true
+	case "BudgetWindow.followingEnd":
+		if e.complexity.BudgetWindow.FollowingEnd == nil {
+			break
+		}
+
+		return e.complexity.BudgetWindow.FollowingEnd(childComplexity), true
 	case "BudgetWindow.limit":
 		if e.complexity.BudgetWindow.Limit == nil {
 			break
@@ -501,6 +509,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.BudgetWindow.Period(childComplexity), true
+	case "BudgetWindow.recurring":
+		if e.complexity.BudgetWindow.Recurring == nil {
+			break
+		}
+
+		return e.complexity.BudgetWindow.Recurring(childComplexity), true
 	case "BudgetWindow.reserved":
 		if e.complexity.BudgetWindow.Reserved == nil {
 			break
@@ -1628,6 +1642,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 	ec := executionContext{opCtx, e, 0, 0, make(chan graphql.DeferredResult)}
 	inputUnmarshalMap := graphql.BuildUnmarshalerMap(
 		ec.unmarshalInputBudgetResetInput,
+		ec.unmarshalInputBudgetResetOption,
 		ec.unmarshalInputBudgetRuleInput,
 		ec.unmarshalInputBudgetSettingsInput,
 		ec.unmarshalInputSelfUsageRequestCursor,
@@ -1807,11 +1822,20 @@ enum BudgetMode { fixed rolling }
 type BudgetRule { period: BudgetPeriod! mode: BudgetMode! limit: String! minute: Int! }
 input BudgetRuleInput { restoreCalendar: Boolean! = false period: BudgetPeriod! mode: BudgetMode! limit: String! minute: Int! }
 input BudgetSettingsInput { rules: [BudgetRuleInput!]! timezone: String! expiresAt: Time revision: Int! operationID: String! }
-input BudgetResetInput { periods: [BudgetPeriod!]! resetCycle: Boolean! revision: Int! operationID: String! }
+enum BudgetResetAction { clear skip restart }
+input BudgetResetOption {
+ period: BudgetPeriod! action: BudgetResetAction! keepTemporary: Boolean!
+ mode: BudgetMode! expectedEnd: Time temporaryUntil: Time
+}
+input BudgetResetInput {
+ periods: [BudgetPeriod!]! resetCycle: Boolean! revision: Int! operationID: String!
+ options: [BudgetResetOption!]
+}
 type BudgetWindow {
  temporaryAmount: String! temporaryUntil: Time
  period: BudgetPeriod! mode: BudgetMode! minute: Int! limit: String! settled: String! reserved: String! available: String!
  windowStart: Time windowEnd: Time nextReleaseAt: Time resetAt: Time canResetCycle: Boolean!
+ recurring: Boolean! followingEnd: Time
  effectiveSchedule: String! timezone: String! pendingRule: BudgetRule pendingAt: Time
 }
 type BudgetView {
@@ -2395,6 +2419,10 @@ func (ec *executionContext) fieldContext_BudgetView_windows(_ context.Context, f
 				return ec.fieldContext_BudgetWindow_resetAt(ctx, field)
 			case "canResetCycle":
 				return ec.fieldContext_BudgetWindow_canResetCycle(ctx, field)
+			case "recurring":
+				return ec.fieldContext_BudgetWindow_recurring(ctx, field)
+			case "followingEnd":
+				return ec.fieldContext_BudgetWindow_followingEnd(ctx, field)
 			case "effectiveSchedule":
 				return ec.fieldContext_BudgetWindow_effectiveSchedule(ctx, field)
 			case "timezone":
@@ -2811,6 +2839,64 @@ func (ec *executionContext) fieldContext_BudgetWindow_canResetCycle(_ context.Co
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _BudgetWindow_recurring(ctx context.Context, field graphql.CollectedField, obj *biz.BudgetWindowView) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_BudgetWindow_recurring,
+		func(ctx context.Context) (any, error) {
+			return obj.Recurring, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_BudgetWindow_recurring(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "BudgetWindow",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _BudgetWindow_followingEnd(ctx context.Context, field graphql.CollectedField, obj *biz.BudgetWindowView) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_BudgetWindow_followingEnd,
+		func(ctx context.Context) (any, error) {
+			return obj.FollowingEnd, nil
+		},
+		nil,
+		ec.marshalOTime2ᚖtimeᚐTime,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_BudgetWindow_followingEnd(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "BudgetWindow",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Time does not have child fields")
 		},
 	}
 	return fc, nil
@@ -9992,7 +10078,7 @@ func (ec *executionContext) unmarshalInputBudgetResetInput(ctx context.Context, 
 		asMap[k] = v
 	}
 
-	fieldsInOrder := [...]string{"periods", "resetCycle", "revision", "operationID"}
+	fieldsInOrder := [...]string{"periods", "resetCycle", "revision", "operationID", "options"}
 	for _, k := range fieldsInOrder {
 		v, ok := asMap[k]
 		if !ok {
@@ -10027,6 +10113,75 @@ func (ec *executionContext) unmarshalInputBudgetResetInput(ctx context.Context, 
 				return it, err
 			}
 			it.OperationID = data
+		case "options":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("options"))
+			data, err := ec.unmarshalOBudgetResetOption2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐBudgetResetOptionᚄ(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Options = data
+		}
+	}
+
+	return it, nil
+}
+
+func (ec *executionContext) unmarshalInputBudgetResetOption(ctx context.Context, obj any) (biz.BudgetResetOption, error) {
+	var it biz.BudgetResetOption
+	asMap := map[string]any{}
+	for k, v := range obj.(map[string]any) {
+		asMap[k] = v
+	}
+
+	fieldsInOrder := [...]string{"period", "action", "keepTemporary", "mode", "expectedEnd", "temporaryUntil"}
+	for _, k := range fieldsInOrder {
+		v, ok := asMap[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "period":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("period"))
+			data, err := ec.unmarshalNBudgetPeriod2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋpkgᚋbudgetᚐPeriod(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Period = data
+		case "action":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("action"))
+			data, err := ec.unmarshalNBudgetResetAction2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋpkgᚋbudgetᚐResetAction(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Action = data
+		case "keepTemporary":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("keepTemporary"))
+			data, err := ec.unmarshalNBoolean2bool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.KeepTemporary = data
+		case "mode":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("mode"))
+			data, err := ec.unmarshalNBudgetMode2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋpkgᚋbudgetᚐMode(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Mode = data
+		case "expectedEnd":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("expectedEnd"))
+			data, err := ec.unmarshalOTime2ᚖtimeᚐTime(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ExpectedEnd = data
+		case "temporaryUntil":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("temporaryUntil"))
+			data, err := ec.unmarshalOTime2ᚖtimeᚐTime(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.TemporaryUntil = data
 		}
 	}
 
@@ -10387,6 +10542,13 @@ func (ec *executionContext) _BudgetWindow(ctx context.Context, sel ast.Selection
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "recurring":
+			out.Values[i] = ec._BudgetWindow_recurring(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "followingEnd":
+			out.Values[i] = ec._BudgetWindow_followingEnd(ctx, field, obj)
 		case "effectiveSchedule":
 			out.Values[i] = ec._BudgetWindow_effectiveSchedule(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -12393,6 +12555,28 @@ func (ec *executionContext) marshalNBudgetPeriod2ᚕgithubᚗcomᚋloopljᚋaxon
 	return ret
 }
 
+func (ec *executionContext) unmarshalNBudgetResetAction2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋpkgᚋbudgetᚐResetAction(ctx context.Context, v any) (budget.ResetAction, error) {
+	tmp, err := graphql.UnmarshalString(v)
+	res := budget.ResetAction(tmp)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalNBudgetResetAction2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋpkgᚋbudgetᚐResetAction(ctx context.Context, sel ast.SelectionSet, v budget.ResetAction) graphql.Marshaler {
+	_ = sel
+	res := graphql.MarshalString(string(v))
+	if res == graphql.Null {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
+		}
+	}
+	return res
+}
+
+func (ec *executionContext) unmarshalNBudgetResetOption2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐBudgetResetOption(ctx context.Context, v any) (*biz.BudgetResetOption, error) {
+	res, err := ec.unmarshalInputBudgetResetOption(ctx, v)
+	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
 func (ec *executionContext) unmarshalNBudgetRuleInput2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐBudgetRuleInputᚄ(ctx context.Context, v any) ([]*biz.BudgetRuleInput, error) {
 	var vSlice []any
 	vSlice = graphql.CoerceList(v)
@@ -13349,6 +13533,24 @@ func (ec *executionContext) marshalOBoolean2ᚖbool(ctx context.Context, sel ast
 	_ = ctx
 	res := graphql.MarshalBoolean(*v)
 	return res
+}
+
+func (ec *executionContext) unmarshalOBudgetResetOption2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐBudgetResetOptionᚄ(ctx context.Context, v any) ([]*biz.BudgetResetOption, error) {
+	if v == nil {
+		return nil, nil
+	}
+	var vSlice []any
+	vSlice = graphql.CoerceList(v)
+	var err error
+	res := make([]*biz.BudgetResetOption, len(vSlice))
+	for i := range vSlice {
+		ctx := graphql.WithPathContext(ctx, graphql.NewPathWithIndex(i))
+		res[i], err = ec.unmarshalNBudgetResetOption2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐBudgetResetOption(ctx, vSlice[i])
+		if err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
 }
 
 func (ec *executionContext) marshalOBudgetRule2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐBudgetRuleInput(ctx context.Context, sel ast.SelectionSet, v *biz.BudgetRuleInput) graphql.Marshaler {

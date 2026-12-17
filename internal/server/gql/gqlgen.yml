@@ -1141,6 +1141,12 @@ models:
   BudgetSettingsInput:
     model:
       - github.com/looplj/axonhub/internal/server/biz.BudgetSettingsInput
+  BudgetResetAction:
+    model:
+      - github.com/looplj/axonhub/internal/pkg/budget.ResetAction
+  BudgetResetOption:
+    model:
+      - github.com/looplj/axonhub/internal/server/biz.BudgetResetOption
   BudgetResetInput:
     model:
       - github.com/looplj/axonhub/internal/server/biz.BudgetResetInput

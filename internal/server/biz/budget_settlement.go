@@ -90,7 +90,7 @@ func (s *BudgetService) Settle(ctx context.Context, executionID int, cost *budge
 					}
 					clock = rule.StartFixedFiveHour(now, clock, *cost)
 					state.Policy.Clocks[rule.Period] = clock
-					if rule.Mode == budget.Rolling {
+					if rule.IsSliding(clock) {
 						continue
 					}
 					window, err := rule.Bounds(now, clock, loc)

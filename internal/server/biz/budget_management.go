@@ -177,27 +177,37 @@ func (s *APIKeyService) SaveBudget(ctx context.Context, kind string, ownerID int
 					oldZone = state.Policy.Timezone
 					current.Timezone = oldZone
 				}
-				scheduleChanged := current.Mode != desired.Mode || current.Minute != desired.Minute || oldZone != desired.Timezone || (restore[desired.Period] && state.Policy.Clocks[desired.Period].Anchor != nil)
+				clock := state.Policy.Clocks[current.Period]
+				previous, queued := state.Pending[current.Period]
+				restoreSliding := desired.Mode == budget.Rolling && clock.RecurringStart != nil && (restore[desired.Period] || previous.RestoreSliding)
+				keepPending := queued && previous.Rule.Mode == desired.Mode && previous.Rule.Minute == desired.Minute && previous.Rule.Timezone == desired.Timezone
+				restoreSchedule := restore[desired.Period] && (clock.Anchor != nil || clock.RecurringStart != nil)
+				scheduleChanged := current.Mode != desired.Mode || current.Minute != desired.Minute || oldZone != desired.Timezone || restoreSchedule
+				if keepPending {
+					previous.Rule = desired
+					previous.RestoreSliding = restoreSliding
+					state.Pending[current.Period] = previous
+					current.Limit = desired.Limit
+					state.Policy.Rules[i] = current
+					continue
+				}
 				if scheduleChanged && wasStarted && desired.Period != budget.Total {
 					loc, err := budgetRuleLocation(current, *state)
 					if err != nil {
 						return err
 					}
-					window, err := current.Bounds(now, state.Policy.Clocks[current.Period], loc)
+					window, err := current.Bounds(now, clock, loc)
 					if err != nil {
 						return err
 					}
 					at := now
-					if current.Mode == budget.Rolling {
+					if current.IsSliding(clock) {
 						at = now.Add(current.Duration())
 					} else if window.End != nil {
 						at = *window.End
 					}
 					if at.After(now) {
-						if previous, ok := state.Pending[current.Period]; ok && previous.Rule.Mode == desired.Mode && previous.Rule.Minute == desired.Minute && previous.Rule.Timezone == desired.Timezone {
-							at = previous.At
-						}
-						state.Pending[current.Period] = budget.PendingRule{Rule: desired, At: at}
+						state.Pending[current.Period] = budget.PendingRule{Rule: desired, At: at, RestoreSliding: restoreSliding}
 						current.Limit = desired.Limit
 						state.Policy.Rules[i] = current
 						continue
@@ -225,11 +235,21 @@ func (s *APIKeyService) SaveBudget(ctx context.Context, kind string, ownerID int
 	return
 }
 
+type BudgetResetOption struct {
+	Period         budget.Period      `json:"period"`
+	Action         budget.ResetAction `json:"action"`
+	KeepTemporary  bool               `json:"keepTemporary"`
+	Mode           budget.Mode        `json:"mode"`
+	ExpectedEnd    *time.Time         `json:"expectedEnd,omitempty"`
+	TemporaryUntil *time.Time         `json:"temporaryUntil,omitempty"`
+}
+
 type BudgetResetInput struct {
-	Periods     []budget.Period `json:"periods"`
-	ResetCycle  bool            `json:"resetCycle"`
-	Revision    int             `json:"revision"`
-	OperationID string          `json:"operationId"`
+	Options     []*BudgetResetOption `json:"options,omitempty"`
+	Periods     []budget.Period      `json:"periods"`
+	ResetCycle  bool                 `json:"resetCycle"`
+	Revision    int                  `json:"revision"`
+	OperationID string               `json:"operationId"`
 }
 
 func (s *APIKeyService) ResetBudget(ctx context.Context, kind string, ownerID int, input BudgetResetInput) (view *BudgetView, err error) {
@@ -287,75 +307,127 @@ func (s *APIKeyService) ResetBudget(ctx context.Context, kind string, ownerID in
 	return
 }
 
-func applyBudgetReset(account *ent.BudgetAccount, input BudgetResetInput, now time.Time) error {
-	state := &account.State
-	selected := map[budget.Period]bool{}
-	for _, period := range input.Periods {
-		if selected[period] {
-			return fmt.Errorf("duplicate reset period")
-		}
-		selected[period] = true
-		found := false
-		for _, rule := range state.Policy.Rules {
-			if rule.Period != period {
-				continue
-			}
-			found = true
-			loc, err := budgetRuleLocation(rule, *state)
-			if err != nil {
-				return err
-			}
-			restart := input.ResetCycle && rule.CanRestartCycle()
-			clock, err := rule.Reset(now, state.Policy.Clocks[period], loc, restart)
-			if err != nil {
-				return err
-			}
-			state.Policy.Clocks[period] = clock
-			delete(state.Policy.Temporary, period)
-			window, err := rule.Bounds(now, clock, loc)
-			if err != nil {
-				return err
-			}
-			state.Counters[period] = budget.Counter{Start: window.Start, ResetVersion: clock.ResetVersion}
-			if pending, ok := state.Pending[period]; ok && restart && window.End != nil {
-				pending.At = *window.End
-				state.Pending[period] = pending
-			}
-		}
-		if !found {
-			return fmt.Errorf("unknown reset period")
-		}
+func (o *BudgetResetOption) validate(rule budget.Rule, clock budget.Clock, grant budget.WindowGrant, now time.Time, loc *time.Location) error {
+	if o == nil || o.Period != rule.Period {
+		return fmt.Errorf("budget reset option does not match selected period")
 	}
-
+	var end, until *time.Time
+	if !rule.IsSliding(clock) {
+		current, err := rule.Bounds(now, clock, loc)
+		if err != nil {
+			return err
+		}
+		end = current.End
+	}
+	if grant.Amount > 0 {
+		until = &grant.Until
+	}
+	if rule.Mode != o.Mode || !sameBudgetTime(end, o.ExpectedEnd) || !sameBudgetTime(until, o.TemporaryUntil) || (o.KeepTemporary && until == nil) {
+		return fmt.Errorf("budget window changed; reload the reset preview")
+	}
 	return nil
 }
 
-func (s *APIKeyService) PreviewBudgetReset(ctx context.Context, kind string, ownerID int, input BudgetResetInput) (view *BudgetView, err error) {
+func applyBudgetReset(account *ent.BudgetAccount, input BudgetResetInput, now time.Time) error {
+	if len(input.Periods) == 0 {
+		return fmt.Errorf("select budget periods")
+	}
+	if input.Options != nil && (input.ResetCycle || len(input.Options) != len(input.Periods)) {
+		return fmt.Errorf("expected one reset option per period without resetCycle")
+	}
+	state := &account.State
+	rules := make(map[budget.Period]budget.Rule, len(state.Policy.Rules))
+	for _, rule := range state.Policy.Rules {
+		rules[rule.Period] = rule
+	}
+	for i, period := range input.Periods {
+		rule, ok := rules[period]
+		if !ok {
+			return fmt.Errorf("unknown or duplicate reset period")
+		}
+		delete(rules, period)
+		loc, err := budgetRuleLocation(rule, *state)
+		if err != nil {
+			return err
+		}
+		clock := state.Policy.Clocks[period]
+		reschedule := input.ResetCycle && rule.CanRestartCycle()
+		keepGrant := false
+		if input.Options == nil {
+			// 已发布的客户端只传一个开关，仍只重启选中的固定周期。
+			clock, err = rule.Reset(now, clock, loc, reschedule)
+		} else {
+			option := input.Options[i]
+			if err := option.validate(rule, clock, state.Policy.ActiveGrant(rule, now), now, loc); err != nil {
+				return err
+			}
+			keepGrant = option.KeepTemporary
+			reschedule = option.Action != budget.ClearUsage
+			clock, err = rule.ResetWithAction(now, clock, loc, option.Action)
+		}
+		if err != nil {
+			return err
+		}
+		window, err := rule.Bounds(now, clock, loc)
+		if err != nil {
+			return err
+		}
+		state.Policy.Clocks[period] = clock
+		state.Counters[period] = budget.Counter{Start: window.Start, ResetVersion: clock.ResetVersion}
+		if !keepGrant {
+			delete(state.Policy.Temporary, period)
+		}
+		if pending, ok := state.Pending[period]; ok && reschedule && window.End != nil {
+			pending.At = *window.End
+			state.Pending[period] = pending
+		}
+	}
+	return nil
+}
+
+func (s *APIKeyService) PreviewBudgetReset(ctx context.Context, kind string, ownerID int, input BudgetResetInput) (*BudgetView, error) {
 	projectID, err := s.BudgetOwner(ctx, kind, ownerID, true)
 	if err != nil {
 		return nil, err
 	}
 	defaultTimezone := s.SystemService.TimeLocation(ctx).String()
-	err = NewBudgetService(s.db).transaction(ctx, func(ctx context.Context, db *ent.Client) error {
-		account, err := db.BudgetAccount.Query().Where(budgetaccount.ProjectIDEQ(projectID), budgetaccount.OwnerKindEQ(budgetaccount.OwnerKind(kind)), budgetaccount.OwnerIDEQ(ownerID)).Only(ctx)
-		if err != nil {
-			return err
-		}
-		if account.Revision != int64(input.Revision) {
-			return fmt.Errorf("budget settings changed; reload the reset preview")
-		}
-		if account.Revision == 0 {
-			account.State.Policy.Timezone = defaultTimezone
-		}
-		now := time.Now().UTC()
-		if err = advanceBudget(account, now); err != nil {
-			return err
-		}
-		if err = applyBudgetReset(account, input, now); err != nil {
-			return err
-		}
-		view, err = buildBudgetView(ctx, db, account, now)
-		return err
+	return readBudgetSnapshot(ctx, s.entFromContext(ctx), func(ctx context.Context, db *ent.Client) (*BudgetView, error) {
+		return authz.RunAsHost(ctx, db, "budget-reset-preview", func(ctx context.Context) (*BudgetView, error) {
+			account, err := db.BudgetAccount.Query().Where(budgetaccount.ProjectIDEQ(projectID), budgetaccount.OwnerKindEQ(budgetaccount.OwnerKind(kind)), budgetaccount.OwnerIDEQ(ownerID)).Only(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if account.Revision != int64(input.Revision) {
+				return nil, fmt.Errorf("budget settings changed; reload the reset preview")
+			}
+			if account.Revision == 0 {
+				account.State.Policy.Timezone = defaultTimezone
+			}
+			return previewBudgetReset(ctx, db, account, input, time.Now().UTC())
+		})
 	})
-	return
+}
+
+func previewBudgetReset(ctx context.Context, db *ent.Client, account *ent.BudgetAccount, input BudgetResetInput, now time.Time) (*BudgetView, error) {
+	// 同一笔请求可能在弹层打开后暂占或结算。前后金额共用一次账本读取，只清零选中周期的已用金额。
+	usage, err := budgetUsage(ctx, db, account, now)
+	if err != nil {
+		return nil, err
+	}
+	before, err := buildBudgetViewWithUsage(ctx, db, account, now, usage, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := applyBudgetReset(account, input, now); err != nil {
+		return nil, err
+	}
+	for _, period := range input.Periods {
+		usage[period] = budget.Usage{Reserved: usage[period].Reserved}
+	}
+	after, err := buildBudgetViewWithUsage(ctx, db, account, now, usage, true)
+	if err != nil {
+		return nil, err
+	}
+	after.BeforeReset = before.Windows
+	return after, nil
 }

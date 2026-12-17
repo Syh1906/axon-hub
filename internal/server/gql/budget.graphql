@@ -1,3 +1,8 @@
+extend type BudgetView {
+ """Balances immediately before a previewed reset. Only populated by previewAPIKeyBudgetReset."""
+ beforeReset: [BudgetWindow!]
+}
+
 extend type Query {
  previewAPIKeyBudgetReset(kind: String!, ownerID: Int!, input: BudgetResetInput!): BudgetView!
  apiKeyBudget(kind: String!, ownerID: Int!): BudgetView!

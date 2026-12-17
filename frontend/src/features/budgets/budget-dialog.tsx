@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import { usePermissions } from '@/hooks/usePermissions';
+import { useCurrencyDisplayDecimals } from '@/hooks/use-currency-display';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
@@ -10,18 +10,10 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { useGeneralSettings } from '@/features/system/data/system';
-import { useCurrencyDisplayDecimals } from '@/hooks/use-currency-display';
+import { BudgetResetDialog, useCanResetBudget } from './budget-reset';
 import { BudgetSummary } from './budget-summary';
 import { BudgetTable, BudgetTime } from './budget-table';
-import {
-  useBudget,
-  useBudgetMutation,
-  useBudgetResetPreview,
-  type BudgetRule,
-  type BudgetTarget,
-  type BudgetView,
-  type BudgetPeriod,
-} from './data';
+import { useBudget, useBudgetMutation, type BudgetRule, type BudgetTarget, type BudgetView } from './data';
 import { extendBudgetExpiry } from './expiry';
 
 const minuteText = (minute: number) => String(Math.floor(minute / 60)).padStart(2, '0') + ':' + String(minute % 60).padStart(2, '0');
@@ -60,6 +52,12 @@ export function BudgetDialog({
 }) {
   const { t } = useTranslation();
   const query = useBudget(target);
+  const canReset = useCanResetBudget();
+  // 额度版本变化会重建设置表单。重置弹窗需独立保留待确认的操作编号。
+  const [reset, setReset] = useState(false);
+  if (initialView === 'reset' && canReset && query.data) {
+    return <BudgetResetDialog target={target} view={query.data} onClose={onClose} />;
+  }
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className='flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[800px]'>
@@ -84,8 +82,12 @@ export function BudgetDialog({
             target={target}
             view={query.data}
             onClose={onClose}
+            onReset={() => setReset(true)}
             initialView={initialView}
           />
+        )}
+        {reset && canReset && query.data && (
+          <BudgetResetDialog target={target} view={query.data} onClose={() => setReset(false)} />
         )}
       </DialogContent>
     </Dialog>
@@ -95,16 +97,17 @@ function BudgetForm({
   target,
   view,
   onClose,
+  onReset,
   initialView,
 }: {
   target: BudgetTarget;
   view: BudgetView;
   onClose: () => void;
+  onReset: () => void;
   initialView: 'settings' | 'usage' | 'reset';
 }) {
   const { t } = useTranslation();
-  const { apiKeyPermissions, hasProjectScope } = usePermissions();
-  const writable = apiKeyPermissions.canWrite && hasProjectScope('write_users') && hasProjectScope('write_roles');
+  const writable = useCanResetBudget();
   const [rules, setRules] = useState<BudgetRule[]>(() =>
     view.windows.map((w) => ({
       period: w.period,
@@ -117,7 +120,6 @@ function BudgetForm({
   const [timezone, setTimezone] = useState(view.timezone);
   const [expiry, setExpiry] = useState(localDate(view.expiresAt));
   const [details, setDetails] = useState(initialView === 'usage');
-  const [reset, setReset] = useState(initialView === 'reset');
   const [operationID] = useState(() => crypto.randomUUID());
   const mutation = useBudgetMutation(target);
   const patch = (index: number, change: Partial<BudgetRule>) =>
@@ -238,6 +240,21 @@ function BudgetForm({
                       )}
                     </div>
                   )}
+                  {view.windows[index].recurring && (
+                    <div className='text-muted-foreground text-xs'>
+                      {t('budgets.interval.' + r.period)}
+                      {!view.windows[index].pendingAt && r.mode === 'rolling' && (
+                        <Button
+                          variant='link'
+                          size='sm'
+                          disabled={!writable}
+                          onClick={() => patch(index, { restoreCalendar: !r.restoreCalendar })}
+                        >
+                          {t(r.restoreCalendar ? 'budgets.restoreSlidingSelected' : 'budgets.restoreSliding')}
+                        </Button>
+                      )}
+                    </div>
+                  )}
                   {view.windows[index].effectiveSchedule && (
                     <div className='text-muted-foreground text-xs'>
                       {t('budgets.restarted')}: {view.windows[index].effectiveSchedule}
@@ -315,7 +332,12 @@ function BudgetForm({
           <Button variant='ghost' size='sm' aria-expanded={details} onClick={() => setDetails(!details)}>
             {t(details ? 'budgets.hideUsage' : 'budgets.showUsage')}
           </Button>
-          <Button variant='outline' size='sm' disabled={!writable || mutation.isPending} onClick={() => setReset(true)}>
+          <Button
+            variant='outline'
+            size='sm'
+            disabled={!writable || mutation.isPending || (!view.hasLimits && !view.accountingStartedAt)}
+            onClick={onReset}
+          >
             {t('budgets.reset')}
           </Button>
         </div>
@@ -337,98 +359,6 @@ function BudgetForm({
           </Button>
         )}
       </DialogFooter>
-      {reset && writable && (
-        <BudgetResetDialog
-          target={target}
-          view={view}
-          onClose={() => {
-            setReset(false);
-            if (initialView === 'reset') onClose();
-          }}
-        />
-      )}
     </>
-  );
-}
-function BudgetResetDialog({ target, view, onClose }: { target: BudgetTarget; view: BudgetView; onClose: () => void }) {
-  const { t } = useTranslation();
-  const [periods, setPeriods] = useState<BudgetPeriod[]>([]);
-  const [resetCycle, setResetCycle] = useState(false);
-  const [operationID] = useState(() => crypto.randomUUID());
-  const mutation = useBudgetMutation(target, true);
-  const canRestartCycle = view.windows.some((w) => periods.includes(w.period) && w.canResetCycle);
-  const restartSelectedCycle = canRestartCycle && resetCycle;
-  const preview = useBudgetResetPreview(target, { periods, resetCycle: restartSelectedCycle, revision: view.revision, operationID });
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className='sm:max-w-lg'>
-        <DialogHeader>
-          <DialogTitle>{t('budgets.reset')}</DialogTitle>
-          <DialogDescription>{t('budgets.resetHelp')}</DialogDescription>
-        </DialogHeader>
-        <label className='flex items-center gap-2'>
-          <Checkbox
-            checked={periods.length === view.windows.length}
-            onCheckedChange={(value) => setPeriods(value ? view.windows.map((w) => w.period) : [])}
-          />
-          {t('budgets.allPeriods')}
-        </label>
-        <div className='grid gap-2'>
-          {view.windows.map((w) => (
-            <label key={w.period} className='grid grid-cols-[20px_60px_1fr] items-center gap-2 rounded-md border p-2 text-center text-sm'>
-              <Checkbox
-                checked={periods.includes(w.period)}
-                onCheckedChange={(value) => setPeriods((old) => (value ? [...old, w.period] : old.filter((p) => p !== w.period)))}
-              />
-              <span>{t('budgets.periods.' + w.period)}</span>
-              <span className='text-muted-foreground'>
-                {t(
-                  restartSelectedCycle && periods.includes(w.period) && w.canResetCycle ? 'budgets.restartSelected' : 'budgets.keepSchedule'
-                )}
-                {w.mode === 'fixed' && w.period !== 'total' && periods.includes(w.period) && preview.data && (
-                  <div>
-                    <BudgetTime value={w.windowEnd} timezone={w.timezone} /> →{' '}
-                    <BudgetTime value={preview.data.windows.find((p) => p.period === w.period)?.windowEnd ?? null} timezone={w.timezone} />
-                  </div>
-                )}
-              </span>
-            </label>
-          ))}
-        </div>
-        <label className='flex items-center gap-2 text-sm'>
-          <Checkbox
-            checked={restartSelectedCycle}
-            disabled={!canRestartCycle || mutation.isPending}
-            onCheckedChange={(value) => setResetCycle(value === true)}
-          />
-          {t('budgets.restartCycle')}
-        </label>
-        <p className='text-muted-foreground text-xs'>{t('budgets.resetNote')}</p>
-        {preview.error && (
-          <p role='alert' className='text-destructive text-sm'>
-            {preview.error.message}
-          </p>
-        )}
-        <DialogFooter>
-          <Button variant='outline' disabled={mutation.isPending} onClick={onClose}>
-            {t('common.buttons.cancel')}
-          </Button>
-          <Button
-            disabled={!periods.length || mutation.isPending || preview.isFetching || !preview.data || !!preview.error}
-            onClick={async () => {
-              try {
-                await mutation.mutateAsync({ periods, resetCycle: restartSelectedCycle, revision: view.revision, operationID });
-                toast.success(t('budgets.resetDone'));
-                onClose();
-              } catch (error) {
-                toast.error((error as Error).message);
-              }
-            }}
-          >
-            {t('budgets.confirmReset')}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }

@@ -159,3 +159,82 @@ func TestAmountsAndReservationBounds(t *testing.T) {
 	require.False(t, Fits(100, 100, 0, 0))
 	require.True(t, Fits(0, 100, 100, 100))
 }
+
+func TestSkipOneCalendarRefresh(t *testing.T) {
+	loc, err := time.LoadLocation("Asia/Singapore")
+	require.NoError(t, err)
+	now := instant(t, "2026-12-17T20:00:00+08:00")
+	for _, tc := range []struct {
+		period         Period
+		minute         int
+		end, following string
+	}{
+		{Daily, 0, "2026-12-19T00:00:00+08:00", "2026-12-20T00:00:00+08:00"},
+		{Daily, 135, "2026-12-19T02:15:00+08:00", "2026-12-20T02:15:00+08:00"},
+		{Weekly, 0, "2026-12-28T00:00:00+08:00", "2027-01-04T00:00:00+08:00"},
+		{Monthly, 0, "2027-02-01T00:00:00+08:00", "2027-03-01T00:00:00+08:00"},
+	} {
+		r := Rule{Period: tc.period, Mode: Fixed, Minute: tc.minute}
+		initial, err := r.Bounds(now, Clock{}, loc)
+		require.NoError(t, err)
+		clock, err := r.ResetWithAction(now, Clock{}, loc, SkipRefresh)
+		require.NoError(t, err)
+		w, err := r.Bounds(*initial.End, clock, loc)
+		require.NoError(t, err)
+		require.True(t, w.Start.Equal(*initial.Start))
+		require.True(t, w.End.Equal(instant(t, tc.end)))
+		clock, err = r.ResetWithAction(*initial.End, clock, loc, ClearUsage)
+		require.NoError(t, err)
+		after, err := r.Bounds(*w.End, clock, loc)
+		require.NoError(t, err)
+		require.True(t, after.Start.Equal(*w.End))
+		require.True(t, after.End.Equal(instant(t, tc.following)))
+		require.Nil(t, clock.Anchor)
+	}
+}
+
+func TestRecurringResetAndClear(t *testing.T) {
+	now := instant(t, "2026-12-17T20:00:00+08:00")
+	for period, hours := range map[Period]int{FiveHour: 5, Daily: 24, Weekly: 168, Monthly: 720} {
+		r := Rule{Mode: Rolling, Period: period}
+		previous, err := r.ResetWithAction(now, Clock{}, time.UTC, ClearUsage)
+		require.NoError(t, err)
+		require.True(t, r.IsSliding(previous))
+		clock, err := r.ResetWithAction(now, previous, time.UTC, RestartCycle)
+		require.NoError(t, err)
+		require.False(t, r.IsSliding(clock))
+		duration := time.Duration(hours) * time.Hour
+		for _, n := range []int{0, 1, 2, 9} {
+			at := now.Add(time.Duration(n) * duration)
+			window, err := r.Bounds(at, clock, time.UTC)
+			require.NoError(t, err)
+			require.True(t, window.Contains(at))
+			require.True(t, window.Start.Equal(at))
+			require.True(t, window.End.Equal(at.Add(duration)))
+			require.False(t, window.Contains(*window.End))
+		}
+		cleared, err := r.ResetWithAction(now.Add(time.Hour), clock, time.UTC, ClearUsage)
+		require.NoError(t, err)
+		require.True(t, cleared.RecurringStart.Equal(now))
+		require.Equal(t, clock.CycleVersion, cleared.CycleVersion)
+		require.Equal(t, clock.ResetVersion+1, cleared.ResetVersion)
+		_, err = r.ResetWithAction(now, clock, time.UTC, SkipRefresh)
+		require.Error(t, err)
+	}
+	for _, r := range []Rule{{Mode: Fixed, Period: Daily}, {Mode: Fixed, Period: Total}} {
+		_, err := r.ResetWithAction(now, Clock{}, time.UTC, RestartCycle)
+		require.Error(t, err)
+	}
+}
+
+func TestRollingIgnoresExpiredFixedAnchor(t *testing.T) {
+	now := instant(t, "2026-12-17T20:00:00+08:00")
+	anchor := now.Add(-6 * time.Hour)
+	rule := Rule{Period: FiveHour, Mode: Rolling}
+	clock := Clock{Anchor: &anchor}
+	window, err := rule.Bounds(now, clock, time.UTC)
+	require.NoError(t, err)
+	require.True(t, rule.IsSliding(clock))
+	require.True(t, window.StartExclusive)
+	require.True(t, window.End.Equal(now))
+}

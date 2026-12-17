@@ -125,13 +125,21 @@ func advanceBudget(account *ent.BudgetAccount, now time.Time) error {
 			delete(state.Counters, rule.Period)
 			clock := state.Policy.Clocks[rule.Period]
 			clock.Anchor = nil
+			if rule.Mode != budget.Rolling || pending.RestoreSliding {
+				clock.RecurringStart = nil
+			}
+			clock.Extended = nil
 			clock.CycleVersion++
 			state.Policy.Clocks[rule.Period] = clock
 		}
-		if rule.Mode == budget.Rolling {
+		clock := state.Policy.Clocks[rule.Period]
+		if rule.IsSliding(clock) {
 			continue
 		}
-		clock := state.Policy.Clocks[rule.Period]
+		if clock.Extended != nil && !now.Before(clock.Extended.End) {
+			clock.Extended = nil
+			state.Policy.Clocks[rule.Period] = clock
+		}
 		loc, err := budgetRuleLocation(rule, *state)
 		if err != nil {
 			return err

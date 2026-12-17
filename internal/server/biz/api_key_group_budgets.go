@@ -73,21 +73,21 @@ func (s *APIKeyService) budgetSummaryViews(ctx context.Context, projectID int, k
 			for _, rule := range a.State.Policy.Rules {
 				u := budget.Usage{Reserved: budget.Amount(a.Reserved)}
 				counter, exists := a.State.Counters[rule.Period]
-				if rule.Mode == budget.Fixed && exists {
+				clock := a.State.Policy.Clocks[rule.Period]
+				if !rule.IsSliding(clock) && exists {
 					u.Settled = counter.Amount
 				} else if !a.State.Policy.StartedAt.IsZero() {
 					loc, err := budgetRuleLocation(rule, a.State)
 					if err != nil {
 						return nil, err
 					}
-					clock := a.State.Policy.Clocks[rule.Period]
 					w, err := rule.Bounds(now, clock, loc)
 					if err != nil {
 						return nil, err
 					}
 					if !w.Empty {
 						w = budgetPostingWindow(w, a.State.Policy.StartedAt)
-						terms[rule.Period] = append(terms[rule.Period], term{a.ID, w, clock.ResetVersion, rule.Mode == budget.Rolling})
+						terms[rule.Period] = append(terms[rule.Period], term{a.ID, w, clock.ResetVersion, rule.IsSliding(clock)})
 						if earliest == nil || w.Start.Before(*earliest) {
 							earliest = w.Start
 						}

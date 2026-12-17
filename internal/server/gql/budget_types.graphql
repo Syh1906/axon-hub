@@ -3,11 +3,20 @@ enum BudgetMode { fixed rolling }
 type BudgetRule { period: BudgetPeriod! mode: BudgetMode! limit: String! minute: Int! }
 input BudgetRuleInput { restoreCalendar: Boolean! = false period: BudgetPeriod! mode: BudgetMode! limit: String! minute: Int! }
 input BudgetSettingsInput { rules: [BudgetRuleInput!]! timezone: String! expiresAt: Time revision: Int! operationID: String! }
-input BudgetResetInput { periods: [BudgetPeriod!]! resetCycle: Boolean! revision: Int! operationID: String! }
+enum BudgetResetAction { clear skip restart }
+input BudgetResetOption {
+ period: BudgetPeriod! action: BudgetResetAction! keepTemporary: Boolean!
+ mode: BudgetMode! expectedEnd: Time temporaryUntil: Time
+}
+input BudgetResetInput {
+ periods: [BudgetPeriod!]! resetCycle: Boolean! revision: Int! operationID: String!
+ options: [BudgetResetOption!]
+}
 type BudgetWindow {
  temporaryAmount: String! temporaryUntil: Time
  period: BudgetPeriod! mode: BudgetMode! minute: Int! limit: String! settled: String! reserved: String! available: String!
  windowStart: Time windowEnd: Time nextReleaseAt: Time resetAt: Time canResetCycle: Boolean!
+ recurring: Boolean! followingEnd: Time
  effectiveSchedule: String! timezone: String! pendingRule: BudgetRule pendingAt: Time
 }
 type BudgetView {

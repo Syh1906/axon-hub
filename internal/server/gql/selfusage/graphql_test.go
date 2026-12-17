@@ -325,13 +325,17 @@ func TestBudgetSelfUsageReturnsOnlyCurrentKeyAndGroup(t *testing.T) {
 	}{{p.ID, key.ID, budgetaccount.OwnerKindKey}, {p.ID, group.ID, budgetaccount.OwnerKindGroup}, {other.ID, otherKey.ID, budgetaccount.OwnerKindKey}} {
 		state := budget.NewState()
 		state.Policy.StartedAt = time.Now().UTC()
-		state.Policy.Rules = []budget.Rule{{Period: budget.Total, Mode: budget.Fixed, Limit: 100000000}}
+		state.Policy.Rules = []budget.Rule{
+			{Period: budget.Total, Mode: budget.Fixed, Limit: 100000000},
+			{Period: budget.Weekly, Mode: budget.Rolling, Limit: 100000000},
+		}
+		state.Policy.Clocks[budget.Weekly] = budget.Clock{RecurringStart: &state.Policy.StartedAt}
 		db.BudgetAccount.Create().SetProjectID(target.project).SetOwnerKind(target.kind).SetOwnerID(target.id).SetState(state).SaveX(seed)
 	}
 	service := biz.NewSelfUsageService(db, biz.NewSystemService(biz.SystemServiceParams{Ent: db, CacheConfig: xcache.Config{Mode: xcache.ModeMemory}}))
 	handler := NewGraphqlHandlers(Dependencies{SelfUsageService: service}).Graphql
 	ctx := contexts.WithAPIKey(context.Background(), key)
-	payload, err := json.Marshal(map[string]string{"query": "{ selfUsageBudgets { ownerKind ownerID windows { period limit settled reserved available } } }"})
+	payload, err := json.Marshal(map[string]string{"query": "{ selfUsageBudgets { ownerKind ownerID windows { period limit settled reserved available recurring windowEnd followingEnd } } }"})
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/self-service/v1/graphql", bytes.NewReader(payload)).WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
@@ -351,4 +355,7 @@ func TestBudgetSelfUsageReturnsOnlyCurrentKeyAndGroup(t *testing.T) {
 	require.Equal(t, "group", result.Data.Views[1].OwnerKind)
 	require.Equal(t, group.ID, result.Data.Views[1].OwnerID)
 	require.Equal(t, "1.00000000", result.Data.Views[0].Windows[0].Available)
+	window := result.Data.Views[0].Windows[1]
+	require.True(t, window.Recurring)
+	require.Equal(t, 7*24*time.Hour, window.FollowingEnd.Sub(*window.WindowEnd))
 }

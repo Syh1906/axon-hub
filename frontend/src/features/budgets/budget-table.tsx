@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { currencyFractionDigits } from '@/utils/currency-display';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import type { BudgetView, BudgetWindow } from './data';
+import { isSliding } from './reset';
 
 export function BudgetTime({ value, timezone }: { value: string | null; timezone: string }) {
   const { i18n } = useTranslation();
@@ -22,28 +23,36 @@ export function BudgetTime({ value, timezone }: { value: string | null; timezone
 }
 export function BudgetSchedule({ window }: { window: BudgetWindow }) {
   const { t } = useTranslation();
+  const sliding = isSliding(window);
+  const deadline = sliding ? window.nextReleaseAt : window.windowEnd;
   return (
     <div className='text-muted-foreground space-y-1 text-xs'>
       <div>
-        {t(
-          `budgets.mode.${window.period === 'total' ? 'total' : window.mode === 'rolling' ? window.period + 'Rolling' : window.period + 'Fixed'}`
-        )}
+        {window.recurring
+          ? t('budgets.interval.' + window.period)
+          : t(
+              `budgets.mode.${window.period === 'total' ? 'total' : window.mode === 'rolling' ? window.period + 'Rolling' : window.period + 'Fixed'}`
+            )}
       </div>
       {window.effectiveSchedule && (
         <div>
           {t('budgets.restarted')}: {window.effectiveSchedule}
         </div>
       )}
-      {(window.mode === 'rolling' ? window.nextReleaseAt : window.windowEnd) && (
+      {deadline && (
         <div>
-          {t(window.mode === 'rolling' ? 'budgets.nextRelease' : 'budgets.nextRefresh')}{' '}
-          <BudgetTime value={window.mode === 'rolling' ? window.nextReleaseAt : window.windowEnd} timezone={window.timezone} />
+          {t(sliding ? 'budgets.nextRelease' : 'budgets.nextRefresh')} <BudgetTime value={deadline} timezone={window.timezone} />
         </div>
       )}
     </div>
   );
 }
-export function BudgetTable({ view, currency, onlyLimited = false, currencyDisplayDecimals }: {
+export function BudgetTable({
+  view,
+  currency,
+  onlyLimited = false,
+  currencyDisplayDecimals,
+}: {
   view: BudgetView;
   currency: string;
   onlyLimited?: boolean;
@@ -81,10 +90,12 @@ export function BudgetTable({ view, currency, onlyLimited = false, currencyDispl
                 <TableCell className='text-center break-words'>
                   {amount(w.settled)}
                   <div className='text-muted-foreground text-xs'>/ {Number(w.limit) > 0 ? amount(w.limit) : t('budgets.unlimited')}</div>
-                  {w.temporaryUntil && <div className='text-muted-foreground text-xs'>
-                    {t('kg.quick.temporary')} +{amount(w.temporaryAmount)} · {t('kg.quick.until')}{' '}
-                    <BudgetTime value={w.temporaryUntil} timezone={w.timezone} />
-                  </div>}
+                  {w.temporaryUntil && (
+                    <div className='text-muted-foreground text-xs'>
+                      {t('kg.quick.temporary')} +{amount(w.temporaryAmount)} · {t('kg.quick.until')}{' '}
+                      <BudgetTime value={w.temporaryUntil} timezone={w.timezone} />
+                    </div>
+                  )}
                 </TableCell>
                 <TableCell className='text-center break-words'>{amount(w.reserved)}</TableCell>
                 <TableCell className='text-center break-words'>{Number(w.limit) > 0 ? amount(w.available) : '—'}</TableCell>

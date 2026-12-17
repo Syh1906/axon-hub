@@ -1,21 +1,25 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import Decimal from 'decimal.js-light';
-import { Pencil } from 'lucide-react';
+import { Pencil, RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { cn } from '@/lib/utils';
+import { currencyFractionDigits } from '@/utils/currency-display';
+import { useCurrencyDisplayDecimals } from '@/hooks/use-currency-display';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Separator } from '@/components/ui/separator';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import { useBudget, type BudgetPeriod, type BudgetView } from '@/features/budgets/data';
+import { BudgetResetPanel, useCanResetBudget } from '@/features/budgets/budget-reset';
 import { BudgetTime } from '@/features/budgets/budget-table';
+import { useBudget, type BudgetPeriod, type BudgetView } from '@/features/budgets/data';
 import { extendBudgetExpiry } from '@/features/budgets/expiry';
+import { isSliding } from '@/features/budgets/reset';
 import { useGeneralSettings } from '@/features/system/data/system';
-import { useCurrencyDisplayDecimals } from '@/hooks/use-currency-display';
-import { currencyFractionDigits } from '@/utils/currency-display';
 import { useManagementAPI, type Group, type ManagementRow } from './data';
 import { localExpiry as toLocal, expiryInstant } from './quick-edit-date';
 import { useSubmission } from './submission';
@@ -210,11 +214,14 @@ function QuickForm({
   const id = useId();
   // Capture the revision with the values being edited, rather than silently overwriting newer changes.
   const [snapshot] = useState(target);
+  const [reset, setReset] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+  const canReset = useCanResetBudget();
   const flow = useQuickSave(snapshot, onClose);
   useEffect(() => {
-    onLock(flow.busy);
+    onLock(flow.busy || resetBusy);
     onPendingChange(flow.uncertain);
-  }, [flow.busy, flow.uncertain, onLock, onPendingChange]);
+  }, [flow.busy, resetBusy, flow.uncertain, onLock, onPendingChange]);
   const { data: settings } = useGeneralSettings();
   const basic = kind === 'name' || kind === 'note';
   const expiry = kind === 'expiry';
@@ -223,14 +230,18 @@ function QuickForm({
   const [note, setNote] = useState(snapshot.note ?? '');
   const [mode, setMode] = useState('set');
   const temporary = mode === 'temporary';
-  const detail = useBudget({ kind: snapshot.kind, ownerID: snapshot.row.targetID!, name: snapshot.name }, temporary, undefined, 0);
+  const budgetTarget = { kind: snapshot.kind, ownerID: snapshot.row.targetID!, name: snapshot.name };
+  const detail = useBudget(budgetTarget, temporary && !reset, undefined, 0);
   // Keep the deadline the administrator actually saw, even if a query refreshes while typing.
   const [grantView, setGrantView] = useState<BudgetView | null>(null);
   useEffect(() => {
     if (temporary && !grantView && detail.data && !detail.isFetching && !detail.isError) setGrantView(detail.data);
   }, [temporary, grantView, detail.data, detail.isFetching, detail.isError]);
   const window = temporary ? grantView?.windows.find((w) => w.period === kind) : initialWindow;
-  const until = window?.mode === 'rolling' ? window.nextReleaseAt : window?.windowEnd;
+  const sliding = window && isSliding(window);
+  const until = sliding ? window.nextReleaseAt : window?.windowEnd;
+  const grantConflict = !!window?.temporaryUntil && (!until || Date.parse(window.temporaryUntil) !== Date.parse(until));
+  const showReset = canReset && initialWindow && Number(initialWindow.limit) > 0;
   const scheduleChangesFirst = !!until && !!window?.pendingAt && Date.parse(window.pendingAt) < Date.parse(until);
   const [amount, setAmount] = useState(initialWindow?.limit ?? '0');
   const [date, setDate] = useState(toLocal(snapshot.budget?.expiresAt ?? null));
@@ -247,7 +258,8 @@ function QuickForm({
       ? never || (!!date && validExpiry)
       : !!limit &&
         (mode === 'set' || new Decimal(amount).greaterThan(0)) &&
-        (!temporary || (!!until && !!grantView && !grantView.expired && !scheduleChangesFirst && Number(window?.limit) > 0));
+        (!temporary ||
+          (!!until && !!grantView && !grantView.expired && !grantConflict && !scheduleChangesFirst && Number(window?.limit) > 0));
   const title = basic
     ? t(snapshot.kind === 'group' ? 'kg.quick.basic' : 'kg.keyName')
     : expiry
@@ -292,191 +304,246 @@ function QuickForm({
     <PopoverContent
       aria-labelledby={id + 'title'}
       align='start'
-      className='max-h-[min(80dvh,600px)] w-[340px] max-w-[calc(100vw-24px)] overflow-y-auto'
+      sticky='always'
+      className={cn(
+        'w-[340px] max-w-[calc(100vw-24px)]',
+        reset
+          ? 'flex max-h-[min(80dvh,600px,var(--radix-popover-content-available-height))] flex-col overflow-hidden py-3'
+          : 'max-h-[min(80dvh,600px)] overflow-y-auto'
+      )}
       collisionPadding={12}
       onInteractOutside={(event) => {
-        if (flow.busy) event.preventDefault();
+        if (flow.busy || resetBusy) event.preventDefault();
       }}
       onEscapeKeyDown={(event) => {
-        if (flow.busy) event.preventDefault();
+        if (flow.busy || resetBusy) event.preventDefault();
       }}
     >
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          save();
-        }}
-        className='flex flex-col gap-3'
-      >
-        <div className='flex items-center justify-between gap-2'>
-          <h3 id={id + 'title'} className='font-semibold'>
-            {title}
-          </h3>
-          <span className='text-muted-foreground truncate text-xs'>{snapshot.name}</span>
-        </div>
-        <fieldset disabled={flow.busy || flow.uncertain || flow.readError} className='flex min-w-0 flex-col gap-3'>
-          {basic ? (
-            <>
-              <Label htmlFor={id + 'name'}>{t('kg.field.name')}</Label>
-              <Input id={id + 'name'} autoFocus={kind === 'name'} value={name} onChange={(e) => setName(e.target.value)} />
-              {snapshot.kind === 'group' && (
-                <>
-                  <Label htmlFor={id + 'note'}>{t('kg.note')}</Label>
-                  <Textarea
-                    id={id + 'note'}
-                    autoFocus={kind === 'note'}
-                    rows={3}
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                    placeholder={t('kg.quick.optionalNote')}
-                  />
-                </>
-              )}
-            </>
-          ) : expiry ? (
-            <>
-              <p className='text-muted-foreground text-xs'>
-                {t('kg.quick.current')}: {toLocal(snapshot.budget?.expiresAt ?? null).replace('T', ' ') || t('budgets.neverExpires')}
-              </p>
-              <div className='flex flex-wrap gap-1'>
-                {[0, 1, 3, 12].map((months) => (
-                  <Button
-                    key={months}
-                    type='button'
-                    variant='outline'
-                    size='sm'
-                    onClick={() => {
-                      const base = snapshot.budget?.expiresAt ?? '';
-                      const next = extendBudgetExpiry(base, months);
-                      if (!months) next.setDate(next.getDate() + 7);
-                      setDate(toLocal(next.toISOString()));
-                      setNever(false);
-                    }}
-                  >
-                    {t('kg.quick.extend' + months)}
-                  </Button>
-                ))}
-              </div>
-              <Label htmlFor={id + 'date'}>{t('budgets.expiry')}</Label>
-              <Input
-                id={id + 'date'}
-                type='datetime-local'
-                value={date}
-                aria-invalid={!never && !validExpiry}
-                onInput={(e) => {
-                  setDate(e.currentTarget.value);
-                  setNever(false);
-                }}
-              />
-              {!never && !validExpiry && (
-                <p role='alert' className='text-destructive text-sm'>
-                  {t('kg.quick.invalidExpiry')}
-                </p>
-              )}
-              <span className='text-muted-foreground text-xs'>
-                {t('budgets.timezone')}: {Intl.DateTimeFormat().resolvedOptions().timeZone}
-              </span>
-              <Button
-                type='button'
-                variant={never ? 'secondary' : 'ghost'}
-                onClick={() => {
-                  setNever(true);
-                  setDate('');
-                }}
-              >
-                {t('budgets.neverExpires')}
-              </Button>
-              <p className='text-muted-foreground text-xs'>{t('kg.quick.expiryHelp')}</p>
-            </>
-          ) : (
-            <>
-              <Tabs
-                value={mode}
-                onValueChange={(v) => {
-                  setMode(v);
-                  setGrantView(null);
-                  setAmount(v === 'set' ? (initialWindow?.limit ?? '0') : '');
-                }}
-              >
-                <TabsList className='w-full'>
-                  <TabsTrigger value='set'>{t('kg.quick.set')}</TabsTrigger>
-                  <TabsTrigger value='add'>{t('kg.quick.add')}</TabsTrigger>
-                  {snapshot.kind === 'group' && initialWindow?.period !== 'total' && Number(initialWindow?.limit) > 0 && !snapshot.budget?.expired && (
-                    <TabsTrigger value='temporary'>{t('kg.quick.temporary')}</TabsTrigger>
-                  )}
-                </TabsList>
-              </Tabs>
-              <Label htmlFor={id + 'amount'}>{t(temporary ? 'kg.quick.temporaryAmount' : 'kg.limit')}</Label>
-              <Input id={id + 'amount'} inputMode='decimal' autoFocus value={amount} onChange={(e) => setAmount(e.target.value)} />
-              {temporary && !grantView && (detail.isError ? (
-                <Button type='button' variant='outline' onClick={() => void detail.refetch()}>{t('kg.reload')}</Button>
-              ) : <p role='status' className='text-muted-foreground text-xs'>{t('budgets.loading')}</p>)}
-              {temporary && window && (
-                <div className='space-y-1 text-sm tabular-nums'>
-                  <p>{t('kg.quick.baseUnchanged', { amount: money(window.limit) })}</p>
-                  <p>{t('kg.quick.available')}: {money(window.available)}{until && !scheduleChangesFirst && available !== null && ` → ${money(available)}`}</p>
-                  {until && !scheduleChangesFirst && <p>{t('kg.quick.until')}: <BudgetTime value={until} timezone={window.timezone} /> ({window.timezone})</p>}
-                </div>
-              )}
-              {!temporary && limit !== null && (
-                <div className='text-sm tabular-nums'>
-                  <p>
-                    {t('kg.limit')}: {money(window?.limit ?? '0')} → {Number(limit) === 0 ? t('budgets.notConfigured') : money(limit)}
-                  </p>
-                  <p>
-                    {t('kg.quick.available')}: {money(window?.available ?? '0')} →{' '}
-                    {Number(limit) === 0 ? t('budgets.notConfigured') : money(available ?? '0')}
-                  </p>
-                </div>
-              )}
-              {(!temporary || window) && (
+      {reset && initialWindow && snapshot.budget ? (
+        <BudgetResetPanel
+          target={budgetTarget}
+          view={snapshot.budget}
+          onClose={onClose}
+          onLock={setResetBusy}
+          single={{ period: initialWindow.period, titleID: id + 'title', back: () => setReset(false) }}
+        />
+      ) : (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            save();
+          }}
+          className='flex flex-col gap-3'
+        >
+          <div className='flex items-center justify-between gap-2'>
+            <h3 id={id + 'title'} className='font-semibold'>
+              {title}
+            </h3>
+            <span className='text-muted-foreground truncate text-xs'>{snapshot.name}</span>
+          </div>
+          <fieldset disabled={flow.busy || flow.uncertain || flow.readError} className='flex min-w-0 flex-col gap-3'>
+            {basic ? (
+              <>
+                <Label htmlFor={id + 'name'}>{t('kg.field.name')}</Label>
+                <Input id={id + 'name'} autoFocus={kind === 'name'} value={name} onChange={(e) => setName(e.target.value)} />
+                {snapshot.kind === 'group' && (
+                  <>
+                    <Label htmlFor={id + 'note'}>{t('kg.note')}</Label>
+                    <Textarea
+                      id={id + 'note'}
+                      autoFocus={kind === 'note'}
+                      rows={3}
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      placeholder={t('kg.quick.optionalNote')}
+                    />
+                  </>
+                )}
+              </>
+            ) : expiry ? (
+              <>
                 <p className='text-muted-foreground text-xs'>
-                  {t(!temporary ? 'kg.quick.quotaHelp' : !until ? 'kg.quick.noBoundary' : scheduleChangesFirst
-                    ? 'kg.error.grantScheduleChange' : window?.mode === 'rolling' ? 'kg.quick.releaseHelp' : 'kg.quick.refreshHelp')}
+                  {t('kg.quick.current')}: {toLocal(snapshot.budget?.expiresAt ?? null).replace('T', ' ') || t('budgets.neverExpires')}
                 </p>
-              )}
-              {!temporary && <Button
-                type='button'
-                variant='ghost'
-                onClick={() => {
-                  setMode('set');
-                  setAmount('0');
-                }}
-              >
-                {t('kg.quick.clearLimit')}
-              </Button>}
-            </>
+                <div className='flex flex-wrap gap-1'>
+                  {[0, 1, 3, 12].map((months) => (
+                    <Button
+                      key={months}
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      onClick={() => {
+                        const base = snapshot.budget?.expiresAt ?? '';
+                        const next = extendBudgetExpiry(base, months);
+                        if (!months) next.setDate(next.getDate() + 7);
+                        setDate(toLocal(next.toISOString()));
+                        setNever(false);
+                      }}
+                    >
+                      {t('kg.quick.extend' + months)}
+                    </Button>
+                  ))}
+                </div>
+                <Label htmlFor={id + 'date'}>{t('budgets.expiry')}</Label>
+                <Input
+                  id={id + 'date'}
+                  type='datetime-local'
+                  value={date}
+                  aria-invalid={!never && !validExpiry}
+                  onInput={(e) => {
+                    setDate(e.currentTarget.value);
+                    setNever(false);
+                  }}
+                />
+                {!never && !validExpiry && (
+                  <p role='alert' className='text-destructive text-sm'>
+                    {t('kg.quick.invalidExpiry')}
+                  </p>
+                )}
+                <span className='text-muted-foreground text-xs'>
+                  {t('budgets.timezone')}: {Intl.DateTimeFormat().resolvedOptions().timeZone}
+                </span>
+                <Button
+                  type='button'
+                  variant={never ? 'secondary' : 'ghost'}
+                  onClick={() => {
+                    setNever(true);
+                    setDate('');
+                  }}
+                >
+                  {t('budgets.neverExpires')}
+                </Button>
+                <p className='text-muted-foreground text-xs'>{t('kg.quick.expiryHelp')}</p>
+              </>
+            ) : (
+              <>
+                <Tabs
+                  value={mode}
+                  onValueChange={(v) => {
+                    setMode(v);
+                    setGrantView(null);
+                    setAmount(v === 'set' ? (initialWindow?.limit ?? '0') : '');
+                  }}
+                >
+                  <TabsList className='w-full'>
+                    <TabsTrigger value='set'>{t('kg.quick.set')}</TabsTrigger>
+                    <TabsTrigger value='add'>{t('kg.quick.add')}</TabsTrigger>
+                    {snapshot.kind === 'group' &&
+                      initialWindow?.period !== 'total' &&
+                      Number(initialWindow?.limit) > 0 &&
+                      !snapshot.budget?.expired && <TabsTrigger value='temporary'>{t('kg.quick.temporary')}</TabsTrigger>}
+                  </TabsList>
+                </Tabs>
+                <Label htmlFor={id + 'amount'}>{t(temporary ? 'kg.quick.temporaryAmount' : 'kg.limit')}</Label>
+                <Input id={id + 'amount'} inputMode='decimal' autoFocus value={amount} onChange={(e) => setAmount(e.target.value)} />
+                {temporary &&
+                  !grantView &&
+                  (detail.isError ? (
+                    <Button type='button' variant='outline' onClick={() => void detail.refetch()}>
+                      {t('kg.reload')}
+                    </Button>
+                  ) : (
+                    <p role='status' className='text-muted-foreground text-xs'>
+                      {t('budgets.loading')}
+                    </p>
+                  ))}
+                {temporary && window && (
+                  <div className='space-y-1 text-sm tabular-nums'>
+                    <p>{t('kg.quick.baseUnchanged', { amount: money(window.limit) })}</p>
+                    <p>
+                      {t('kg.quick.available')}: {money(window.available)}
+                      {until && !scheduleChangesFirst && !grantConflict && available !== null && ` → ${money(available)}`}
+                    </p>
+                    {until && !scheduleChangesFirst && !grantConflict && (
+                      <p>
+                        {t('kg.quick.until')}: <BudgetTime value={until} timezone={window.timezone} /> ({window.timezone})
+                      </p>
+                    )}
+                  </div>
+                )}
+                {!temporary && limit !== null && (
+                  <div className='text-sm tabular-nums'>
+                    <p>
+                      {t('kg.limit')}: {money(window?.limit ?? '0')} → {Number(limit) === 0 ? t('budgets.notConfigured') : money(limit)}
+                    </p>
+                    <p>
+                      {t('kg.quick.available')}: {money(window?.available ?? '0')} →{' '}
+                      {Number(limit) === 0 ? t('budgets.notConfigured') : money(available ?? '0')}
+                    </p>
+                  </div>
+                )}
+                {(!temporary || window) && (
+                  <p className='text-muted-foreground text-xs'>
+                    {t(
+                      !temporary
+                        ? 'kg.quick.quotaHelp'
+                        : grantConflict
+                          ? 'budgets.grantConflict'
+                          : !until
+                            ? 'kg.quick.noBoundary'
+                            : scheduleChangesFirst
+                              ? 'kg.error.grantScheduleChange'
+                              : sliding
+                                ? 'kg.quick.releaseHelp'
+                                : 'kg.quick.refreshHelp'
+                    )}
+                  </p>
+                )}
+                <div className='flex items-center justify-center'>
+                  {showReset && (
+                    <Button type='button' className='flex-1' variant='link' onClick={() => setReset(true)}>
+                      <RotateCcw data-icon='inline-start' />
+                      {t('budgets.reset')}
+                    </Button>
+                  )}
+                  {showReset && !temporary && <Separator orientation='vertical' className='data-[orientation=vertical]:h-4' />}
+                  {!temporary && (
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      className='flex-1'
+                      onClick={() => {
+                        setMode('set');
+                        setAmount('0');
+                      }}
+                    >
+                      {t('kg.quick.clearLimit')}
+                    </Button>
+                  )}
+                </div>
+              </>
+            )}
+          </fieldset>
+          {flow.message && (
+            <p role='alert' className='text-destructive text-sm'>
+              {flow.message}
+            </p>
           )}
-        </fieldset>
-        {flow.message && (
-          <p role='alert' className='text-destructive text-sm'>
-            {flow.message}
-          </p>
-        )}
-        {flow.readError && (
-          <p role='alert' className='text-destructive text-sm'>
-            {t('kg.quick.readFailed')}
-          </p>
-        )}
-        <div className='flex justify-end gap-2'>
-          <Button type='button' variant='outline' disabled={flow.busy} onClick={onClose}>
-            {t(flow.uncertain ? 'kg.deferRecovery' : 'common.buttons.cancel')}
-          </Button>
-          {flow.readError ? (
-            <Button type='button' disabled={flow.busy} onClick={() => void flow.retryRead()}>
-              {t('kg.reload')}
-            </Button>
-          ) : flow.uncertain ? (
-            <Button type='button' disabled={flow.busy} onClick={() => void flow.execute(true)}>
-              {t('kg.recover')}
-            </Button>
-          ) : (
-            <Button type='submit' disabled={!valid || flow.busy || (!basic && !expiry && !window)}>
-              {t(flow.busy ? 'kg.working' : 'common.buttons.save')}
-            </Button>
+          {flow.readError && (
+            <p role='alert' className='text-destructive text-sm'>
+              {t('kg.quick.readFailed')}
+            </p>
           )}
-        </div>
-      </form>
+          <div className='flex justify-end gap-2'>
+            <Button type='button' variant='outline' disabled={flow.busy} onClick={onClose}>
+              {t(flow.uncertain ? 'kg.deferRecovery' : 'common.buttons.cancel')}
+            </Button>
+            {flow.readError ? (
+              <Button type='button' disabled={flow.busy} onClick={() => void flow.retryRead()}>
+                {t('kg.reload')}
+              </Button>
+            ) : flow.uncertain ? (
+              <Button type='button' disabled={flow.busy} onClick={() => void flow.execute(true)}>
+                {t('kg.recover')}
+              </Button>
+            ) : (
+              <Button type='submit' disabled={!valid || flow.busy || (!basic && !expiry && !window)}>
+                {t(flow.busy ? 'kg.working' : 'common.buttons.save')}
+              </Button>
+            )}
+          </div>
+        </form>
+      )}
     </PopoverContent>
   );
 }

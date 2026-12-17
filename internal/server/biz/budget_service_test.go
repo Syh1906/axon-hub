@@ -266,6 +266,219 @@ func TestBudgetResetDoesNotReleaseInflightOrChargeNewVersion(t *testing.T) {
 	}
 }
 
+func TestBudgetResetOptionsAndBoundaries(t *testing.T) {
+	f := newBudgetFixture(t)
+	f.configure(t, "key", f.key.ID, "100")
+	var rules []*BudgetRuleInput
+	for _, r := range initialBudgetRules() {
+		if r.Period == budget.Weekly {
+			r.Mode = budget.Rolling
+		}
+		rules = append(rules, &BudgetRuleInput{Period: r.Period, Mode: r.Mode, Limit: "40"})
+	}
+	view, err := f.admin.SaveBudget(f.ctx, "group", f.group.ID, BudgetSettingsInput{
+		Rules: rules, Timezone: "Asia/Singapore", OperationID: uuid.NewString(),
+	})
+	require.NoError(t, err)
+	until := view.Windows[1].WindowEnd
+	require.NoError(t, f.admin.grantGroupWindow(f.ctx, f.key.ProjectID, f.group.ID, f.key.UserID, uuid.NewString(),
+		&GroupWindowGrantInput{Period: budget.Daily, Revision: view.Revision, Until: *until, Amount: "40"}))
+	post := func(id int, amount string) {
+		cost := budgetAmount(t, amount)
+		require.NoError(t, f.service.Reserve(f.ctx, f.key.ProjectID, f.key.ID, id, id, cost, nil))
+		require.NoError(t, f.service.MarkSent(f.ctx, id))
+		_, _, err := f.service.Settle(f.ctx, id, &cost, nil)
+		require.NoError(t, err)
+	}
+	post(1, "7")
+	before, err := f.admin.Budget(f.ctx, "group", f.group.ID)
+	require.NoError(t, err)
+	require.NotNil(t, before.Windows[2].NextReleaseAt)
+	input := BudgetResetInput{
+		Periods: []budget.Period{budget.Daily, budget.Weekly}, Revision: before.Revision, OperationID: uuid.NewString(),
+		Options: []*BudgetResetOption{
+			{Period: budget.Daily, Mode: budget.Fixed, Action: budget.SkipRefresh, ExpectedEnd: until, KeepTemporary: true, TemporaryUntil: until},
+			{Period: budget.Weekly, Mode: budget.Rolling, Action: budget.RestartCycle},
+		},
+	}
+	preview, err := f.admin.PreviewBudgetReset(f.ctx, "group", f.group.ID, input)
+	require.NoError(t, err)
+	require.Equal(t, "80.00000000", preview.Windows[1].Available)
+	require.True(t, preview.Windows[1].WindowEnd.Equal(*before.Windows[1].FollowingEnd))
+	require.True(t, preview.Windows[2].Recurring)
+	input.Options[1].Action = budget.SkipRefresh
+	_, err = f.admin.ResetBudget(f.ctx, "group", f.group.ID, input)
+	require.ErrorContains(t, err, "only calendar")
+	unchanged, err := f.admin.Budget(f.ctx, "group", f.group.ID)
+	require.NoError(t, err)
+	require.Equal(t, "7.00000000", unchanged.Windows[1].Settled)
+	require.Equal(t, before.Revision, unchanged.Revision)
+	input.Options[1].Action = budget.RestartCycle
+	reset, err := f.admin.ResetBudget(f.ctx, "group", f.group.ID, input)
+	require.NoError(t, err)
+	week := reset.Windows[2]
+	require.True(t, week.WindowEnd.Equal(reset.ServerTime.Add(7*24*time.Hour)))
+	require.True(t, week.FollowingEnd.Equal(reset.ServerTime.Add(14*24*time.Hour)))
+	require.Equal(t, "7.00000000", reset.Windows[4].Settled)
+	require.True(t, reset.Windows[1].TemporaryUntil.Equal(*until))
+	post(2, "4")
+	replay, err := f.admin.ResetBudget(f.ctx, "group", f.group.ID, input)
+	require.NoError(t, err)
+	require.Equal(t, "4.00000000", replay.Windows[2].Settled)
+	require.Nil(t, replay.Windows[2].NextReleaseAt)
+	require.True(t, week.WindowEnd.Equal(*replay.Windows[2].WindowEnd))
+	key, err := f.admin.Budget(f.ctx, "key", f.key.ID)
+	require.NoError(t, err)
+	require.Equal(t, "11.00000000", key.Windows[2].Settled)
+	account := f.db.BudgetAccount.Query().Where(budgetaccount.OwnerKindEQ(budgetaccount.OwnerKindGroup)).OnlyX(f.ctx)
+	delete(account.State.Counters, budget.Weekly)
+	f.db.BudgetAccount.UpdateOneID(account.ID).SetState(account.State).ExecX(f.ctx)
+	check := func(at time.Time) *BudgetView {
+		summary, err := f.admin.groupBudgetViews(f.ctx, f.key.ProjectID, []int{f.group.ID}, at)
+		require.NoError(t, err)
+		detail, err := buildBudgetView(f.ctx, f.db, account, at)
+		require.NoError(t, err)
+		require.Equal(t, detail.Windows[2].Settled, summary[f.group.ID].Windows[2].Settled)
+		return detail
+	}
+	afterMidnight := check(*until)
+	require.Equal(t, "36.00000000", afterMidnight.Windows[1].Available)
+	require.Equal(t, "4.00000000", afterMidnight.Windows[2].Settled)
+	require.Equal(t, "0.00000000", check(*week.WindowEnd).Windows[2].Settled)
+	input.Revision = reset.Revision
+	input.OperationID = uuid.NewString()
+	_, err = f.admin.ResetBudget(f.ctx, "group", f.group.ID, input)
+	require.ErrorContains(t, err, "budget window changed")
+}
+
+func TestBudgetResetKeepsGrantDeadlineAndPendingRule(t *testing.T) {
+	start := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
+	end := start.Add(4 * time.Hour)
+	state := budget.NewState()
+	state.Policy.Rules = []budget.Rule{{Period: budget.Daily, Mode: budget.Fixed, Limit: 100}}
+	state.Policy.Temporary = map[budget.Period]budget.WindowGrant{budget.Daily: {Amount: 40, Until: end}}
+	state.Pending[budget.Daily] = budget.PendingRule{At: end, Rule: budget.Rule{Period: budget.Daily, Mode: budget.Rolling, Limit: 100}}
+	account := &ent.BudgetAccount{State: state}
+	option := &BudgetResetOption{Period: budget.Daily, Mode: budget.Fixed, ExpectedEnd: &end, KeepTemporary: true, TemporaryUntil: &end, Action: budget.SkipRefresh}
+	input := BudgetResetInput{Periods: []budget.Period{budget.Daily}, Options: []*BudgetResetOption{option}}
+	require.NoError(t, applyBudgetReset(account, input, start))
+	skippedEnd := end.Add(24 * time.Hour)
+	require.True(t, account.State.Pending[budget.Daily].At.Equal(skippedEnd))
+	require.True(t, account.State.Policy.Temporary[budget.Daily].Until.Equal(end))
+	option.Action = budget.ClearUsage
+	option.ExpectedEnd = &skippedEnd
+	option.KeepTemporary = false
+	require.NoError(t, applyBudgetReset(account, input, start.Add(time.Hour)))
+	require.Empty(t, account.State.Policy.Temporary)
+	require.True(t, account.State.Pending[budget.Daily].At.Equal(skippedEnd))
+	require.NoError(t, advanceBudget(account, skippedEnd))
+	require.Empty(t, account.State.Pending)
+	require.Nil(t, account.State.Policy.Clocks[budget.Daily].Extended)
+	require.Equal(t, budget.Rolling, account.State.Policy.Rules[0].Mode)
+}
+
+func TestBudgetResetRecurringSurvivesTimezoneChange(t *testing.T) {
+	for _, when := range []string{"before", "after"} {
+		t.Run(when, func(t *testing.T) {
+			f := newBudgetFixture(t)
+			var rules []*BudgetRuleInput
+			for _, r := range initialBudgetRules() {
+				if r.Period == budget.Weekly {
+					r.Mode = budget.Rolling
+				}
+				rules = append(rules, &BudgetRuleInput{Period: r.Period, Mode: r.Mode, Limit: "100"})
+			}
+			_, err := f.admin.SaveBudget(f.ctx, "key", f.key.ID, BudgetSettingsInput{
+				Rules: rules, Timezone: "Asia/Singapore", OperationID: uuid.NewString(),
+			})
+			require.NoError(t, err)
+			zone := "America/New_York"
+			changeZone := func() {
+				require.NoError(t, f.admin.applyBudgetPatch(f.ctx, "key", f.key.ID, &KeyBudgetPatch{Timezone: &zone}, uuid.NewString()))
+			}
+			if when == "before" {
+				changeZone()
+			}
+			view, err := f.admin.Budget(f.ctx, "key", f.key.ID)
+			require.NoError(t, err)
+			reset, err := f.admin.ResetBudget(f.ctx, "key", f.key.ID, BudgetResetInput{
+				Periods: []budget.Period{budget.Weekly}, Revision: view.Revision, OperationID: uuid.NewString(),
+				Options: []*BudgetResetOption{{Period: budget.Weekly, Mode: budget.Rolling, Action: budget.RestartCycle}},
+			})
+			require.NoError(t, err)
+			if when == "after" {
+				changeZone()
+			}
+			account := f.db.BudgetAccount.Query().Where(budgetaccount.OwnerKindEQ(budgetaccount.OwnerKindKey)).OnlyX(f.ctx)
+			after, err := buildBudgetView(f.ctx, f.db, account, reset.ServerTime.Add(7*24*time.Hour))
+			require.NoError(t, err)
+			week := after.Windows[2]
+			require.Equal(t, zone, week.Timezone)
+			require.True(t, week.Recurring)
+			require.True(t, week.WindowEnd.Equal(reset.ServerTime.Add(14*24*time.Hour)))
+			require.True(t, week.FollowingEnd.Equal(reset.ServerTime.Add(21*24*time.Hour)))
+		})
+	}
+}
+
+func TestBudgetResetPreviewTracksCurrentReservation(t *testing.T) {
+	f := newBudgetFixture(t)
+	view := f.configure(t, "key", f.key.ID, "100")
+	cost := budgetAmount(t, "10")
+	require.NoError(t, f.service.Reserve(f.ctx, f.key.ProjectID, f.key.ID, 1, 1, cost, nil))
+	require.NoError(t, f.service.MarkSent(f.ctx, 1))
+	_, _, err := f.service.Settle(f.ctx, 1, &cost, nil)
+	require.NoError(t, err)
+	input := BudgetResetInput{
+		Periods: []budget.Period{budget.FiveHour}, Revision: view.Revision, OperationID: uuid.NewString(),
+		Options: []*BudgetResetOption{{Period: budget.FiveHour, Mode: budget.Rolling, Action: budget.ClearUsage}},
+	}
+	preview, err := f.admin.PreviewBudgetReset(f.ctx, "key", f.key.ID, input)
+	require.NoError(t, err)
+	require.Len(t, preview.BeforeReset, len(view.Windows))
+	require.Equal(t, "90.00000000", preview.BeforeReset[0].Available)
+	require.NoError(t, f.service.Reserve(f.ctx, f.key.ProjectID, f.key.ID, 2, 2, budgetAmount(t, "30"), nil))
+	input.Options[0].Action = budget.RestartCycle
+	preview, err = f.admin.PreviewBudgetReset(f.ctx, "key", f.key.ID, input)
+	require.NoError(t, err)
+	require.Equal(t, "60.00000000", preview.BeforeReset[0].Available)
+	require.Equal(t, "30.00000000", preview.BeforeReset[0].Reserved)
+	require.Equal(t, "70.00000000", preview.Windows[0].Available)
+	require.Equal(t, "10.00000000", preview.Windows[4].Settled)
+	saved, err := f.admin.ResetBudget(f.ctx, "key", f.key.ID, input)
+	require.NoError(t, err)
+	require.Nil(t, saved.BeforeReset)
+	require.Equal(t, preview.Windows[0].Available, saved.Windows[0].Available)
+}
+
+func TestBudgetResetRecurringRestoresSlidingAtBoundary(t *testing.T) {
+	f := newBudgetFixture(t)
+	view := f.configure(t, "key", f.key.ID, "100")
+	input := BudgetResetInput{
+		Periods: []budget.Period{budget.FiveHour}, Revision: view.Revision, OperationID: uuid.NewString(),
+		Options: []*BudgetResetOption{{Period: budget.FiveHour, Mode: budget.Rolling, Action: budget.RestartCycle}},
+	}
+	reset, err := f.admin.ResetBudget(f.ctx, "key", f.key.ID, input)
+	require.NoError(t, err)
+	w := reset.Windows[0]
+	require.True(t, w.Recurring)
+	require.True(t, w.WindowEnd.Equal(reset.ServerTime.Add(5*time.Hour)))
+	patch := &KeyBudgetPatch{Rules: []*BudgetRuleInput{{Period: budget.FiveHour, Mode: budget.Rolling, Limit: "100", RestoreCalendar: true}}}
+	require.NoError(t, f.admin.applyBudgetPatch(f.ctx, "key", f.key.ID, patch, uuid.NewString()))
+	patch.Rules[0].RestoreCalendar = false
+	patch.Rules[0].Limit = "150"
+	require.NoError(t, f.admin.applyBudgetPatch(f.ctx, "key", f.key.ID, patch, uuid.NewString()))
+	queued, err := f.admin.Budget(f.ctx, "key", f.key.ID)
+	require.NoError(t, err)
+	require.True(t, queued.Windows[0].PendingAt.Equal(*w.WindowEnd))
+	account := f.db.BudgetAccount.Query().Where(budgetaccount.OwnerKindEQ(budgetaccount.OwnerKindKey)).OnlyX(f.ctx)
+	after, err := buildBudgetView(f.ctx, f.db, account, *w.WindowEnd)
+	require.NoError(t, err)
+	require.False(t, after.Windows[0].Recurring)
+	require.Nil(t, after.Windows[0].PendingAt)
+	require.Equal(t, "150.00000000", after.Windows[0].Limit)
+}
+
 func TestBudgetUnsentReleaseAndExpiryWithoutLimits(t *testing.T) {
 	f := newBudgetFixture(t)
 	f.configure(t, "key", f.key.ID, "10")

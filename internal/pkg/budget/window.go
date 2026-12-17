@@ -7,6 +7,13 @@ import (
 
 type Period string
 type Mode string
+type ResetAction string
+
+const (
+	ClearUsage   ResetAction = "clear"
+	SkipRefresh  ResetAction = "skip"
+	RestartCycle ResetAction = "restart"
+)
 
 const (
 	FiveHour Period = "five_hour"
@@ -32,17 +39,26 @@ type Rule struct {
 // Clock separates the accounting reset from the schedule anchor. Keep the
 // original calendar anchor (including day 31) when a short month clamps it.
 type Clock struct {
-	Anchor       *time.Time `json:"anchor,omitempty"`
-	ResetAt      *time.Time `json:"resetAt,omitempty"`
-	ResetVersion int64      `json:"resetVersion"`
-	CycleVersion int64      `json:"cycleVersion"`
+	// 跳过一次刷新时合并相邻两期，到期后沿用原来的日历规则。
+	Extended *ExtendedCycle `json:"extended,omitempty"`
+	// 旧固定 5H 切换为滚动时可能留下 Anchor。只有主动重启滚动额度才写入此起点。
+	RecurringStart *time.Time `json:"recurringStart,omitempty"`
+	Anchor         *time.Time `json:"anchor,omitempty"`
+	ResetAt        *time.Time `json:"resetAt,omitempty"`
+	ResetVersion   int64      `json:"resetVersion"`
+	CycleVersion   int64      `json:"cycleVersion"`
+}
+
+type ExtendedCycle struct {
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
 }
 
 type Window struct {
 	Empty bool       `json:"empty"`
 	Start *time.Time `json:"start,omitempty"`
 	End   *time.Time `json:"end,omitempty"`
-	// Rolling intervals exclude Start; fixed intervals exclude End.
+	// 逐笔释放时不含起点，整期刷新时不含终点。
 	StartExclusive bool `json:"startExclusive"`
 }
 
@@ -90,6 +106,9 @@ func (r Rule) Duration() time.Duration {
 
 func (r Rule) CanRestartCycle() bool { return r.Mode == Fixed && r.Period != Total }
 
+// 旧滚动额度按入账时间逐笔释放。管理员重新计时后，按完整时长整期刷新。
+func (r Rule) IsSliding(clock Clock) bool { return r.Mode == Rolling && clock.RecurringStart == nil }
+
 // Bounds samples no clock itself: callers pass one authoritative time for both
 // key and group. The location is the persisted budget timezone, not browser time.
 func (r Rule) Bounds(now time.Time, clock Clock, loc *time.Location) (Window, error) {
@@ -103,9 +122,18 @@ func (r Rule) Bounds(now time.Time, clock Clock, loc *time.Location) (Window, er
 	if r.Period == Total {
 		return Window{Start: clock.ResetAt}, nil
 	}
-	if r.Mode == Rolling {
+	if r.IsSliding(clock) {
 		start := now.Add(-r.Duration())
 		return Window{Start: &start, End: &now, StartExclusive: true}, nil
+	}
+	if r.Mode == Rolling {
+		duration := r.Duration()
+		start := clock.RecurringStart.Add(now.Sub(*clock.RecurringStart) / duration * duration).In(loc)
+		end := start.Add(duration)
+		return Window{Start: &start, End: &end}, nil
+	}
+	if w := clock.Extended; w != nil && now.Before(w.End) {
+		return Window{Start: &w.Start, End: &w.End}, nil
 	}
 	if r.Period == FiveHour {
 		if clock.Anchor == nil || !now.Before(clock.Anchor.Add(5*time.Hour)) {
@@ -203,12 +231,55 @@ func (r Rule) Reset(now time.Time, clock Clock, loc *time.Location, restart bool
 	clock.ResetVersion++
 	clock.ResetAt = &now
 	if restart {
+		clock.Extended = nil
 		clock.Anchor = &now
 		clock.CycleVersion++
 	} else if r.Period == FiveHour && window.End == nil {
 		clock.Anchor = nil
 	}
 	return clock, nil
+}
+
+// ResetWithAction 将本期用量和刷新计划分开处理，保留旧 Reset 接口的固定周期语义。
+func (r Rule) ResetWithAction(now time.Time, clock Clock, loc *time.Location, action ResetAction) (Clock, error) {
+	switch action {
+	case ClearUsage:
+		return r.Reset(now, clock, loc, false)
+	case RestartCycle:
+		if r.Mode == Fixed && r.Period == FiveHour {
+			return r.Reset(now, clock, loc, true)
+		}
+		if r.Mode != Rolling || r.Period == Total {
+			return clock, fmt.Errorf("cannot restart this budget period")
+		}
+		updated, err := r.Reset(now, clock, loc, false)
+		if err != nil {
+			return clock, err
+		}
+		updated.Anchor = nil
+		updated.RecurringStart = &now
+		updated.CycleVersion++
+		return updated, nil
+	case SkipRefresh:
+		if r.Mode != Fixed || r.Period == FiveHour || r.Period == Total {
+			return clock, fmt.Errorf("only calendar budgets can skip a refresh")
+		}
+		window, err := r.Bounds(now, clock, loc)
+		if err != nil {
+			return clock, err
+		}
+		next, err := r.Bounds(*window.End, clock, loc)
+		if err != nil {
+			return clock, err
+		}
+		clock.Extended = &ExtendedCycle{Start: *window.Start, End: *next.End}
+		clock.ResetAt = &now
+		clock.ResetVersion++
+		clock.CycleVersion++
+		return clock, nil
+	default:
+		return clock, fmt.Errorf("unknown budget reset action")
+	}
 }
 
 // StartFixedFiveHour is called only after the first positive settlement. A

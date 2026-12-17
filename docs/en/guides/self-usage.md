@@ -63,6 +63,15 @@ Keys remain masked until an operator explicitly copies or exports selected resul
 
 Individual group members support inline name, expiry, five-period budget and enable/disable edits. Settings uses a direct-save form. Single creation submits without manual preview; validation failures preserve the draft. Usage summaries include an overall cache-hit card beside cost, with per-model read/input tokens on hover or keyboard focus.
 
+### Reset a group or key budget
+
+In **Project → Key groups**, click an amount on a group row or an expanded member row and select **Reset budget**. Review the owner, available balance and refresh time before confirming. To reset several periods independently, use **Advanced → Reset budget** in the row menu. Resetting a shared group budget leaves each key's own budget intact, and vice versa.
+
+- **Clear usage only** keeps the limit, schedule, expiration and billing history. In-flight requests retain their reservations and settle against the original budget version. This is the default and the only option for total limits.
+- **Clear usage and skip one refresh** applies to scheduled daily, calendar weekly and calendar monthly budgets. For a midnight reset, skipping once at 20:00 on the 17th keeps usage through the 18th and restores daily refreshes at midnight on the 19th.
+- **Clear usage and restart the cycle** immediately starts a new fixed five-hour window. For rolling limits it starts recurring full refreshes every 5 hours, 24 hours, 7 days or 30 days. A seven-day cycle restarted at 20:00 on the 17th refreshes at 20:00 on the 24th and 31st. Existing rolling budgets keep releasing individual charges until you choose this option. Select **Restore rolling releases** in Advanced and save to resume individual releases next cycle.
+- Temporary group increases keep their original expiration by default. Uncheck the option to remove the increase on reset. If a rule change is scheduled, check its updated start time in the preview.
+
 ### Channel names on the usage page
 
 When creating a group, **Show channels on usage page** is directly available after the note and defaults to off. Bulk creation supports shared defaults and per-row overrides. For existing groups, select this field in edit or bulk management before setting the switch; an omitted field remains unchanged. Changes take effect on the next request-log query without signing in again.

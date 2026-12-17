@@ -39,14 +39,24 @@ func TestBudgetBackupRestoresBalancesAndDetachedHistory(t *testing.T) {
 			state := budget.NewState()
 			now := time.Now().UTC()
 			state.Policy.StartedAt = now.Add(-time.Hour)
-			state.Policy.Rules = []budget.Rule{{Period: budget.Total, Mode: budget.Fixed, Limit: 1000000000}}
+			state.Policy.Rules = []budget.Rule{
+				{Period: budget.Total, Mode: budget.Fixed, Limit: 1000000000},
+				{Period: budget.Daily, Mode: budget.Fixed, Limit: 1000000000},
+				{Period: budget.Weekly, Mode: budget.Rolling, Limit: 1000000000},
+			}
+			daily, err := state.Policy.Rules[1].ResetWithAction(now, budget.Clock{}, time.UTC, budget.SkipRefresh)
+			require.NoError(t, err)
+			state.Policy.Clocks[budget.Daily] = daily
+			week, err := state.Policy.Rules[2].ResetWithAction(now, budget.Clock{}, time.UTC, budget.RestartCycle)
+			require.NoError(t, err)
+			state.Policy.Clocks[budget.Weekly] = week
 			db.BudgetAccount.Create().SetProjectID(project.ID).SetOwnerKind(budgetaccount.OwnerKindGroup).SetOwnerID(group.ID).SetState(state).SaveX(ctx)
 			account := db.BudgetAccount.Create().SetProjectID(project.ID).SetOwnerKind(budgetaccount.OwnerKindKey).SetOwnerID(key.ID).SetState(state).SaveX(ctx)
 			accounting := biz.NewBudgetService(db)
 			require.NoError(t, accounting.Reserve(ctx, project.ID, key.ID, 100, 100, 300000000, nil))
 			require.NoError(t, accounting.MarkSent(ctx, 100))
 			cost := budget.Amount(200000000)
-			_, _, err := accounting.Settle(ctx, 100, &cost, nil)
+			_, _, err = accounting.Settle(ctx, 100, &cost, nil)
 			require.NoError(t, err)
 			require.NoError(t, accounting.Reserve(ctx, project.ID, key.ID, 101, 101, 300000000, nil))
 			require.NoError(t, accounting.MarkSent(ctx, 101))
@@ -82,6 +92,8 @@ func TestBudgetBackupRestoresBalancesAndDetachedHistory(t *testing.T) {
 			require.NoError(t, svc.Restore(ctx, bytesreader.NewReader(bytes), RestoreOptions{IncludeAPIKeys: true}))
 			restored := db.BudgetAccount.Query().Where(budgetaccount.IDNEQ(account.ID), budgetaccount.OwnerKindEQ(budgetaccount.OwnerKindKey)).OnlyX(ctx)
 			require.Equal(t, int64(300000000), restored.Reserved)
+			require.True(t, restored.State.Policy.Clocks[budget.Weekly].RecurringStart.Equal(now))
+			require.True(t, restored.State.Policy.Clocks[budget.Daily].Extended.End.Equal(daily.Extended.End))
 			require.Equal(t, budget.Amount(200000000), restored.State.Counters[budget.Total].Amount)
 			pending := db.BudgetCharge.Query().Where(budgetcharge.KeyAccountIDEQ(restored.ID), budgetcharge.StatusEQ(budgetcharge.StatusUnknown)).OnlyX(ctx)
 			require.Negative(t, pending.ExecutionID)

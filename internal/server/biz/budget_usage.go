@@ -60,7 +60,7 @@ func budgetUsage(ctx context.Context, client *ent.Client, account *ent.BudgetAcc
 		}
 		u := budget.Usage{Reserved: budget.Amount(account.Reserved)}
 		counter, exists := state.Counters[rule.Period]
-		if rule.Mode == budget.Fixed && exists {
+		if !rule.IsSliding(clock) && exists {
 			u.Settled = counter.Amount
 		} else if !w.Empty && !state.Policy.StartedAt.IsZero() {
 			w = budgetPostingWindow(w, state.Policy.StartedAt)
@@ -103,7 +103,7 @@ func budgetUsage(ctx context.Context, client *ent.Client, account *ent.BudgetAcc
 				}
 				if t.window.End != nil {
 					b.WriteString(" AND ").Ident(s.C(budgetposting.FieldSettledAt))
-					if t.rule.Mode == budget.Rolling {
+					if t.rule.IsSliding(state.Policy.Clocks[t.rule.Period]) {
 						b.WriteString(" <= ")
 					} else {
 						b.WriteString(" < ")
@@ -126,7 +126,7 @@ func budgetUsage(ctx context.Context, client *ent.Client, account *ent.BudgetAcc
 		u := usage[t.rule.Period]
 		u.Settled = budget.Amount(values[i])
 		usage[t.rule.Period] = u
-		if t.rule.Mode == budget.Fixed {
+		if !t.rule.IsSliding(state.Policy.Clocks[t.rule.Period]) {
 			loc, err := budgetRuleLocation(t.rule, *state)
 			if err != nil {
 				return nil, err

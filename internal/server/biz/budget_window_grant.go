@@ -33,7 +33,7 @@ func (in GroupWindowGrantInput) resolve(view *BudgetView) (budget.WindowGrant, e
 			break
 		}
 		until := w.WindowEnd
-		if w.Mode == budget.Rolling {
+		if w.Mode == budget.Rolling && !w.Recurring {
 			until = w.NextReleaseAt
 		}
 		if until == nil || !until.After(view.ServerTime) || !until.Equal(in.Until) {
@@ -45,6 +45,9 @@ func (in GroupWindowGrantInput) resolve(view *BudgetView) (budget.WindowGrant, e
 		extra, err := budget.ParseAmount(w.TemporaryAmount)
 		if err != nil {
 			return budget.WindowGrant{}, err
+		}
+		if w.TemporaryUntil != nil && !w.TemporaryUntil.Equal(*until) {
+			return budget.WindowGrant{}, fmt.Errorf("existing temporary budget expires at a different time")
 		}
 		total, err := extra.Add(amount)
 		if err != nil {

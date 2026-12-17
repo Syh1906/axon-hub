@@ -3,6 +3,7 @@ import i18n from '@/lib/i18n';
 export function managementError(message: string) {
   const known: Record<string, string> = {
     'budget schedule changes before the grant deadline': 'grantScheduleChange',
+    'existing temporary budget expires at a different time': 'windowChanged',
     'temporary budget window changed; reopen before saving': 'windowChanged',
     'invalid temporary amount': 'invalidGrant',
     'budget amount exceeds storage range': 'invalidGrant',

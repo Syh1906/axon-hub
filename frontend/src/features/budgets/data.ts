@@ -17,6 +17,8 @@ export type BudgetWindow = BudgetRule & {
   nextReleaseAt: string | null;
   resetAt: string | null;
   canResetCycle: boolean;
+  recurring: boolean;
+  followingEnd: string | null;
   effectiveSchedule: string;
   timezone: string;
   pendingRule: BudgetRule | null;
@@ -35,7 +37,7 @@ export type BudgetView = {
   windows: BudgetWindow[];
 };
 export type BudgetTarget = { kind: 'key' | 'group'; ownerID: number; name: string; groupID?: number };
-export const budgetFields = `ownerKind ownerID revision timezone expiresAt accountingStartedAt serverTime hasLimits expired windows { period mode minute limit temporaryAmount temporaryUntil settled reserved available windowStart windowEnd nextReleaseAt resetAt canResetCycle effectiveSchedule timezone pendingRule { period mode minute limit } pendingAt }`;
+export const budgetFields = `ownerKind ownerID revision timezone expiresAt accountingStartedAt serverTime hasLimits expired windows { period mode minute limit temporaryAmount temporaryUntil settled reserved available windowStart windowEnd nextReleaseAt resetAt canResetCycle recurring followingEnd effectiveSchedule timezone pendingRule { period mode minute limit } pendingAt }`;
 export function useBudgetSummaries(ownerIDs: number[], includeGroups = false) {
   const project = useSelectedProjectId();
   const { user } = usePermissions();
@@ -43,7 +45,8 @@ export function useBudgetSummaries(ownerIDs: number[], includeGroups = false) {
     queryKey: ['keyBudgets', user?.id, project, 'summaries', ownerIDs, includeGroups],
     enabled: !!project && !!user && ownerIDs.length > 0,
     staleTime: 30_000,
-    refetchInterval: ({ state }) => state.data && state.status === 'success' ? budgetGrantRefresh(state.data, state.dataUpdatedAt) : false,
+    refetchInterval: ({ state }) =>
+      state.data && state.status === 'success' ? budgetGrantRefresh(state.data, state.dataUpdatedAt) : false,
     queryFn: async ({ signal }) =>
       (
         await graphqlRequest<{ apiKeyBudgetSummaries: BudgetView[] }>(
@@ -64,7 +67,8 @@ export function useBudget(target: BudgetTarget, enabled = true, projectId?: stri
     queryKey: ['keyBudgets', user?.id, project, target.kind, target.ownerID],
     enabled: enabled && !!project && !!user && target.ownerID > 0,
     staleTime,
-    refetchInterval: ({ state }) => state.data && state.status === 'success' ? budgetGrantRefresh([state.data], state.dataUpdatedAt) : false,
+    refetchInterval: ({ state }) =>
+      state.data && state.status === 'success' ? budgetGrantRefresh([state.data], state.dataUpdatedAt) : false,
     queryFn: async ({ signal }) =>
       (
         await graphqlRequest<{ apiKeyBudget: BudgetView }>(
@@ -77,7 +81,17 @@ export function useBudget(target: BudgetTarget, enabled = true, projectId?: stri
   });
 }
 export type BudgetSettings = { rules: BudgetRule[]; timezone: string; expiresAt: string | null; revision: number; operationID: string };
-export type BudgetReset = { periods: BudgetPeriod[]; resetCycle: boolean; revision: number; operationID: string };
+export type ResetChoice = { action: 'clear' | 'restart' | 'skip'; keepTemporary: boolean };
+export type BudgetReset = {
+  periods: BudgetPeriod[];
+  resetCycle: false;
+  revision: number;
+  operationID: string;
+  options: (ResetChoice & Pick<BudgetWindow, 'period' | 'mode' | 'temporaryUntil'> & { expectedEnd: string | null })[];
+};
+type ResetPreview = BudgetView & {
+  beforeReset: Pick<BudgetWindow, 'period' | 'settled' | 'reserved' | 'available'>[];
+};
 export function useBudgetMutation(target: BudgetTarget, reset = false) {
   const project = useSelectedProjectId();
   const client = useQueryClient();
@@ -92,6 +106,7 @@ export function useBudgetMutation(target: BudgetTarget, reset = false) {
       );
     },
     onSuccess: async () => {
+      if (reset) return;
       await client.invalidateQueries({ queryKey: ['keyBudgets'] });
       await client.invalidateQueries({ queryKey: ['managedKeyGroups'] });
     },
@@ -101,18 +116,28 @@ export function hasBudgetLimits(view: BudgetView) {
   return view.windows.some((rule) => Number(rule.limit) > 0);
 }
 
-export function useBudgetResetPreview(target: BudgetTarget, input: BudgetReset) {
+export function useBudgetResetPreview(target: BudgetTarget, input: BudgetReset, ready: boolean) {
   const project = useSelectedProjectId();
   const { user } = usePermissions();
-  return useQuery({
+  return useQuery<ResetPreview>({
     queryKey: ['budgetResetPreview', user?.id, project, target.kind, target.ownerID, input],
-    enabled: !!project && input.periods.length > 0,
+    enabled: ready && !!project && input.periods.length > 0,
     retry: false,
+    gcTime: 0,
+    refetchInterval: ({ state }) =>
+      ready && state.data && state.status === 'success' && input.options.some((option) => option.action === 'restart')
+        ? 60_000 - (Date.parse(state.data.serverTime) % 60_000)
+        : false,
     staleTime: 0,
     queryFn: async ({ signal }) =>
       (
-        await graphqlRequest<{ previewAPIKeyBudgetReset: BudgetView }>(
-          `query PreviewBudgetReset($kind:String!,$ownerID:Int!,$input:BudgetResetInput!){previewAPIKeyBudgetReset(kind:$kind,ownerID:$ownerID,input:$input){${budgetFields}}}`,
+        await graphqlRequest<{ previewAPIKeyBudgetReset: ResetPreview }>(
+          `query PreviewBudgetReset($kind:String!,$ownerID:Int!,$input:BudgetResetInput!){
+            previewAPIKeyBudgetReset(kind:$kind,ownerID:$ownerID,input:$input){
+              ${budgetFields}
+              beforeReset { period settled reserved available }
+            }
+          }`,
           { kind: target.kind, ownerID: target.ownerID, input },
           { 'X-Project-ID': project! },
           { signal }
