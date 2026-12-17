@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,18 +16,23 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/looplj/axonhub/internal/contexts"
+	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/budgetaccount"
 	"github.com/looplj/axonhub/internal/ent/budgetcharge"
+	"github.com/looplj/axonhub/internal/ent/channel"
 	"github.com/looplj/axonhub/internal/ent/request"
+	"github.com/looplj/axonhub/internal/ent/requestexecution"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/pkg/budget"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/biz/upstream"
 	"github.com/looplj/axonhub/internal/server/lifecycle"
+	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/auth"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
 	"github.com/looplj/axonhub/llm/streams"
+	"github.com/looplj/axonhub/llm/transformer/gemini"
 	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 	"github.com/looplj/axonhub/llm/transformer/shared"
 )
@@ -37,11 +41,159 @@ const meterTestFinal = `{"type":"response.completed","response":{"id":"resp_mete
 
 const meterTestLegacyFinal = `{"type":"response.completed","response":{"id":"resp_meter","model":"gpt-4","status":"completed","output":[],"usage":{"input_tokens":100,"cache_read_input_tokens":40,"output_tokens":20,"output_tokens_details":{"reasoning_tokens":5},"total_tokens":125}}}`
 
+const geminiMeterFirst = `{"responseId":"meter","candidates":[{"content":{"role":"model","parts":[{"text":"hello"}]}}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":1,"totalTokenCount":101}}`
+const geminiMeterUsage = `"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":40,"candidatesTokenCount":20,"thoughtsTokenCount":5,"totalTokenCount":125}`
+const geminiMeterFinal = `{"responseId":"meter","candidates":[{"finishReason":"STOP"}],` + geminiMeterUsage + `}`
+const geminiFirstCandidateEnd = `{"responseId":"meter","candidates":[{"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":40,"candidatesTokenCount":9,"thoughtsTokenCount":1,"totalTokenCount":110}}`
+const geminiSecondCandidateEnd = `{"responseId":"meter","candidates":[{"index":1,"finishReason":"STOP"}],` + geminiMeterUsage + `}`
+
+func geminiMeterGateway(t *testing.T, url string) (context.Context, *ChatCompletionOrchestrator, *ent.Client, *ChannelModelsCandidate) {
+	t.Helper()
+	ctx, db := setupTest(t)
+	base := createTestChannel(t, ctx, db)
+	base = db.Channel.UpdateOneID(base.ID).SetStatus("enabled").SetType(channel.TypeGemini).SetBaseURL(url).SaveX(ctx)
+	ctx, processor, _ := healthGateOrchestratorFixture(t, ctx, db, httpclient.NewHttpClient(), base)
+	processor.Inbound = gemini.NewInboundTransformer()
+	ch := processor.channelSelector.(*staticChannelSelector).candidates[0]
+	ch.APIFormat = string(llm.APIFormatGeminiContents)
+	out, err := gemini.NewOutboundTransformerWithConfig(gemini.Config{
+		BaseURL: url, APIKeyProvider: biz.NewChannelAPIKeyContextProvider(auth.NewStaticKeyProvider("fixture")),
+	})
+	require.NoError(t, err)
+	ch.Channel.Outbound = out
+	return ctx, processor, db, ch
+}
+
+func geminiMeterRequest(multipleCandidates bool) *httpclient.Request {
+	config := `{"maxOutputTokens":100}`
+	if multipleCandidates {
+		config = `{"maxOutputTokens":100,"candidateCount":2}`
+	}
+	return &httpclient.Request{
+		Method: "POST", APIFormat: string(llm.APIFormatGeminiContents), Path: "/v1beta/models/gpt-4:streamGenerateContent",
+		Body: []byte(`{"contents":[{"role":"user","parts":[{"text":"test"}]}],"generationConfig":` + config + `}`),
+	}
+}
+
+func configureMeterChannel(ch *ChannelModelsCandidate, provider objects.UpstreamProvider) {
+	ch.Channel.Settings = &objects.ChannelSettings{
+		PassThroughBody: new(true),
+		KeySettings:     []objects.ChannelKeySettings{{KeyRef: upstream.KeyRef("fixture"), AccountRef: "upstream"}},
+	}
+	ch.Channel.UpstreamCredentials = &objects.ChannelUpstreamCredentials{Accounts: []objects.UpstreamAccountCredentials{{Ref: "upstream", Provider: provider}}}
+	input, cache, output := decimal.NewFromInt(2), decimal.NewFromFloat(0.5), decimal.NewFromInt(10)
+	ch.ModelCard = &objects.ModelCard{Limit: objects.ModelCardLimit{Output: 1000}, Price: &objects.ModelPrice{Items: []objects.ModelPriceItem{
+		{ItemCode: objects.PriceItemCodeUsage, Pricing: objects.Pricing{Mode: objects.PricingModeUsagePerUnit, UsagePerUnit: &input}},
+		{ItemCode: objects.PriceItemCodePromptCachedToken, Pricing: objects.Pricing{Mode: objects.PricingModeUsagePerUnit, UsagePerUnit: &cache}},
+		{ItemCode: objects.PriceItemCodeCompletion, Pricing: objects.Pricing{Mode: objects.PricingModeUsagePerUnit, UsagePerUnit: &output}},
+	}}}
+}
+
+func meterClientContext(ctx context.Context, db *ent.Client, withBudget bool) context.Context {
+	project, _ := contexts.GetProjectID(ctx)
+	key := db.APIKey.Create().SetProjectID(project).SetUserID(1).SetName("meter").SetKey("fixture-meter").SaveX(ctx)
+	if withBudget {
+		acct := budget.NewState()
+		acct.Policy.StartedAt = time.Now().Add(-time.Hour)
+		acct.Policy.Rules = []budget.Rule{{Period: budget.Total, Mode: budget.Fixed, Limit: 100000000}}
+		db.BudgetAccount.Create().SetProjectID(project).SetOwnerKind(budgetaccount.OwnerKindKey).SetOwnerID(key.ID).SetState(acct).SaveX(ctx)
+	}
+	return contexts.WithAPIKey(ctx, key)
+}
+
+func TestGeminiMeterUpstreamDisconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		last               string
+		billed             bool
+		multipleCandidates bool
+	}{
+		{name: "only intermediate counts"},
+		{name: "only first candidate", last: geminiFirstCandidateEnd, multipleCandidates: true},
+		{name: "final counts before disconnect", last: geminiMeterFinal, billed: true},
+		{name: "finish without final counts", last: `{"candidates":[{"finishReason":"STOP"}]}`},
+		{name: "inconsistent total", last: `{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":25,"totalTokenCount":1}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				// 让 HTTP 客户端在读完已有事件后收到 unexpected EOF。
+				w.Header().Set("Content-Length", "10000")
+				fmt.Fprintf(w, "data: %s\n\n", geminiMeterFirst)
+				if tc.last != "" {
+					fmt.Fprintf(w, "data: %s\n\n", tc.last)
+				}
+			}))
+			defer up.Close()
+			ctx, processor, db, ch := geminiMeterGateway(t, up.URL)
+			configureMeterChannel(ch, objects.UpstreamProviderNewAPI)
+			ch.Channel.Settings.ModelPriceMultiplier = new(decimal.RequireFromString("0.8"))
+			result, err := processor.Process(ctx, geminiMeterRequest(tc.multipleCandidates))
+			require.NoError(t, err)
+			s := result.ChatCompletionStream
+			for s.Next() {
+				s.Current()
+			}
+			readErr := s.Err()
+			_ = s.Close()
+			require.ErrorIs(t, readErr, io.ErrUnexpectedEOF)
+			if tc.multipleCandidates {
+				require.Equal(t, request.StatusFailed, db.Request.Query().OnlyX(ctx).Status)
+				require.Equal(t, requestexecution.StatusFailed, db.RequestExecution.Query().OnlyX(ctx).Status)
+			}
+			if tc.billed {
+				row := db.UsageLog.Query().OnlyX(ctx)
+				require.EqualValues(t, 125, row.TotalTokens)
+				require.InDelta(t, 0.000312, *row.TotalCost, 1e-12)
+			} else {
+				require.Zero(t, db.UsageLog.Query().CountX(ctx))
+			}
+		})
+	}
+}
+
+func TestGeminiMeterDisconnectDuringReplyInspection(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		frame  string
+		cost   float64
+		budget bool
+	}{
+		{name: "no text", frame: geminiMeterFinal, cost: 0.00039},
+		{name: "blocked", frame: `{"promptFeedback":{"blockReason":"SAFETY"},"usageMetadata":{"promptTokenCount":100,"totalTokenCount":100}}`, cost: 0.0002, budget: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("Content-Length", "10000")
+				fmt.Fprintf(w, "data: %s\n\n", tc.frame)
+			}))
+			defer up.Close()
+			ctx, processor, db, ch := geminiMeterGateway(t, up.URL)
+			configureMeterChannel(ch, objects.UpstreamProviderNewAPI)
+			require.NoError(t, processor.SystemService.SaveReplyRules(ctx, 0, []byte(noticeRules)))
+			_, err := processor.Process(meterClientContext(ctx, db, tc.budget), geminiMeterRequest(false))
+			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			require.Equal(t, request.StatusFailed, db.Request.Query().OnlyX(ctx).Status)
+			require.Equal(t, requestexecution.StatusFailed, db.RequestExecution.Query().OnlyX(ctx).Status)
+			row := db.UsageLog.Query().OnlyX(ctx)
+			require.InDelta(t, tc.cost, *row.TotalCost, 1e-12)
+			if tc.budget {
+				require.Zero(t, db.BudgetAccount.Query().OnlyX(ctx).Reserved)
+				require.Equal(t, budgetcharge.StatusSettled, db.BudgetCharge.Query().OnlyX(ctx).Status)
+				require.EqualValues(t, 20000, db.BudgetPosting.Query().OnlyX(ctx).Amount)
+			}
+		})
+	}
+}
+
 func TestResponsesMeterHTTPBilling(t *testing.T) {
 	for _, tc := range []struct {
 		name                                            string
 		beforeHeaders, budget, usage                    bool
 		finalBeforeCancel, redirect, shutdown, complete bool
+		gemini, splitUsage                              bool
+		multipleCandidates                              bool
 	}{
 		{name: "during output", budget: true, usage: true},
 		{name: "waiting for headers", beforeHeaders: true, budget: true, usage: true},
@@ -51,6 +203,15 @@ func TestResponsesMeterHTTPBilling(t *testing.T) {
 		{name: "terminal before cancel", finalBeforeCancel: true, budget: true, usage: true},
 		{name: "redirect after cancel", beforeHeaders: true, budget: true, redirect: true},
 		{name: "shutdown during collection", budget: true, shutdown: true},
+		{name: "Gemini during output", gemini: true, budget: true, usage: true},
+		{name: "Gemini waiting for headers", gemini: true, beforeHeaders: true, budget: true, usage: true},
+		{name: "Gemini trailing usage", gemini: true, splitUsage: true, usage: true},
+		{name: "Gemini no final usage", gemini: true, budget: true},
+		{name: "Gemini delivered normally", gemini: true, complete: true, budget: true, usage: true},
+		{name: "Gemini terminal before cancel", gemini: true, finalBeforeCancel: true, usage: true},
+		{name: "Gemini redirect after cancel", gemini: true, beforeHeaders: true, budget: true, redirect: true},
+		{name: "Gemini multiple candidates canceled", gemini: true, multipleCandidates: true, budget: true, usage: true},
+		{name: "Gemini multiple candidates complete", gemini: true, multipleCandidates: true, complete: true, usage: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			arrived, release := make(chan struct{}), make(chan struct{})
@@ -66,13 +227,24 @@ func TestResponsesMeterHTTPBilling(t *testing.T) {
 				close(arrived)
 				w.Header().Set("Content-Type", "text/event-stream")
 				if !tc.beforeHeaders {
-					fmt.Fprint(w, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_meter\",\"model\":\"gpt-4\",\"status\":\"in_progress\"}}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n")
+					if tc.gemini {
+						fmt.Fprintf(w, "data: %s\n\n", geminiMeterFirst)
+					} else {
+						fmt.Fprint(w, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_meter\",\"model\":\"gpt-4\",\"status\":\"in_progress\"}}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n")
+					}
 					w.(http.Flusher).Flush()
 				}
 				select {
 				case <-release:
 					if tc.redirect {
 						http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+					} else if tc.multipleCandidates {
+						fmt.Fprintf(w, "data: %s\n\ndata: %s\n\n", geminiFirstCandidateEnd, geminiSecondCandidateEnd)
+					} else if tc.splitUsage {
+						fmt.Fprint(w, "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n")
+						fmt.Fprintf(w, "data: {%s}\n\n", geminiMeterUsage)
+					} else if tc.gemini && tc.usage {
+						fmt.Fprintf(w, "data: %s\n\n", geminiMeterFinal)
 					} else if tc.usage {
 						fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", meterTestLegacyFinal)
 					} else {
@@ -83,35 +255,33 @@ func TestResponsesMeterHTTPBilling(t *testing.T) {
 			}))
 			defer up.Close()
 			defer sendFinal()
-			ctx, processor, db, ch := responsesOriginGateway(t, httpclient.NewHttpClient())
-			out, err := responses.NewOutboundTransformerWithConfig(&responses.Config{BaseURL: up.URL, APIKeyProvider: biz.NewChannelAPIKeyContextProvider(auth.NewStaticKeyProvider("fixture"))})
-			require.NoError(t, err)
-			ch.Channel.Outbound = out
+			var (
+				ctx       context.Context
+				processor *ChatCompletionOrchestrator
+				db        *ent.Client
+				ch        *ChannelModelsCandidate
+				raw       *httpclient.Request
+				provider  objects.UpstreamProvider
+			)
+			if tc.gemini {
+				ctx, processor, db, ch = geminiMeterGateway(t, up.URL)
+				provider = objects.UpstreamProviderNewAPI
+				raw = geminiMeterRequest(tc.multipleCandidates)
+			} else {
+				ctx, processor, db, ch = responsesOriginGateway(t, httpclient.NewHttpClient())
+				out, err := responses.NewOutboundTransformerWithConfig(&responses.Config{BaseURL: up.URL, APIKeyProvider: biz.NewChannelAPIKeyContextProvider(auth.NewStaticKeyProvider("fixture"))})
+				require.NoError(t, err)
+				ch.Channel.Outbound = out
+				provider = objects.UpstreamProviderSub2API
+				raw = &httpclient.Request{Method: "POST", APIFormat: "openai/responses", Body: []byte(`{"model":"gpt-4","stream":true,"input":"test","max_output_tokens":100}`)}
+			}
 			ch.Channel.BaseURL = up.URL
-			ch.Channel.Settings = &objects.ChannelSettings{
-				PassThroughBody: new(true),
-				KeySettings:     []objects.ChannelKeySettings{{KeyRef: upstream.KeyRef("fixture"), AccountRef: "upstream"}},
-			}
-			ch.Channel.UpstreamCredentials = &objects.ChannelUpstreamCredentials{Accounts: []objects.UpstreamAccountCredentials{{Ref: "upstream", Provider: objects.UpstreamProviderSub2API}}}
-			input, cache, output := decimal.NewFromInt(2), decimal.NewFromFloat(0.5), decimal.NewFromInt(10)
-			ch.ModelCard = &objects.ModelCard{Limit: objects.ModelCardLimit{Output: 1000}, Price: &objects.ModelPrice{Items: []objects.ModelPriceItem{
-				{ItemCode: objects.PriceItemCodeUsage, Pricing: objects.Pricing{Mode: objects.PricingModeUsagePerUnit, UsagePerUnit: &input}},
-				{ItemCode: objects.PriceItemCodePromptCachedToken, Pricing: objects.Pricing{Mode: objects.PricingModeUsagePerUnit, UsagePerUnit: &cache}},
-				{ItemCode: objects.PriceItemCodeCompletion, Pricing: objects.Pricing{Mode: objects.PricingModeUsagePerUnit, UsagePerUnit: &output}},
-			}}}
-			project, _ := contexts.GetProjectID(ctx)
-			key := db.APIKey.Create().SetProjectID(project).SetUserID(1).SetName("meter").SetKey("fixture-meter").SaveX(ctx)
-			ctx = contexts.WithAPIKey(ctx, key)
-			acct := budget.NewState()
-			acct.Policy.StartedAt = time.Now().Add(-time.Hour)
-			acct.Policy.Rules = []budget.Rule{{Period: budget.Total, Mode: budget.Fixed, Limit: 100000000}}
-			if tc.budget {
-				db.BudgetAccount.Create().SetProjectID(project).SetOwnerKind(budgetaccount.OwnerKindKey).SetOwnerID(key.ID).SetState(acct).SaveX(ctx)
-			}
+			configureMeterChannel(ch, provider)
+			ctx = meterClientContext(ctx, db, tc.budget)
 			manager := lifecycle.New()
 			ctx = manager.Attach(ctx)
 			downstream := ctx
-			if !tc.beforeHeaders {
+			if !tc.beforeHeaders && !tc.gemini {
 				downstream = shared.WithResponsesWebSocket(ctx)
 			}
 			client, cancel := context.WithCancel(downstream)
@@ -120,7 +290,7 @@ func TestResponsesMeterHTTPBilling(t *testing.T) {
 			opened, closed := make(chan struct{}), make(chan error, 1)
 			go func() {
 				defer reportMeterTestPanic(t)
-				result, err := processor.Process(client, &httpclient.Request{Method: "POST", APIFormat: "openai/responses", Body: []byte(`{"model":"gpt-4","stream":true,"input":"test","max_output_tokens":100}`)})
+				result, err := processor.Process(client, raw)
 				if err == nil {
 					s := result.ChatCompletionStream
 					if s.Next() {
@@ -128,11 +298,21 @@ func TestResponsesMeterHTTPBilling(t *testing.T) {
 						close(opened)
 					}
 					if tc.finalBeforeCancel || tc.complete {
+						expected := s.(interface{ ExpectedStreamChoices() int }).ExpectedStreamChoices()
+						if tc.multipleCandidates && expected != 2 {
+							t.Errorf("expected two Gemini candidates, got %d", expected)
+						}
+						tracker := NewStreamTerminalTracker(expected)
 						for s.Next() {
-							if ev := s.Current(); ev != nil && strings.Contains(string(ev.Data), "response.completed") {
-								close(finalSeen)
-								break
+							ev := s.Current()
+							if !tracker.Observe(ev) {
+								continue
 							}
+							if tc.multipleCandidates && string(ev.Data) != geminiSecondCandidateEnd {
+								t.Error("Gemini delivery acknowledged before the second candidate finished")
+							}
+							close(finalSeen)
+							break
 						}
 					}
 					if tc.complete {
@@ -199,12 +379,13 @@ func TestResponsesMeterHTTPBilling(t *testing.T) {
 				require.Zero(t, db.BudgetAccount.Query().OnlyX(ctx).Reserved)
 			}
 			sendFinal()
-			require.Eventually(t, func() bool { return len(responsesMeterSlots) == 0 }, 5*time.Second, time.Millisecond)
+			require.Eventually(t, func() bool { return len(httpMeterSlots) == 0 }, 5*time.Second, time.Millisecond)
 			status := request.StatusCanceled
 			if tc.complete {
 				status = request.StatusCompleted
 			}
-			require.Equal(t, status, db.Request.Query().OnlyX(ctx).Status)
+			recorded := db.Request.Query().OnlyX(ctx)
+			require.Equal(t, status, recorded.Status)
 			require.True(t, db.RequestExecution.Query().OnlyX(ctx).PassThroughApplied)
 			require.EqualValues(t, 1, calls.Load())
 			if tc.budget {
@@ -217,6 +398,10 @@ func TestResponsesMeterHTTPBilling(t *testing.T) {
 				return
 			}
 			row := db.UsageLog.Query().OnlyX(ctx)
+			require.Equal(t, recorded.ID, row.RequestID)
+			require.Equal(t, ch.Channel.ID, row.ChannelID)
+			require.Equal(t, recorded.Format, row.Format)
+			require.EqualValues(t, 100, row.PromptTokens)
 			require.EqualValues(t, 40, row.PromptCachedTokens)
 			require.EqualValues(t, 5, row.CompletionReasoningTokens)
 			require.EqualValues(t, 25, row.CompletionTokens)
@@ -273,7 +458,7 @@ func TestResponsesMeterLimits(t *testing.T) {
 				if tc.full {
 					slots <- struct{}{}
 				}
-				m := &responsesAttemptMeter{unreserved: true}
+				m := &httpAttemptMeter{unreserved: true}
 				returned := make(chan error, 1)
 				go func() {
 					defer reportMeterTestPanic(t)
@@ -319,7 +504,7 @@ func TestResponsesMeterLimits(t *testing.T) {
 }
 
 func TestResponsesMeterFinalEvidence(t *testing.T) {
-	m := &responsesAttemptMeter{}
+	m := &httpAttemptMeter{}
 	for _, event := range []string{
 		`{"type":"response.in_progress","response":{"usage":{"input_tokens":12,"output_tokens":1}}}`,
 		`{"type":"response.output_text.delta","delta":"content"}`,
@@ -375,7 +560,7 @@ func TestResponsesMeterCancelBeforeRetry(t *testing.T) {
 	disconnect()
 	require.NoError(t, execution.Err())
 
-	middleware := responsesMeterMiddleware{state: &PersistenceState{responsesMeter: &responsesAttemptMeter{}}}
+	middleware := httpMeterMiddleware{state: &PersistenceState{httpMeter: &httpAttemptMeter{}}}
 	middleware.OnOutboundRawError(execution, io.ErrUnexpectedEOF)
 	require.ErrorIs(t, execution.Err(), context.Canceled)
 }

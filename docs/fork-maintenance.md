@@ -1,5 +1,15 @@
 # Fork 维护台账
 
+## New API 的 Gemini 流中断结算
+
+客户端在等待响应头或接收内容时断开，上游可能已收取输入费用。Gemini 原生流与 Sub2API HTTP Responses 流共用[中断结算机制](zh/guides/cost-tracking.md#流式响应)。
+
+同步上游时核对以下行为。
+
+- `TestResponsesMeterHTTPBilling` 覆盖取消与终帧先后到达、多候选分别结束、断开后禁止重发和预算释放。
+- `TestGeminiMeterUpstreamDisconnect` 和 `TestGeminiMeterDisconnectDuringReplyInspection` 核对上游断流与首段回复检查出错时的请求状态、执行价格和记账次数。
+- llm 模块的 `TestStreamUsageTracker` 和 `TestStreamUsageWaitsForDistinctCandidates` 核对候选编号去重、分开发送的用量、矛盾计数和整数溢出。
+
 ## rc1-fork.40 Go 安全更新
 
 [分支安全检查](https://github.com/Syh1906/axon-hub/actions/runs/48948085064)报告了 Go 标准库和网络依赖的安全问题。根模块、构建镜像、辅助工具和安全检查统一使用 [Go 1.27.5](https://go.dev/doc/devel/release#go1.27.5)，独立 llm 模块最低版本为 1.26.12。根模块、llm 与 schema 工具同步 [golang.org/x/net 0.64.0](https://pkg.go.dev/vuln/GO-2026-7052) 及其要求的依赖。同步上游时核对上述版本和两个模块的安全检查结果。

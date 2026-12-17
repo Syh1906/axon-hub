@@ -37,6 +37,13 @@ func (s *cancelOnCloseStream) DeliveryAcknowledged() bool {
 	return ok && observer.DeliveryAcknowledged()
 }
 
+func (s *cancelOnCloseStream) ExpectedStreamChoices() int {
+	if choices, ok := s.stream.(interface{ ExpectedStreamChoices() int }); ok {
+		return choices.ExpectedStreamChoices()
+	}
+	return 0
+}
+
 func (s *cancelOnCloseStream) Deliver(ctx context.Context, write func() (bool, error)) error {
 	boundary, ok := s.stream.(streams.DeliveryBoundary)
 	if ok {

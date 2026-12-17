@@ -8,14 +8,16 @@ import (
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
+	"github.com/looplj/axonhub/llm/transformer/gemini"
 )
 
 type StreamTerminalTracker struct {
-	expectedChoices int
-	choices         map[int]struct{}
-	finished        map[int]struct{}
-	terminal        bool
-	terminalState   streamTerminalState
+	expectedChoices  int
+	choices          map[int]struct{}
+	finished         map[int]struct{}
+	geminiCandidates gemini.CandidateTracker
+	terminal         bool
+	terminalState    streamTerminalState
 }
 
 func NewStreamTerminalTracker(expectedChoices int) *StreamTerminalTracker {
@@ -32,6 +34,13 @@ func NewStreamTerminalTrackerForRequest(request *ent.Request) *StreamTerminalTra
 	}
 	expected := ExpectedStreamChoices(request)
 	return NewStreamTerminalTracker(expected)
+}
+
+func (s *PersistenceState) streamTerminalTracker(request *ent.Request) *StreamTerminalTracker {
+	if s != nil && s.httpMeter != nil && s.httpMeter.geminiUsage.ExpectedCandidates > 1 {
+		return NewStreamTerminalTracker(int(s.httpMeter.geminiUsage.ExpectedCandidates))
+	}
+	return NewStreamTerminalTrackerForRequest(request)
 }
 
 func ExpectedStreamChoices(request *ent.Request) int {
@@ -80,9 +89,10 @@ func (t *StreamTerminalTracker) Observe(event *httpclient.StreamEvent) bool {
 	}
 
 	if !t.terminal {
-		candidates := gjson.GetBytes(event.Data, "candidates")
-		if candidates.IsArray() && hasNonEmptyJSONStringField(event.Data, "candidates", "finishReason") {
-			t.terminal = true
+		if t.expectedChoices > 1 {
+			t.terminal = t.geminiCandidates.Observe(event.Data, int64(t.expectedChoices))
+		} else {
+			t.terminal = hasNonEmptyJSONStringField(event.Data, "candidates", "finishReason")
 		}
 	}
 

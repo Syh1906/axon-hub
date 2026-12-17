@@ -85,7 +85,7 @@ func NewInboundPersistentStream(
 		closed:          false,
 		closeDone:       make(chan struct{}),
 		state:           state,
-		terminalTracker: NewStreamTerminalTrackerForRequest(request),
+		terminalTracker: state.streamTerminalTracker(request),
 		lifecycle:       streamLifecycleFromContext(ctx),
 	}
 

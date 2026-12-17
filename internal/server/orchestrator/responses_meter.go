@@ -18,12 +18,13 @@ import (
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
 	"github.com/looplj/axonhub/llm/streams"
+	"github.com/looplj/axonhub/llm/transformer/gemini"
 	"github.com/looplj/axonhub/llm/transformer/openai"
 	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 )
 
 // 交付流程和后台读取可以同时结束，各自使用独立的服务等级证据。
-type responsesAttemptMeter struct {
+type httpAttemptMeter struct {
 	mu                          sync.Mutex
 	settled                     atomic.Bool
 	detached                    atomic.Bool
@@ -32,6 +33,9 @@ type responsesAttemptMeter struct {
 	requestID, projectID, keyID int
 	executionID, channelID      int
 	model, format               string
+	upstreamFormat              llm.APIFormat
+	geminiUsage                 gemini.StreamUsageTracker
+	streamAttached              bool
 	source                      request.Source
 	price                       objects.RequestCostSnapshot
 	service                     *biz.UsageLogService
@@ -39,11 +43,11 @@ type responsesAttemptMeter struct {
 	headers                     *executionHeaderObserver
 }
 
-func (m *responsesAttemptMeter) ownsDetachedBudget(executionID int) bool {
+func (m *httpAttemptMeter) ownsDetachedBudget(executionID int) bool {
 	return m != nil && m.executionID == executionID && !m.unreserved && m.detached.Load()
 }
 
-func (m *responsesAttemptMeter) finishDetachedBudget(ctx context.Context) {
+func (m *httpAttemptMeter) finishDetachedBudget(ctx context.Context) {
 	if m.unreserved {
 		return
 	}
@@ -54,40 +58,71 @@ func (m *responsesAttemptMeter) finishDetachedBudget(ctx context.Context) {
 	}
 }
 
-type responsesMeterMiddleware struct {
+type httpMeterMiddleware struct {
 	pipeline.DummyMiddleware
 
 	state *PersistenceState
 }
 
-func (*responsesMeterMiddleware) Name() string { return "responses-http-meter" }
+func (*httpMeterMiddleware) Name() string { return "http-stream-meter" }
 
-func (m *responsesMeterMiddleware) OnOutboundRawRequest(_ context.Context, req *httpclient.Request) (*httpclient.Request, error) {
+func (m *httpMeterMiddleware) OnOutboundRawRequest(_ context.Context, req *httpclient.Request) (*httpclient.Request, error) {
 	s := m.state
-	s.responsesMeter = nil
+	s.httpMeter = nil
 	req.RunResponsesHTTPStream = nil
-	ex := s.RequestExec
-	if ex != nil && responsesTierFormat(llm.APIFormat(ex.Format)) && s.Request != nil && s.Request.Stream &&
-		s.hedge == nil && s.UsageLogService != nil && ex.CostSnapshot != nil {
+	if s.canMeterStream() && responsesTierFormat(llm.APIFormat(s.RequestExec.Format)) {
 		req.RunResponsesHTTPStream = s.openMeteredHTTP
 	}
 	return req, nil
 }
 
-func (m *responsesMeterMiddleware) OnOutboundRawError(ctx context.Context, _ error) {
-	if m.state.responsesMeter == nil {
+func (s *PersistenceState) canMeterStream() bool {
+	return s.RequestExec != nil && s.RequestExec.CostSnapshot != nil && s.Request != nil && s.Request.Stream &&
+		s.hedge == nil && s.UsageLogService != nil
+}
+
+// Gemini 直接使用 HTTP。Responses 需要等传输层选定 HTTP 后才能接管连接。
+type geminiMeterExecutor struct {
+	pipeline.Executor
+	state *PersistenceState
+}
+
+func (e geminiMeterExecutor) DoStream(ctx context.Context, req *httpclient.Request) (streams.Stream[*httpclient.StreamEvent], error) {
+	return e.state.openMeteredHTTP(ctx, req, e.Executor.DoStream)
+}
+
+func (m *httpMeterMiddleware) OnOutboundRawError(ctx context.Context, _ error) {
+	meter := m.state.httpMeter
+	if meter == nil {
 		return
 	}
 	// 首帧前断开可能同时触发上游错误。重试判断前让执行上下文看到客户端已经离开。
 	if owner := streamLifecycleFromContext(ctx); owner != nil && owner.downstream.Err() != nil {
 		owner.downstreamEnded(owner.downstream.Err())
 	}
+	// 首段回复检查可能在持久化流创建前失败，此时仍要保存已经确认的用量。
+	ex := m.state.RequestExec
+	if meter.upstreamFormat != llm.APIFormatGeminiContents || meter.streamAttached || meter.detached.Load() ||
+		ex == nil || ex.ID != meter.executionID {
+		return
+	}
+	if err := meter.saveFinal(ctx); err != nil {
+		log.Warn(ctx, "保存回复检查期间收到的最终用量失败", log.Int("execution_id", meter.executionID), log.Cause(err))
+	}
 }
 
 func (s *PersistenceState) openMeteredHTTP(ctx context.Context, req *httpclient.Request, send httpclient.StreamFunc) (streams.Stream[*httpclient.StreamEvent], error) {
 	owner := streamLifecycleFromContext(ctx)
 	ex := s.RequestExec
-	if owner == nil || !biz.HasTokenOnlyPrice(ex.CostSnapshot) || !s.ChannelService.UsesSub2API(ctx, s.CurrentCandidate.Channel.Channel, ex.CostSnapshot) {
+	if owner == nil || !biz.HasTokenOnlyPrice(ex.CostSnapshot) {
+		return send(ctx, req)
+	}
+	format := llm.APIFormat(ex.Format)
+	provider := objects.UpstreamProviderSub2API
+	if format == llm.APIFormatGeminiContents {
+		provider = objects.UpstreamProviderNewAPI
+	}
+	if s.ChannelService.RequestUpstreamProvider(ctx, s.CurrentCandidate.Channel.Channel, ex.CostSnapshot) != provider {
 		return send(ctx, req)
 	}
 	price := *ex.CostSnapshot
@@ -96,17 +131,20 @@ func (s *PersistenceState) openMeteredHTTP(ctx context.Context, req *httpclient.
 		price.ServiceTier = &tier
 	}
 	r := s.Request
-	meter := &responsesAttemptMeter{
+	meter := &httpAttemptMeter{
 		requestID: r.ID, projectID: r.ProjectID, keyID: r.APIKeyID, source: r.Source, format: r.Format,
-		executionID: ex.ID, channelID: ex.ChannelID, model: ex.ModelID, price: price,
+		executionID: ex.ID, channelID: ex.ChannelID, model: ex.ModelID, price: price, upstreamFormat: format,
 		service: s.UsageLogService, unreserved: s.APIKey == nil || s.budgetUnreserved, headers: s.ExecutionHeaders,
 	}
-	s.responsesMeter = meter
-	return meter.startHTTP(ctx, owner, req, send, responsesMeterTimeout, responsesMeterSlots)
+	if format == llm.APIFormatGeminiContents {
+		meter.geminiUsage.ExpectedCandidates = gjson.GetBytes(req.Body, "generationConfig.candidateCount").Int()
+	}
+	s.httpMeter = meter
+	return meter.startHTTP(ctx, owner, req, send, httpMeterTimeout, httpMeterSlots)
 }
 
 // 结束事件可能恰好在断开时交给前台。没有预算预留的执行也只能写一次账。
-func (m *responsesAttemptMeter) settle(save func() error) error {
+func (m *httpAttemptMeter) settle(save func() error) error {
 	if m == nil {
 		return save()
 	}
@@ -219,7 +257,14 @@ func sub2APICachedUsage(raw gjson.Result, u *llm.Usage) *llm.Usage {
 }
 
 // HTTP 读取者在交付终帧前保存计费字段，后续事件不会覆盖它。
-func (m *responsesAttemptMeter) observe(event *httpclient.StreamEvent) bool {
+func (m *httpAttemptMeter) observe(event *httpclient.StreamEvent) bool {
+	if m.upstreamFormat == llm.APIFormatGeminiContents {
+		usage, end := m.geminiUsage.Observe(event)
+		if usage != nil {
+			m.final.CompareAndSwap(nil, usage)
+		}
+		return end
+	}
 	usage, end := sub2APIFinalUsage(event)
 	if usage == nil || m.final.Load() != nil {
 		return end
@@ -240,14 +285,14 @@ func (m *responsesAttemptMeter) observe(event *httpclient.StreamEvent) bool {
 	return true
 }
 
-func (m *responsesAttemptMeter) saveFinal(ctx context.Context) error {
+func (m *httpAttemptMeter) saveFinal(ctx context.Context) error {
 	usage := m.final.Load()
 	if usage == nil {
 		return nil
 	}
 	return m.settle(func() error {
 		r := &ent.Request{ID: m.requestID, ProjectID: m.projectID, APIKeyID: m.keyID, Source: m.source, Format: m.format}
-		ex := &ent.RequestExecution{ID: m.executionID, ChannelID: m.channelID, ModelID: m.model, Format: string(llm.APIFormatOpenAIResponse), CostSnapshot: &m.price}
+		ex := &ent.RequestExecution{ID: m.executionID, ChannelID: m.channelID, ModelID: m.model, Format: string(m.upstreamFormat), CostSnapshot: &m.price}
 		// 已收到最终用量，网络读取的时限到期也要允许这一笔事务提交。
 		persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()

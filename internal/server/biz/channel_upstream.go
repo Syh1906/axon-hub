@@ -53,28 +53,31 @@ func channelManualMultiplier(ch *ent.Channel) decimal.Decimal {
 	return decimal.NewFromInt(1)
 }
 
-// UsesSub2API 根据本次 Key 的计价快照、关联账号或本地探测记录识别上游。
-func (svc *ChannelService) UsesSub2API(ctx context.Context, ch *ent.Channel, price *objects.RequestCostSnapshot) bool {
+// RequestUpstreamProvider 按本次执行的计价快照、关联账号或本地探测记录识别上游。
+func (svc *ChannelService) RequestUpstreamProvider(ctx context.Context, ch *ent.Channel, price *objects.RequestCostSnapshot) objects.UpstreamProvider {
 	if provider := price.Applied.Provider; provider != "" && provider != objects.UpstreamProviderUnknown {
-		return provider == objects.UpstreamProviderSub2API
+		return provider
 	}
 	if ch == nil || price.KeyRef == "" {
-		return false
+		return objects.UpstreamProviderUnknown
 	}
 	ref := ch.Settings.KeySettingsFor(price.KeyRef).AccountRef
 	account := ch.UpstreamCredentials.Account(ref)
 	if ref != "" && account != nil && !account.AutoCreated && account.Provider != "" && account.Provider != objects.UpstreamProviderUnknown {
-		return account.Provider == objects.UpstreamProviderSub2API
+		return account.Provider
 	}
 	settings := ch.Settings.UpstreamSettings()
 	if settings.CostMode != objects.ChannelCostModeManual || !settings.Enabled && (ch.UpstreamCredentials == nil || len(ch.UpstreamCredentials.Accounts) == 0) {
-		return false
+		return objects.UpstreamProviderUnknown
 	}
 	snapshot, err := loadRequestUpstreamSnapshot(ctx, svc.entFromContext(ctx), ch, price.KeyRef)
 	if err != nil {
 		log.Warn(ctx, "读取本次请求的上游类型失败", log.Int("channel_id", ch.ID), log.Cause(err))
 	}
-	return snapshot != nil && snapshot.Provider == objects.UpstreamProviderSub2API
+	if snapshot == nil {
+		return objects.UpstreamProviderUnknown
+	}
+	return snapshot.Provider
 }
 
 func appliedUpstreamMultiplier(settings objects.ChannelUpstreamSettings, manual decimal.Decimal, snapshot *objects.UpstreamKeySnapshot, now time.Time) objects.AppliedCostMultiplier {

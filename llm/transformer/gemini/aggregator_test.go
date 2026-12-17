@@ -11,6 +11,57 @@ import (
 	"github.com/looplj/axonhub/llm/httpclient"
 )
 
+func TestStreamUsageTracker(t *testing.T) {
+	var tracker StreamUsageTracker
+	for _, data := range []string{
+		`{"candidates":[{"content":{}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1}}`,
+		`{"candidates":[{"finishReason":"FINISH_REASON_UNSPECIFIED"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1}}`,
+		`{"candidates":[{"finishReason":"STOP"},{}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1}}`,
+		`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1}}`,
+		`{"candidates":[{"finishReason":"STOP"}]}`,
+		`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1}`,
+		`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":-1}}`,
+		`{"usageMetadata":{"promptTokenCount":10,"cachedContentTokenCount":11}}`,
+		`{"usageMetadata":{"promptTokenCount":10,"totalTokenCount":20}}`,
+		`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2,"totalTokenCount":0}}`,
+		`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2,"thoughtsTokenCount":3,"totalTokenCount":14}}`,
+		`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":9223372036854775807,"thoughtsTokenCount":1}}`,
+		`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1,"promptTokensDetails":[null]}}`,
+		`{"usageMetadata":{"promptTokenCount":0,"totalTokenCount":0}}`,
+	} {
+		usage, end := tracker.Observe(&httpclient.StreamEvent{Data: []byte(data)})
+		require.False(t, end, data)
+		require.Nil(t, usage, data)
+	}
+	usage, end := tracker.Observe(&httpclient.StreamEvent{Data: []byte(`{"usageMetadata":{"promptTokenCount":10,"cachedContentTokenCount":7,"candidatesTokenCount":3,"thoughtsTokenCount":2}}`)})
+	require.True(t, end)
+	require.EqualValues(t, 15, usage.TotalTokens)
+	require.EqualValues(t, 7, usage.PromptTokensDetails.CachedTokens)
+	require.EqualValues(t, 5, usage.CompletionTokens)
+
+	var blocked StreamUsageTracker
+	usage, end = blocked.Observe(&httpclient.StreamEvent{Data: []byte(`{"promptFeedback":{"blockReason":"SAFETY"},"usageMetadata":{"promptTokenCount":21,"totalTokenCount":21}}`)})
+	require.True(t, end)
+	require.EqualValues(t, 21, usage.PromptTokens)
+	require.Zero(t, usage.CompletionTokens)
+}
+
+func TestStreamUsageWaitsForDistinctCandidates(t *testing.T) {
+	tracker := StreamUsageTracker{ExpectedCandidates: 2}
+	for _, data := range []string{
+		`{"candidates":[{"index":0,"finishReason":"STOP"},{"index":1}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":3}}`,
+		`{"candidates":[{"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4}}`,
+		`{"candidates":[{"index":1,"finishReason":"STOP"}]}`,
+	} {
+		usage, end := tracker.Observe(&httpclient.StreamEvent{Data: []byte(data)})
+		require.False(t, end)
+		require.Nil(t, usage)
+	}
+	usage, end := tracker.Observe(&httpclient.StreamEvent{Data: []byte(`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":9,"totalTokenCount":19}}`)})
+	require.True(t, end)
+	require.EqualValues(t, 9, usage.CompletionTokens)
+}
+
 func TestAggregateStreamChunks_EmptyChunks(t *testing.T) {
 	data, meta, err := AggregateStreamChunks(context.Background(), nil)
 	require.NoError(t, err)

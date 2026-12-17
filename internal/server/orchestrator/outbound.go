@@ -71,7 +71,7 @@ type OutboundPersistentStream struct {
 	state           *PersistenceState
 	terminalTracker *StreamTerminalTracker
 	lifecycle       *streamLifecycle
-	meter           *responsesAttemptMeter
+	meter           *httpAttemptMeter
 }
 
 var _ streams.Stream[*httpclient.StreamEvent] = (*OutboundPersistentStream)(nil)
@@ -107,9 +107,12 @@ func NewOutboundPersistentStream(
 		perf:               perf,
 		streamHistory:      newStreamHistory(state, outboundTransformer),
 		state:              state,
-		terminalTracker:    NewStreamTerminalTrackerForRequest(request),
+		terminalTracker:    state.streamTerminalTracker(request),
 		lifecycle:          streamLifecycleFromContext(ctx),
-		meter:              state.responsesMeter,
+		meter:              state.httpMeter,
+	}
+	if s.meter != nil {
+		s.meter.streamAttached = true
 	}
 	if s.lifecycle != nil {
 		s.lifecycle.trackAttempt(s)
@@ -150,10 +153,23 @@ func (ts *OutboundPersistentStream) consumeTailEvent(event *httpclient.StreamEve
 }
 
 func (ts *OutboundPersistentStream) aggregate(ctx context.Context) ([]byte, llm.ResponseMeta, error) {
+	var body []byte
+	var meta llm.ResponseMeta
+	var err error
 	if ts.incremental != nil {
-		return ts.incremental.Result()
+		body, meta, err = ts.incremental.Result()
+	} else {
+		body, meta, err = ts.transformer.AggregateStreamChunks(ctx, ts.rawProviderRequest, ts.responseChunks)
 	}
-	return ts.transformer.AggregateStreamChunks(ctx, ts.rawProviderRequest, ts.responseChunks)
+	// Gemini 聚合结果可能沿用中间帧的计数。原连接由计费读取者接管时，只认可它确认的最终用量。
+	if ts.meter != nil && ts.apiFormat == llm.APIFormatGeminiContents {
+		meta.Usage = ts.meter.final.Load()
+		// 聚合器只看已出现的候选。断流时可能还有候选从未返回。
+		if ts.meter.geminiUsage.ExpectedCandidates > 1 {
+			meta.Completed = meta.Completed && ts.terminalTracker.TerminalState() == streamTerminalCompleted
+		}
+	}
+	return body, meta, err
 }
 
 func (ts *OutboundPersistentStream) Next() bool {
@@ -1384,6 +1400,9 @@ func (p *PersistentOutboundTransformer) CustomizeExecutor(executor pipeline.Exec
 	}
 	if custom, ok := outbound.(pipeline.ChannelCustomizedExecutor); ok {
 		customizedExecutor = custom.CustomizeExecutor(customizedExecutor)
+	}
+	if p.state.canMeterStream() && llm.APIFormat(p.state.RequestExec.Format) == llm.APIFormatGeminiContents {
+		customizedExecutor = geminiMeterExecutor{Executor: customizedExecutor, state: p.state}
 	}
 
 	if execution := p.state.RequestExec; execution != nil && execution.Selection != nil {

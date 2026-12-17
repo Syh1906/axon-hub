@@ -247,7 +247,11 @@ Pass-through requests return the upstream body as-is, including any `cost` the u
 
 #### Streaming responses
 
-For token-priced HTTP Responses streams on identified Sub2API upstreams, AxonHub can keep reading an uploaded request for up to 60 seconds after the client disconnects. The request keeps its canceled status. Final usage settles at the price captured for that attempt. Any existing budget reservation lasts until settlement or the end of the read. Each AxonHub process can retain up to 64 such connections at once. If final usage is unavailable, the cost remains unconfirmed.
+Upstreams may continue charging for an uploaded request after the client disconnects. For Sub2API HTTP Responses streams and native Gemini streams through New API billed exclusively by token, AxonHub can keep reading the original connection for up to 60 seconds. Both protocols share a limit of 64 such connections per process. AxonHub does not resend the request.
+
+The request keeps its canceled status. AxonHub settles confirmed final usage once at the price and multiplier captured for that attempt. Any existing budget reservation lasts until settlement or the end of the read.
+
+Gemini can return `usageMetadata` when all candidates finish or a prompt is blocked, or in a separate event after the end marker. Confirmed usage still counts if the stream subsequently breaks. The cost remains unconfirmed if only intermediate counts arrive or the reported total is smaller than the sum of prompt, candidate and thought tokens.
 
 Where `usage.cost` appears in a streaming response depends on the protocol:
 

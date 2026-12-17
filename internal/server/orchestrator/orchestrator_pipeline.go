@@ -126,7 +126,7 @@ func (processor *ChatCompletionOrchestrator) requestPipeline(state *PersistenceS
 		withChannelLimiter(outbound, processor.channelLimiterManager, processor.channelLimiterMetrics),
 		// Strict single-instance RPM admission for every outbound attempt.
 		withBudgetAdmission(outbound),
-		&responsesMeterMiddleware{state: state},
+		&httpMeterMiddleware{state: state},
 		withRateLimitAdmission(outbound, processor.rateLimitTracker),
 		// Rate limit tracking middleware for TPM and provider cooldown signals.
 		withRateLimitTracking(outbound, processor.rateLimitTracker),

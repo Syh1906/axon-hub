@@ -105,7 +105,7 @@ func (p *PersistentOutboundTransformer) endBudgetAttempt(ctx context.Context) er
 		p.state.BudgetAttempt.Stop()
 		p.state.BudgetAttempt = nil
 	}
-	if p.state.budgetUnreserved || p.state.APIKey == nil || p.state.RequestExec == nil || p.state.responsesMeter.ownsDetachedBudget(p.state.RequestExec.ID) {
+	if p.state.budgetUnreserved || p.state.APIKey == nil || p.state.RequestExec == nil || p.state.httpMeter.ownsDetachedBudget(p.state.RequestExec.ID) {
 		return nil
 	}
 	persistCtx, cancel := xcontext.DetachWithTimeout(ctx, 10*time.Second)
@@ -206,7 +206,7 @@ func (e *budgetExecutor) DoStream(ctx context.Context, request *httpclient.Reque
 		cancel()
 		return stream, nil
 	}
-	return &budgetStream{Stream: stream, ctx: ctx, service: e.service, executionID: e.execution.ID, attempt: e.attempt, cancel: cancel, meter: e.state.responsesMeter}, nil
+	return &budgetStream{Stream: stream, ctx: ctx, service: e.service, executionID: e.execution.ID, attempt: e.attempt, cancel: cancel, meter: e.state.httpMeter}, nil
 }
 
 // MarkSent fences the transport before checkout. Only the transport can
@@ -229,7 +229,7 @@ func transportConfirmedUnsent(err error) bool {
 
 type budgetStream struct {
 	streams.Stream[*httpclient.StreamEvent]
-	meter       *responsesAttemptMeter
+	meter       *httpAttemptMeter
 	ctx         context.Context
 	service     *biz.BudgetService
 	executionID int

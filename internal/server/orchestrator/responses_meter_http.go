@@ -16,19 +16,19 @@ import (
 	"github.com/looplj/axonhub/llm/streams"
 )
 
-const responsesMeterTimeout = time.Minute
+const httpMeterTimeout = time.Minute
 
 // 只在断开后占用名额；满额时关闭该连接，正常请求无需排队。
-var responsesMeterSlots = make(chan struct{}, 64)
+var httpMeterSlots = make(chan struct{}, 64)
 
 // 同一个读取者负责等待响应头和读取事件。上游静默时，交付方也能单独退出。
-type responsesHTTPStream struct {
+type meteredHTTPStream struct {
 	parent           context.Context
 	cancelWire       context.CancelFunc
 	mayDrain         func() bool
 	timeout          time.Duration
 	slots            chan struct{}
-	meter            *responsesAttemptMeter
+	meter            *httpAttemptMeter
 	shutdown         context.Context
 	once             sync.Once
 	left             chan struct{}
@@ -45,7 +45,7 @@ type responsesHTTPStream struct {
 	finishShutdown   func()
 }
 
-func (m *responsesAttemptMeter) startHTTP(ctx context.Context, owner *streamLifecycle, req *httpclient.Request, send httpclient.StreamFunc, timeout time.Duration, slots chan struct{}) (streams.Stream[*httpclient.StreamEvent], error) {
+func (m *httpAttemptMeter) startHTTP(ctx context.Context, owner *streamLifecycle, req *httpclient.Request, send httpclient.StreamFunc, timeout time.Duration, slots chan struct{}) (streams.Stream[*httpclient.StreamEvent], error) {
 	if err := owner.downstream.Err(); err != nil {
 		return nil, errors.Join(httpclient.ErrRequestNotSent, err)
 	}
@@ -53,7 +53,7 @@ func (m *responsesAttemptMeter) startHTTP(ctx context.Context, owner *streamLife
 		return nil, errors.Join(httpclient.ErrRequestNotSent, err)
 	}
 	wire, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	s := &responsesHTTPStream{
+	s := &meteredHTTPStream{
 		parent: ctx, cancelWire: cancel, timeout: timeout, slots: slots, shutdown: owner.shutdown, meter: m,
 		left: make(chan struct{}), ready: make(chan struct{}), done: make(chan struct{}),
 		events: make(chan *httpclient.StreamEvent),
@@ -139,7 +139,7 @@ func (m *responsesAttemptMeter) startHTTP(ctx context.Context, owner *streamLife
 	}
 }
 
-func (s *responsesHTTPStream) read(ctx context.Context, req *httpclient.Request, send httpclient.StreamFunc) {
+func (s *meteredHTTPStream) read(ctx context.Context, req *httpclient.Request, send httpclient.StreamFunc) {
 	source, err := send(ctx, req)
 	s.openErr = err
 	if err != nil {
@@ -154,6 +154,7 @@ func (s *responsesHTTPStream) read(ctx context.Context, req *httpclient.Request,
 		terminal := s.meter.observe(event)
 		select {
 		case <-s.left:
+			s.readErr = s.parent.Err()
 		case s.events <- event:
 			continue
 		}
@@ -167,7 +168,7 @@ func (s *responsesHTTPStream) read(ctx context.Context, req *httpclient.Request,
 	s.readErr = source.Err()
 }
 
-func (s *responsesHTTPStream) leave() {
+func (s *meteredHTTPStream) leave() {
 	s.once.Do(func() {
 		delay := s.timeout
 		if deadline, ok := s.parent.Deadline(); ok {
@@ -203,7 +204,7 @@ func (s *responsesHTTPStream) leave() {
 	})
 }
 
-func (s *responsesHTTPStream) Next() bool {
+func (s *meteredHTTPStream) Next() bool {
 	select {
 	case <-s.left:
 		return false
@@ -220,21 +221,19 @@ func (s *responsesHTTPStream) Next() bool {
 	}
 }
 
-func (s *responsesHTTPStream) Current() *httpclient.StreamEvent { return s.current }
+func (s *meteredHTTPStream) Current() *httpclient.StreamEvent { return s.current }
 
-func (s *responsesHTTPStream) Err() error {
-	if err := s.parent.Err(); err != nil {
-		return err
-	}
+func (s *meteredHTTPStream) Err() error {
+	// 读完后，预算清理会取消本次执行的上下文。保留读取结束时的实际结果。
 	select {
 	case <-s.done:
 		return s.readErr
 	default:
-		return nil
+		return s.parent.Err()
 	}
 }
 
-func (s *responsesHTTPStream) Close() error {
+func (s *meteredHTTPStream) Close() error {
 	s.leave()
 	if !s.draining {
 		<-s.done

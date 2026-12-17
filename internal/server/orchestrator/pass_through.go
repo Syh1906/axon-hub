@@ -693,6 +693,13 @@ func (s *passThroughDeliveryStream) DeliveryAcknowledged() bool {
 	return s.observer.DeliveryAcknowledged()
 }
 
+func (s *passThroughDeliveryStream) ExpectedStreamChoices() int {
+	if choices, ok := s.observer.(interface{ ExpectedStreamChoices() int }); ok {
+		return choices.ExpectedStreamChoices()
+	}
+	return 0
+}
+
 func (s *passThroughDeliveryStream) Deliver(ctx context.Context, write func() (bool, error)) error {
 	if boundary, ok := s.observer.(streams.DeliveryBoundary); ok {
 		return boundary.Deliver(ctx, write)

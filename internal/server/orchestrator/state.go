@@ -76,7 +76,7 @@ type PersistenceState struct {
 	BudgetStop       error
 	BudgetAttempt    *biz.BudgetAttempt
 	budgetUnreserved bool
-	responsesMeter   *responsesAttemptMeter
+	httpMeter        *httpAttemptMeter
 	// A non-stream Responses outcome can fail while its HTTP status remains 200.
 	ResponseTerminalError error
 	ExecutionHeaders      *executionHeaderObserver
