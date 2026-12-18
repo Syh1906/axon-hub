@@ -1,6 +1,10 @@
 # Fork 维护台账
 
-## Codex 原生工具与续聊（未发布）
+## rc1-fork.45 额度重置、Codex 持续推理与工具和媒体输入（2026-12-18）
+
+本版沿用 `looplj/axonhub` 的 `v1.0.0-rc1` 基线。精简正式版提供 Linux amd64、arm64 镜像和 `release.json`。从 fork.44 升级无需数据库迁移或新增必填配置。
+
+[按周期重置额度](zh/guides/self-usage.md#重置分组或密钥额度)默认保留原刷新时间。所有计费实例升级后再启用跳过一次刷新或重新计时。旧版无法识别新计划，回退前需核对[密钥与分组金额预算](#密钥与分组金额预算)中的周期状态。
 
 [Responses 聚合器](../llm/transformer/openai/responses/aggregator.go)与[续聊历史](../llm/transformer/openai/responses/history_output.go)按条目身份补齐终态缺项，保留搜索对象、自定义工具文本、命名空间和加密字段。Codex 和 WebSocket 为非流式客户端聚合上游事件时逐条处理。缺少真实终态或无法安全补齐调用时，聚合器会阻止自动重发。结算沿用原执行的最终用量、服务档位和经确认的上游网关计费档位。
 
@@ -22,7 +26,7 @@
 - 用 `TestDetectRequestContentFeaturesResponsesMedia` 检查普通请求与压缩请求的音视频选路。用 `TestAnthropicNativeToolsSelector_SearchWithMultipleMappedModels` 核对同一别名映射到多个实际模型时的工具搜索资格。
 - 用 `TestResponsesSparseSearchDoesNotRetry` 和 `TestResponsesInvalidToolKeepsFinalUsage` 检查执行次数、用量和金额。
 
-无需新增配置或数据库迁移。回退前先停止向旧版分配依赖这些字段的请求，保留原始历史。缺少完整证据时请客户端提交完整输入。
+回退前先停止向旧版分配依赖新增工具、媒体或持续推理的请求，保留原始历史。无法安全恢复续聊时，请客户端提交完整输入。
 
 ## rc1-fork.44 后台清理超时与增量清理（2026-12-17）
 
