@@ -85,6 +85,8 @@ func BenchmarkResponsesEventBuffer(b *testing.B) {
 }
 
 func TestNativeToolAggregation(t *testing.T) {
+	const message = `{"id":"m","type":"message","role":"assistant","status":"completed","phase":"final_answer","content":[{"type":"output_text","text":"hello"}]}`
+	const messageDone = `{"type":"response.output_item.done","output_index":0,"item":` + message + `}`
 	const search = `{"type":"tool_search_call","id":"ts","call_id":"find","execution":"client","arguments":{"query":"mail"},"status":"completed"}`
 	const custom = `{"type":"custom_tool_call","id":"ct","call_id":"edit","namespace":"editor","name":"apply","input":"patch\\n","encrypted_content":"blob","status":"completed"}`
 	const opaque = `{"type":"future_call","id":"z","payload":{"n":1234567890123456789}}`
@@ -95,6 +97,18 @@ func TestNativeToolAggregation(t *testing.T) {
 		want     string
 	}{
 		{"terminal", nil, "[" + search + "," + custom + "," + opaque + "]", "[" + search + "," + custom + "," + opaque + "]"},
+		{"sparse message", []string{messageDone}, `[{"type":"message","id":"m","status":"completed"}]`, "[" + message + "]"},
+		{"message phase", []string{messageDone}, "[]", "[" + message + "]"},
+		{"explicit empty content", []string{messageDone}, `[{"type":"message","id":"m","content":[]}]`,
+			`[{"id":"m","type":"message","role":"assistant","status":"completed","phase":"final_answer","content":[]}]`},
+		{"explicit null content", []string{messageDone}, `[{"type":"message","id":"m","content":null}]`,
+			`[{"id":"m","type":"message","role":"assistant","status":"completed","phase":"final_answer","content":null}]`},
+		{"different message", []string{messageDone}, `[{"type":"message","id":"other"}]`, `[{"type":"message","id":"other"}]`},
+		{"late function identity", []string{
+			`{"type":"response.output_item.added","output_index":0,"item":{"id":"f","type":"function_call","call_id":"c","arguments":""}}`,
+			`{"type":"response.function_call_arguments.done","output_index":0,"item_id":"f","name":"read","namespace":"fs","arguments":"{}"}`,
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"f","status":"completed"}}`,
+		}, "[]", `[{"id":"f","type":"function_call","call_id":"c","name":"read","namespace":"fs","arguments":"{}","status":"completed"}]`},
 		{"different indexes", []string{
 			`{"type":"response.output_item.done","output_index":1,"item":` + custom + `}`,
 		}, "[" + search + "]", "[" + search + "," + custom + "]"},
@@ -130,6 +144,75 @@ func TestNativeToolAggregation(t *testing.T) {
 	}
 }
 
+func TestSparseMessagePhaseAndRole(t *testing.T) {
+	const added = `{"type":"response.output_item.added","output_index":0,"item":{"id":"m","type":"message","role":"assistant","phase":"commentary","content":[]}}`
+	const done = `{"type":"response.output_item.done","output_index":0,"item":{"id":"m","type":"message","status":"completed","content":[{"type":"output_text","text":"hello"}]}}`
+	const terminal = `{"status":"completed","output":[]}`
+	var history HistoryOutput
+	agg := NewStreamAggregation()
+	for _, event := range []string{added, done} {
+		agg.Add(t.Context(), &httpclient.StreamEvent{Data: []byte(event)})
+		history.Observe(gjson.Get(event, "type").Str, []byte(event), func(int) bool { return true })
+	}
+	agg.Add(t.Context(), &httpclient.StreamEvent{Data: []byte(`{"type":"response.completed","response":` + terminal + `}`)})
+	body, _, err := agg.Result()
+	require.NoError(t, err)
+	replay, ok := history.Complete([]byte(terminal))
+	require.True(t, ok)
+	for _, result := range [][]byte{body, replay} {
+		require.Equal(t, "commentary", gjson.GetBytes(result, "output.0.phase").Str)
+		require.Equal(t, "assistant", gjson.GetBytes(result, "output.0.role").Str)
+		require.Equal(t, "hello", gjson.GetBytes(result, "output.0.content.0.text").Str)
+	}
+
+	var late HistoryOutput
+	retain := func(int) bool { return true }
+	late.Observe("response.output_item.added", []byte(added), retain)
+	late.Observe("response.output_item.done", []byte(`{"output_index":0,"item":{"id":"m","type":"message"}}`), retain)
+	fromTerminal, ok := late.Complete([]byte(`{"status":"completed","output":[` + gjson.Get(done, "item").Raw + `]}`))
+	require.True(t, ok)
+	require.JSONEq(t, string(replay), string(fromTerminal))
+}
+
+func TestFunctionArgumentCompletion(t *testing.T) {
+	for _, tt := range []struct {
+		name, final string
+		valid       bool
+	}{
+		{"equivalent", `{"b":2, "a":1}`, true},
+		{"conflicting", `{"a":1,"b":3}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			encoded, err := json.Marshal(tt.final)
+			require.NoError(t, err)
+			agg := NewStreamAggregation()
+			var history HistoryOutput
+			for _, event := range []string{
+				`{"type":"response.output_item.added","output_index":0,"item":{"id":"f","type":"function_call","call_id":"c","name":"read","arguments":""}}`,
+				`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"f","delta":"{\"a\":1,\"b\":2}"}`,
+				`{"type":"response.function_call_arguments.done","output_index":0,"item_id":"f","arguments":` + string(encoded) + `}`,
+			} {
+				agg.Add(t.Context(), &httpclient.StreamEvent{Data: []byte(event)})
+				history.Observe(gjson.Get(event, "type").Str, []byte(event), func(int) bool { return true })
+			}
+			const terminal = `{"status":"completed","output":[]}`
+			agg.Add(t.Context(), &httpclient.StreamEvent{Data: []byte(`{"type":"response.completed","response":` + terminal + `}`)})
+			body, _, err := agg.Result()
+			replay, ok := history.Complete([]byte(terminal))
+			if !tt.valid {
+				require.ErrorIs(t, err, httpclient.ErrRequestMayHaveExecuted)
+				require.False(t, ok)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, ok)
+			for _, result := range [][]byte{body, replay} {
+				require.JSONEq(t, tt.final, gjson.GetBytes(result, "output.0.arguments").Str)
+			}
+		})
+	}
+}
+
 func TestHistoryOutputTextAndCallDeltas(t *testing.T) {
 	var proof HistoryOutput
 	retain := func(int) bool { return true }
@@ -140,6 +223,11 @@ func TestHistoryOutputTextAndCallDeltas(t *testing.T) {
 	result, ok := proof.Complete([]byte(`{"status":"completed","output":[]}`))
 	require.True(t, ok)
 	require.JSONEq(t, `{"status":"completed","output":[{"type":"message","id":"m","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hello"}]},{"id":"f","type":"function_call","name":"read","call_id":"c","arguments":"{}","encrypted_function_args":[]}]}`, string(result))
+	sparse, ok := proof.Complete([]byte(`{"status":"completed","output":[{"id":"m","type":"message"}]}`))
+	require.True(t, ok)
+	require.JSONEq(t, string(result), string(sparse))
+	_, ok = proof.Complete([]byte(`{"status":"completed","output":[{"id":"m","type":"message","content":null}]}`))
+	require.False(t, ok)
 }
 
 func TestNativeToolHistoryOmittedFields(t *testing.T) {
@@ -170,6 +258,11 @@ func TestSparseTerminalKeepsEarlierMessage(t *testing.T) {
 	body, ok := h.Complete([]byte(`{"output":[` + call + `]}`))
 	require.True(t, ok)
 	require.JSONEq(t, `{"output":[`+message+","+call+`]}`, string(body))
+	body, ok = h.Complete([]byte(`{"output":[{"type":"message","id":"m"},` + call + `]}`))
+	require.True(t, ok)
+	require.JSONEq(t, `{"output":[`+message+","+call+`]}`, string(body))
+	_, ok = h.Complete([]byte(`{"output":[{"type":"message","id":"m","content":[]},` + call + `]}`))
+	require.False(t, ok)
 }
 
 func TestNativeToolIncompleteReconstruction(t *testing.T) {
@@ -183,6 +276,7 @@ func TestNativeToolIncompleteReconstruction(t *testing.T) {
 		require.ErrorIs(t, err, httpclient.ErrRequestMayHaveExecuted)
 	}
 	for _, extra := range []string{
+		`{"type":"response.function_call_arguments.done","output_index":0,"item_id":"f","name":"other","arguments":"{}"}`,
 		`{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"f","call_id":"c","name":"read"}}`,
 		`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"f","delta":"{"}`,
 		`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"another","delta":"{}"}`,

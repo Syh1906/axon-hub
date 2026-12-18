@@ -12,6 +12,8 @@ import (
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm"
+	"github.com/looplj/axonhub/llm/httpclient"
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 )
 
 func TestFilterResolvedCandidatesForRequest_ReasoningEffort(t *testing.T) {
@@ -189,6 +191,29 @@ func TestDetectRequestContentFeatures(t *testing.T) {
 	require.True(t, features.hasVideo)
 	require.True(t, features.hasDocument)
 	require.True(t, features.hasAudio)
+}
+
+func TestDetectRequestContentFeaturesResponsesMedia(t *testing.T) {
+	for _, tc := range []struct {
+		part         string
+		audio, video bool
+	}{
+		{`{"type":"input_text","text":"hello"}`, false, false},
+		{`{"type":"input_audio","audio_url":"data:audio/wav;base64,YQ=="}`, true, false},
+		{`{"type":"input_video_reference","execution":"client","video_id":"clip"}`, false, true},
+	} {
+		body := `{"model":"gpt-6.3-astra","input":[{"role":"user","content":[` + tc.part + `]}],"tools":[{"type":"video_read","execution":"client"}]}`
+		req, err := responses.NewInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{Body: []byte(body)})
+		require.NoError(t, err)
+		features := detectRequestContentFeatures(req)
+		require.Equal(t, tc.audio, features.hasAudio, tc.part)
+		require.Equal(t, tc.video, features.hasVideo, tc.part)
+
+		compact := `{"model":"gpt-6.3-astra","input":[{"role":"user","content":[` + tc.part + `]}]}`
+		req, err = responses.NewCompactInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{Body: []byte(compact)})
+		require.NoError(t, err)
+		require.Equal(t, features, detectRequestContentFeatures(req), tc.part)
+	}
 }
 
 func TestMatchesAssociationWhen_RequestHeader(t *testing.T) {

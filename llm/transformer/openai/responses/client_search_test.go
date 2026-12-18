@@ -59,6 +59,14 @@ func TestClientSearchBridge(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "mail", gjson.GetBytes(forced.Body, "tool_choice.name").Str)
 	require.Len(t, gjson.GetBytes(forced.Body, "tools").Array(), 4)
+	withHistory, err := encode(start+history+`],"tool_choice":{"type":"tool","name":"calendar"}}`, true)
+	require.NoError(t, err)
+	require.Equal(t, "calendar", gjson.GetBytes(withHistory.Body, "tool_choice.name").Str)
+	require.JSONEq(t, `["tool_search","function","function"]`, gjson.GetBytes(withHistory.Body, "tools.#.type").Raw)
+	require.Equal(t, "calendar", gjson.GetBytes(withHistory.Body, "tools.2.name").Str)
+	require.False(t, gjson.GetBytes(withHistory.Body, "tools.2.defer_loading").Exists())
+	require.Equal(t, "tool_search_output", gjson.GetBytes(withHistory.Body, "input.2.type").Str)
+	require.Equal(t, "mail", gjson.GetBytes(withHistory.Body, "input.2.tools.0.name").Str)
 	for _, content := range []string{`"content":[]`, `"is_error":true,"content":[{"type":"tool_reference","tool_name":"mail"},{"type":"text","text":"failed"}]`} {
 		h := history[:strings.Index(history, `"content":[{"type":"tool_reference"`)] + content + `}]}]}`
 		wire, err := encode(start+h, true)

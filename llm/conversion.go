@@ -62,13 +62,15 @@ func (req *Request) UseClientToolSearch() bool {
 	if req.ToolChoice != nil && req.ToolChoice.NamedToolChoice != nil {
 		forced = req.ToolChoice.NamedToolChoice.Function.Name
 	}
+	hasReferences := req.TransformerMetadata["anthropic_tool_reference"] == true
 	found, deferred := false, false
 	for _, tool := range req.Tools {
 		if tool.Type != ToolTypeFunction {
 			continue
 		}
 		if tool.DeferLoading != nil && *tool.DeferLoading {
-			if forced == tool.Function.Name || tool.Function.Name == "ToolSearch" {
+			// 已有搜索回执时仍需转换历史，强制指定的函数单独公开声明。
+			if tool.Function.Name == "ToolSearch" || forced == tool.Function.Name && !hasReferences {
 				return false
 			}
 			deferred = true
@@ -79,7 +81,7 @@ func (req *Request) UseClientToolSearch() bool {
 			found = true
 		}
 	}
-	return found && forced != "ToolSearch" && (deferred || req.TransformerMetadata["anthropic_tool_reference"] == true)
+	return found && forced != "ToolSearch" && (deferred || hasReferences)
 }
 
 // ResponsesOnlyFeature identifies native data with no implemented equivalent

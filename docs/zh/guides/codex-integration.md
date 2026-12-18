@@ -343,10 +343,12 @@ HTTP 客户端将完整历史提交到 Responses WS 上游时，网关在同一�
 
 | 选项 | 网关行为 |
 | --- | --- |
-| Claude Code 工具搜索 | 对支持工具搜索的 Responses 模型，将 Messages 中的客户端 `ToolSearch` 映射为 `tool_search`。延迟工具只在客户端返回已授权的 `tool_reference` 后发送。强制选择未加载的函数时保留普通函数声明。 |
-| 原生音频输入 | 保留 `input_audio.audio_url` 中的内联音频或已授权的 `file_id`。不抓取远程 URL，不调用转写接口。 |
+| Claude Code 工具搜索 | 对支持工具搜索的 Responses 模型，将 Messages 中的客户端 `ToolSearch` 映射为 `tool_search`。客户端通过 `tool_reference` 返回已授权的延迟工具。用 `tool_choice` 强制选择延迟函数时，网关将它作为普通函数声明发送。历史中已有 `tool_reference` 时，网关保留这些回执，其他未加载的延迟函数仍隐藏。 |
+| 原生音频输入 | 保留 `input_audio.audio_url` 中的内联音频或已授权的 `file_id`。模型关联条件 `has_audio` 可识别 `input_audio`。不抓取远程 URL，不调用转写接口。 |
 | 客户端视频读取 | `input_video_reference` 和 `video_read` 均指定 `execution: client`。客户端保管原片，按相同的 `call_id` 返回元数据、帧或音频片段。 |
 | 上游托管视频读取 | 两处均指定 `execution: server`。网关转发已授权的上游文件引用，抽帧由上游完成。 |
+
+模型关联条件 `has_video` 可识别 `input_video_reference`。仅声明 `video_read` 不算视频输入。
 
 原生媒体目前只允许实际模型为 `gpt-6.3-astra` 及其日期快照的 Responses 端点。原生上游文件须由管理员在服务配置 `server.responses_file_grants` 列表中登记，重启加载。每条包含项目 ID `project`、用户 ID `user`、调用密钥的数字 ID `key_id`、渠道 ID `channel`、对应执行记录的上游标识 `upstream_ref` 和文件 ID 原文的 SHA-256 小写十六进制摘要 `file_sha256`。上游标识由[实际地址和账号信息](../../../internal/server/biz/responses_continuation_route.go)生成。缺少授权或来源不匹配时拒绝发送。调试正文只保存媒体请求摘要，续聊历史仍受会话存储策略约束。
 

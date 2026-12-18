@@ -49,7 +49,9 @@ func (s *AnthropicNativeToolsSelector) Select(ctx context.Context, req *llm.Requ
 		if format != "" && format != llm.APIFormatAnthropicMessage {
 			// Existing web-search mappings may use Responses or Gemini. Native-only
 			// definitions/history are rejected by the shared conversion contract.
-			return llm.UnsupportedRequestFeature(candidateProtocolRequest(c.Channel, c.Models, req), format) == ""
+			// populateAPIFormat 已逐个检查重试模型，c.APIFormat 对应首个实际模型。
+			first := c.Models[:min(1, len(c.Models))]
+			return llm.UnsupportedRequestFeature(candidateProtocolRequest(c.Channel, first, req), format) == ""
 		}
 		return c.Channel.Type.SupportsAnthropicNativeTools()
 	})

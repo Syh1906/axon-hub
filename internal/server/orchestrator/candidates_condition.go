@@ -184,16 +184,20 @@ func detectRequestContentFeatures(req *llm.Request) requestContentFeatures {
 		return features
 	}
 
-	for _, message := range req.Messages {
+	messages := req.Messages
+	if req.RequestType == llm.RequestTypeCompact && req.Compact != nil {
+		messages = req.Compact.Input
+	}
+	for _, message := range messages {
 		for _, part := range message.Content.MultipleContent {
 			switch {
 			case part.ImageURL != nil:
 				features.hasImage = true
-			case part.VideoURL != nil:
+			case part.VideoURL != nil || part.Type == "input_video_reference" && len(part.ResponsesMedia) > 0:
 				features.hasVideo = true
 			case part.Document != nil:
 				features.hasDocument = true
-			case part.InputAudio != nil:
+			case part.InputAudio != nil || part.Type == "input_audio" && len(part.ResponsesMedia) > 0:
 				features.hasAudio = true
 			}
 

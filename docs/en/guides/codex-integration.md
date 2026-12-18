@@ -385,10 +385,12 @@ Enable individual capabilities under **Channels → Transform options → Respon
 
 | Option | Behavior |
 | --- | --- |
-| Claude Code tool search | Maps client `ToolSearch` in Messages to `tool_search` on eligible Responses models. Deferred definitions are sent when the client returns authorized `tool_reference` blocks. Forcing an unloaded function keeps ordinary function declarations. |
-| Native audio input | Forwards inline `input_audio.audio_url` data or an authorized `file_id`. The gateway neither fetches external URLs nor calls transcription. |
+| Claude Code tool search | Maps client `ToolSearch` in Messages to `tool_search` on eligible Responses models. The client returns authorized deferred tools through `tool_reference` blocks. Forcing a deferred function through `tool_choice` sends its ordinary declaration. If the conversation already contains `tool_reference` blocks, the gateway preserves them and keeps other unloaded functions hidden. |
+| Native audio input | Forwards inline `input_audio.audio_url` data or an authorized `file_id`. The `has_audio` model association condition recognizes `input_audio`. The gateway neither fetches external URLs nor calls transcription. |
 | Client video reads | Use `execution: client` on both `input_video_reference` and `video_read`. The client retains the video and returns metadata, frames or audio segments with the matching `call_id`. |
 | Hosted video reads | Use `execution: server` on both. The gateway forwards an authorized upstream file reference. The provider extracts frames. |
+
+The `has_video` model association condition recognizes `input_video_reference`. Declaring `video_read` alone does not count as video input.
 
 Native media requires a Responses endpoint mapped to `gpt-6.3-astra` or a dated snapshot. Register upstream files in the server's `server.responses_file_grants` list and restart to load changes. Each entry requires the numeric project, user, API key and channel IDs (`project`, `user`, `key_id`, `channel`), the execution's `upstream_ref` derived from the [endpoint and account](../../../internal/server/biz/responses_continuation_route.go), and the lowercase hexadecimal SHA-256 digest of the exact file ID (`file_sha256`). Missing or mismatched grants block dispatch. Debug request bodies retain a media summary. Continuation history follows the session storage policy.
 

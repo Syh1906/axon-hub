@@ -5,12 +5,83 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 )
+
+func TestRequestHookPreservesResponsesHistory(t *testing.T) {
+	const body = `{"model":"test","input":[
+		{"type":"message","id":"msg_a","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"checking"}]},
+		{"type":"function_call_output","id":"item","name":"browser_tabs","namespace":"agent","retain_across_windows":false,"sender":"parent","output":"original"},
+		{"role":"user","content":"next"}]}`
+	m := newTestManager(t, newPluginDB(t))
+	installHook(t, m, "acme.history", true, false, `export function onRequest(ctx,req){
+		req.model = "updated";
+		req.messages[1].content = "masked";
+		req.messages.unshift({role:"user",content:"preface"});
+		return req;
+	}`)
+	ctx := contexts.EnsureContainer(pluginCtx())
+	h := testRequestHooks(t, m, ctx).Request.(*requestHookMiddleware)
+	defer h.OnProcessEnd()
+	in := responses.NewInboundTransformer()
+	out, err := responses.NewOutboundTransformer("https://example.invalid", "fixture")
+	require.NoError(t, err)
+	for _, replay := range []bool{false, true} {
+		h.replay = replay
+		req, err := in.TransformRequest(ctx, &httpclient.Request{Body: []byte(body)})
+		require.NoError(t, err)
+		got, err := h.OnInboundLlmRequest(ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, "updated", got.Model)
+		require.NotContains(t, string(h.prepared), "retain_across_windows")
+		require.NotContains(t, string(h.prepared), "commentary")
+		wire, err := out.TransformRequest(ctx, got)
+		require.NoError(t, err)
+		items := gjson.GetBytes(wire.Body, "input").Array()
+		require.Len(t, items, 4)
+		require.False(t, items[0].Get("phase").Exists())
+		require.Equal(t, "commentary", items[1].Get("phase").Str)
+		require.Equal(t, "msg_a", items[1].Get("id").Str)
+		require.Equal(t, "parent", items[2].Get("sender").Str)
+		require.Equal(t, "false", items[2].Get("retain_across_windows").Raw)
+		require.Equal(t, "masked", items[2].Get("output").Str)
+	}
+}
+
+func TestRequestHookPreservesCompactInput(t *testing.T) {
+	const body = `{"model":"gpt-6.3-astra","input":[
+		{"type":"message","id":"msg_a","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"checking"}]},
+		{"role":"user","content":[{"type":"input_audio","audio_url":"data:audio/wav;base64,YQ=="}]}]}`
+	req, err := responses.NewCompactInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{Body: []byte(body)})
+	require.NoError(t, err)
+	raw, err := hookRequestJSON(req)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "audio_url")
+	var decoded llm.Request
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	decoded.Compact.Instructions = "updated"
+	require.Empty(t, protectedRequestFields(req, &decoded))
+	replacePublicRequest(req, decoded)
+	out, err := responses.NewOutboundTransformer("https://example.invalid", "fixture")
+	require.NoError(t, err)
+	wire, err := out.TransformRequest(t.Context(), req)
+	require.NoError(t, err)
+	require.True(t, responses.MatchesMedia(wire.Body, req.ResponsesMedia))
+	require.Equal(t, "commentary", gjson.GetBytes(wire.Body, "input.0.phase").Str)
+	require.Equal(t, "updated", gjson.GetBytes(wire.Body, "instructions").Str)
+	var changed llm.Request
+	require.NoError(t, json.Unmarshal(raw, &changed))
+	changed.Compact.Input = changed.Compact.Input[:1]
+	require.Contains(t, protectedRequestFields(req, &changed), "compact.input")
+	changed.Compact = nil
+	require.NotEmpty(t, protectedRequestFields(req, &changed))
+}
 
 func TestRequestHookPreservesResponsesMedia(t *testing.T) {
 	for _, change := range []string{"return req", "return {...req,model:'updated'}", "return {...req,messages:[], model:'lost'}"} {

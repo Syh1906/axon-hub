@@ -16,6 +16,10 @@
 - 用 `TestResponsesStatelessReasoningReplay` 和 `TestResponsesCompactReasoningHistory` 检查无状态续聊与压缩时的条目顺序、加密推理和期限。
 - 用 `TestNativeToolsUseMappedModel`、`TestResponsesDisabledTools` 和 `TestConversionPreservesAllowedTools` 检查模型别名、渠道权限和跨协议工具限制。
 - 用 `TestResponsesNativeToolTransports`、`TestResponsesToolOutputConsistency` 和 `TestResponsesNativeToolHistory` 检查 HTTP、WebSocket 双向组合、分项恢复和续聊。
+- 用 `TestNativeToolAggregation` 和 `TestSparseMessagePhaseAndRole` 检查精简终态与续聊历史中的正文、角色和消息阶段。
+- 用 `TestFunctionArgumentCompletion` 核对普通函数的等价 JSON 参数。自定义工具输入按原文核对。
+- 用 `TestRequestHookPreservesResponsesHistory` 和 `TestRequestHookPreservesCompactInput` 检查插件改写或重放后，消息阶段、独立通知和媒体能否随原消息保留。
+- 用 `TestDetectRequestContentFeaturesResponsesMedia` 检查普通请求与压缩请求的音视频选路。用 `TestAnthropicNativeToolsSelector_SearchWithMultipleMappedModels` 核对同一别名映射到多个实际模型时的工具搜索资格。
 - 用 `TestResponsesSparseSearchDoesNotRetry` 和 `TestResponsesInvalidToolKeepsFinalUsage` 检查执行次数、用量和金额。
 
 无需新增配置或数据库迁移。回退前先停止向旧版分配依赖这些字段的请求，保留原始历史。缺少完整证据时请客户端提交完整输入。

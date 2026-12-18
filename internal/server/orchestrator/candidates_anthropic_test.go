@@ -8,6 +8,7 @@ import (
 
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/channel"
+	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
@@ -18,6 +19,31 @@ type staticAnthropicCandidateSelector []*ChannelModelsCandidate
 
 func (s staticAnthropicCandidateSelector) Select(context.Context, *llm.Request) ([]*ChannelModelsCandidate, error) {
 	return s, nil
+}
+
+func TestAnthropicNativeToolsSelector_SearchWithMultipleMappedModels(t *testing.T) {
+	req := &llm.Request{
+		Model: "alias", RequestType: llm.RequestTypeChat, APIFormat: llm.APIFormatAnthropicMessage,
+		Tools: []llm.Tool{
+			{Type: llm.ToolTypeWebSearch},
+			{Type: llm.ToolTypeFunction, Function: llm.Function{Name: "ToolSearch"}},
+		},
+		TransformerMetadata: map[string]any{"anthropic_tool_reference": true},
+	}
+	ch := &biz.Channel{Channel: &ent.Channel{
+		Type:      channel.TypeOpenai,
+		Endpoints: []objects.ChannelEndpoint{{APIFormat: llm.APIFormatOpenAIResponse.String()}},
+		Settings:  &objects.ChannelSettings{TransformOptions: objects.TransformOptions{CodexToolSearch: true}},
+	}}
+	models := []biz.ChannelModelEntry{{ActualModel: "gpt-6.2-astra"}, {ActualModel: "gpt-6.3-astra"}}
+	candidates := populateAPIFormat(t.Context(), []*ChannelModelsCandidate{{Channel: ch, Models: models}}, req)
+	require.Len(t, candidates, 1)
+	require.Len(t, candidates[0].Models, 2)
+	selector := WithAnthropicNativeToolsSelector(staticAnthropicCandidateSelector(candidates))
+	selected, err := selector.Select(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, candidates, selected)
+	require.Equal(t, "alias", req.Model)
 }
 
 func TestAnthropicNativeToolsSelector_UnmappedToolsRequireCapableProvider(t *testing.T) {

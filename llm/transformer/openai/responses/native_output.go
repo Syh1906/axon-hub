@@ -117,6 +117,30 @@ func mergeOutputItem(earlier, later json.RawMessage, provisional bool) (json.Raw
 	return merged, consistent && err == nil
 }
 
+// 参数完成事件可能首次提供函数身份。保留这些字段供后续精简的条目和终态使用。
+func completeCallIdentity(raw json.RawMessage, name, namespace, callID string) (json.RawMessage, bool) {
+	for _, field := range [...]struct{ key, value string }{
+		{"name", name}, {"namespace", namespace}, {"call_id", callID},
+	} {
+		key, value := field.key, field.value
+		if value == "" {
+			continue
+		}
+		if old := gjson.GetBytes(raw, key).String(); old != "" {
+			if old != value {
+				return nil, false
+			}
+			continue
+		}
+		var err error
+		raw, err = sjson.SetBytes(raw, key, value)
+		if err != nil {
+			return nil, false
+		}
+	}
+	return raw, true
+}
+
 // A sparse item.done may omit the very input that was streamed earlier.
 func completeOutputItem(kind string, added, done json.RawMessage, input *strings.Builder) (json.RawMessage, bool) {
 	merged, ok := mergeOutputItem(added, done, true)
@@ -289,6 +313,13 @@ func (a *StreamAggregation) resolveOutput(output []Item) ([]Item, error) {
 			}
 		} else if len(current.Raw) == 0 {
 			current = rebuilt
+		} else if observed.Type == "message" && (current.Content == nil || current.Role == "" || current.Phase == "" && rebuilt.Phase != "") {
+			// 终态显式返回的空内容或 null 仍有效，只补齐同一条消息省略的字段。
+			fields, err := json.Marshal(rebuilt)
+			if err != nil {
+				return nil, err
+			}
+			current.Raw, _ = mergeOutputItem(fields, current.Raw, true)
 		}
 		result = append(result, current)
 	}
@@ -337,15 +368,25 @@ func (a *StreamAggregation) appendToolInput(ev *StreamEvent) {
 	if ev.Type == StreamEventTypeCustomToolCallInputDelta || ev.Type == StreamEventTypeFunctionCallArgumentsDelta {
 		item.Arguments.WriteString(ev.Delta)
 	} else {
+		prefix := item.Arguments.String()
+		if !strings.HasPrefix(value, prefix) && (custom || !equalJSONValues(prefix, value)) {
+			a.conflict = true
+			return
+		}
+		raw, ok := completeCallIdentity(item.snapshot, ev.Name, ev.Namespace, ev.CallID)
+		if !ok {
+			a.conflict = true
+			return
+		}
+		item.snapshot = raw
 		if ev.Name != "" {
 			item.Name = ev.Name
 		}
 		if ev.Namespace != "" {
 			item.Namespace = ev.Namespace
 		}
-		if !strings.HasPrefix(value, item.Arguments.String()) {
-			a.conflict = true
-			return
+		if ev.CallID != "" {
+			item.CallID = ev.CallID
 		}
 		item.Arguments.Reset()
 		item.Arguments.WriteString(value)

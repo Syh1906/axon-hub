@@ -196,31 +196,26 @@ func (h *HistoryOutput) Observe(kind string, data []byte, retain func(int) bool)
 		}
 		if (path == "arguments" || path == "input") && item.added != nil && retain != nil {
 			if path == "arguments" {
-				for _, key := range []string{"name", "namespace", "call_id"} {
-					v := gjson.GetBytes(data, key).String()
-					if v == "" {
-						continue
-					}
-					if old := gjson.GetBytes(item.added, key).String(); old != "" {
-						if old != v {
-							h.invalid = true
-							return
-						}
-						continue
-					}
-					updated, err := sjson.SetBytes(item.added, key, v)
-					if err != nil || !retain(len(updated)-len(item.added)) {
-						h.invalid = true
-						return
-					}
-					item.added = updated
+				event := gjson.ParseBytes(data)
+				updated, ok := completeCallIdentity(item.added, event.Get("name").Str, event.Get("namespace").Str, event.Get("call_id").Str)
+				if !ok || len(updated) > len(item.added) && !retain(len(updated)-len(item.added)) {
+					h.invalid = true
+					return
 				}
+				item.added = updated
 			}
 			if item.input == nil {
 				item.input = &strings.Builder{}
 			}
-			suffix, ok := strings.CutPrefix(value, item.input.String())
-			if !ok || !retain(len(suffix)) {
+			prefix := item.input.String()
+			suffix, ok := strings.CutPrefix(value, prefix)
+			if !ok && path == "arguments" && equalJSONValues(prefix, value) {
+				// 已核对完整参数，后续按完成事件的摘要校验，增量的字节顺序不再适用。
+				delete(item.deltas, path)
+				item.input.Reset()
+				suffix, ok = value, true
+			}
+			if !ok || !retain(max(0, len(value)-len(prefix))) {
 				h.invalid = true
 				return
 			}
@@ -248,9 +243,13 @@ func (h *HistoryOutput) Observe(kind string, data []byte, retain func(int) bool)
 				return
 			}
 			item.raw = json.RawMessage(raw.Raw)
-			if item.added != nil && nativeCall(item.itemType) {
+			if item.added != nil {
 				var ok bool
-				item.raw, ok = completeOutputItem(item.itemType, item.added, item.raw, item.input)
+				if item.itemType == "message" {
+					item.raw, ok = item.completeMessage(item.raw)
+				} else {
+					item.raw, ok = completeOutputItem(item.itemType, item.added, item.raw, item.input)
+				}
 				if !ok {
 					h.invalid = true
 					return
@@ -364,7 +363,7 @@ func (h *HistoryOutput) Covers(output gjson.Result) bool {
 		}
 	}
 	for n, item := range h.items {
-		if n >= len(items) || (len(item.added) > 0 && nativeCall(item.itemType)) || !item.matches(items[n]) {
+		if n >= len(items) || len(item.added) > 0 || !item.matches(items[n]) {
 			return false
 		}
 	}
@@ -404,6 +403,40 @@ func (item historyItem) matches(value gjson.Result) bool {
 		}
 	}
 	return true
+}
+
+// 消息身份可来自 added。只有缺少正文且完整保留了单段文本增量时，才用增量重建正文。
+func (item historyItem) completeMessage(final json.RawMessage) (json.RawMessage, bool) {
+	if gjson.GetBytes(final, "content").Exists() {
+		return mergeOutputItem(item.added, final, true)
+	}
+	if item.input == nil || len(item.deltas) != 1 || item.deltas["content.0.text"] == nil {
+		if len(final) == 0 {
+			return nil, false
+		}
+		// added 的空数组只是占位。正文可能到 response.completed 才出现。
+		fields, err := sjson.DeleteBytes(item.added, "content")
+		if err != nil {
+			return nil, false
+		}
+		return mergeOutputItem(fields, final, true)
+	}
+	content := gjson.GetBytes(item.added, "content")
+	if content.Exists() && (!content.IsArray() || len(content.Array()) > 0) {
+		return nil, false
+	}
+	text := item.input.String()
+	raw, err := sjson.SetBytes(item.added, "content", []Item{{Type: "output_text", Text: &text}})
+	if err != nil {
+		return nil, false
+	}
+	if gjson.GetBytes(raw, "status").String() == "in_progress" {
+		raw, err = sjson.SetBytes(raw, "status", "completed")
+		if err != nil {
+			return nil, false
+		}
+	}
+	return mergeOutputItem(raw, final, true)
 }
 
 func (h *HistoryOutput) Complete(body []byte) ([]byte, bool) {
@@ -481,26 +514,20 @@ func (h *HistoryOutput) Complete(body []byte) ([]byte, bool) {
 			if !validHistoryItem(gjson.ParseBytes(repaired[n])) {
 				return nil, false
 			}
+		} else if observed.itemType == "message" && observed.added != nil {
+			merged, consistent := observed.completeMessage(repaired[n])
+			if !consistent {
+				return nil, false
+			}
+			repaired[n] = merged
+		} else if observed.itemType == "message" && len(observed.raw) > 0 {
+			merged, consistent := mergeOutputItem(observed.raw, repaired[n], false)
+			if !consistent {
+				return nil, false
+			}
+			repaired[n], observed.raw = merged, merged
 		} else if n >= len(items) || !items[n].Exists() {
 			repaired[n] = observed.raw
-			if observed.itemType == "message" && observed.added != nil && observed.input != nil && len(observed.deltas) == 1 && observed.deltas["content.0.text"] != nil {
-				content := gjson.GetBytes(observed.added, "content")
-				if content.Exists() && (!content.IsArray() || len(content.Array()) > 0) {
-					return nil, false
-				}
-				text := observed.input.String()
-				raw, err := sjson.SetBytes(observed.added, "content", []Item{{Type: "output_text", Text: &text}})
-				if err != nil {
-					return nil, false
-				}
-				if gjson.GetBytes(raw, "status").String() == "in_progress" {
-					raw, err = sjson.SetBytes(raw, "status", "completed")
-					if err != nil {
-						return nil, false
-					}
-				}
-				repaired[n] = raw
-			}
 		}
 		if !observed.matches(gjson.ParseBytes(repaired[n])) {
 			return nil, false

@@ -67,6 +67,7 @@ type aggregatedItem struct {
 	Type                  string
 	Status                string
 	Role                  string
+	Phase                 string
 	CallID                string
 	Name                  string
 	Namespace             string
@@ -323,6 +324,7 @@ func (a *StreamAggregation) processEvent(ev *StreamEvent) {
 			item.ID = ev.Item.ID
 			item.Type = ev.Item.Type
 			item.Role = ev.Item.Role
+			item.Phase = ev.Item.Phase
 			item.CallID = ev.Item.CallID
 			item.Name = ev.Item.Name
 			item.Namespace = ev.Item.Namespace
@@ -574,6 +576,12 @@ func (a *StreamAggregation) processEvent(ev *StreamEvent) {
 				}
 
 				// Update with final data if provided
+				if ev.Item.Role != "" {
+					item.Role = ev.Item.Role
+				}
+				if ev.Item.Phase != "" {
+					item.Phase = ev.Item.Phase
+				}
 				if ev.Item.Arguments != "" {
 					item.Arguments.Reset()
 					item.Arguments.WriteString(ev.Item.Arguments)
@@ -743,6 +751,7 @@ func (a *StreamAggregation) buildResponse() *Response {
 					ID:     item.ID,
 					Type:   item.Type,
 					Role:   item.Role,
+					Phase:  item.Phase,
 					Status: lo.ToPtr(item.Status),
 					Content: &Input{
 						Items: contentItems,

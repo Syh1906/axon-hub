@@ -248,9 +248,12 @@ func (t *OutboundTransformer) TransformRequest(ctx context.Context, llmReq *llm.
 	}
 
 	search := llmReq.UseClientToolSearch()
-	var pythonAlias string
+	var pythonAlias, forcedFunction string
 	if search {
 		pythonAlias = clientPythonAlias(llmReq.Tools)
+		if choice := llmReq.ToolChoice; choice != nil && choice.NamedToolChoice != nil {
+			forcedFunction = choice.NamedToolChoice.Function.Name
+		}
 	}
 	var tools []Tool
 	namespaceIndexes := make(map[string]int)
@@ -269,7 +272,7 @@ func (t *OutboundTransformer) TransformRequest(ctx context.Context, llmReq *llm.
 			tool := convertCustomToTool(item)
 			tools = append(tools, tool)
 		case "function":
-			if search && lo.FromPtr(item.DeferLoading) {
+			if search && lo.FromPtr(item.DeferLoading) && item.Function.Name != forcedFunction {
 				continue
 			}
 			tool := convertFunctionToTool(item, llmReq.APIFormat == llm.APIFormatOpenAIResponse || llmReq.APIFormat == llm.APIFormatOpenAIResponseWebSocket)

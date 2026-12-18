@@ -1,16 +1,24 @@
 package plugin
 
-import "github.com/looplj/axonhub/llm"
+import (
+	"reflect"
+
+	"github.com/samber/lo"
+
+	"github.com/looplj/axonhub/llm"
+)
 
 // preserveRequestPayload retains private data when onRequest replaces its public
 // projection. JS never receives these buffers, so retain them without cloning.
 // This does not copy or isolate requests between upstream attempts.
 func preserveRequestPayload(dst, src *llm.Request) {
+	before, after, _ := hookMessages(src, dst)
+	preserveResponsesHistory(after, before)
 	if src.ResponsesMedia.Feature() != "" {
 		dst.ResponsesMedia = src.ResponsesMedia
-		for i, msg := range src.Messages {
+		for i, msg := range before {
 			for j, part := range msg.Content.MultipleContent {
-				dst.Messages[i].Content.MultipleContent[j].ResponsesMedia = part.ResponsesMedia
+				after[i].Content.MultipleContent[j].ResponsesMedia = part.ResponsesMedia
 			}
 		}
 	}
@@ -47,6 +55,56 @@ func preserveRequestPayload(dst, src *llm.Request) {
 			dst.Decisions = &llm.DecisionsRequest{}
 		}
 		dst.Decisions.Body = src.Decisions.Body
+	}
+}
+
+// 插件返回的公开字段不含 RequestType，消息位置由原请求决定。
+func hookMessages(src, dst *llm.Request) ([]llm.Message, []llm.Message, string) {
+	if src.RequestType == llm.RequestTypeCompact && src.Compact != nil {
+		if dst.Compact == nil {
+			return src.Compact.Input, nil, "compact.input"
+		}
+		return src.Compact.Input, dst.Compact.Input, "compact.input"
+	}
+	return src.Messages, dst.Messages, "messages"
+}
+
+// 插件可插入、移除或重排消息。只对能确定来源的消息恢复私有字段，正文沿用插件的改写。
+func preserveResponsesHistory(dst, src []llm.Message) {
+	byID := make(map[string]*llm.Message)
+	for i := range src {
+		msg := &src[i]
+		if msg.ResponsesPhase == "" && (msg.ResponsesToolOutput == nil || len(msg.ResponsesToolOutput.ContextFields) == 0) {
+			continue
+		}
+		if msg.ID == "" {
+			if len(src) == len(dst) && dst[i].ID == "" && reflect.DeepEqual(msg.Content, dst[i].Content) {
+				restoreMessageFields(&dst[i], msg)
+			}
+			continue
+		}
+		if _, exists := byID[msg.ID]; exists {
+			byID[msg.ID] = nil
+		} else {
+			byID[msg.ID] = msg
+		}
+	}
+	for i := range dst {
+		if original := byID[dst[i].ID]; original != nil {
+			restoreMessageFields(&dst[i], original)
+		}
+	}
+}
+
+func restoreMessageFields(dst, src *llm.Message) {
+	if dst.Role != src.Role {
+		return
+	}
+	dst.ResponsesPhase = src.ResponsesPhase
+	before, after := src.ResponsesToolOutput, dst.ResponsesToolOutput
+	if before != nil && after != nil && before.Type == after.Type && before.ID == after.ID && before.Namespace == after.Namespace &&
+		dst.ToolCallID == nil && lo.FromPtr(src.ToolCallName) == lo.FromPtr(dst.ToolCallName) {
+		after.ContextFields = before.ContextFields
 	}
 }
 
