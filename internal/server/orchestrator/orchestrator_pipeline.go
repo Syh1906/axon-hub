@@ -81,6 +81,7 @@ func (processor *ChatCompletionOrchestrator) requestPipeline(state *PersistenceS
 		// Set Anthropic cache TTLs after pass-through and before channel body overrides.
 		applyForceOneHourPromptCache(outbound),
 		applyResponsesContinuationBody(outbound),
+		applyResponsesEffort(outbound),
 	)
 	middlewares = append(middlewares, state.PluginHooks.attemptStage(outbound)...)
 	middlewares = append(middlewares,
@@ -99,6 +100,7 @@ func (processor *ChatCompletionOrchestrator) requestPipeline(state *PersistenceS
 		applyUpstreamAddress(outbound),
 		verifyResponsesAttempt(outbound),
 		finalizeTransportRequest(outbound),
+		validateResponsesReasoning(outbound),
 		// Adapt only the selected channel's final Responses body, including restored
 		// history and pass-through, before recording or sending the attempt.
 		applyCodexPageContextCompatibility(outbound),

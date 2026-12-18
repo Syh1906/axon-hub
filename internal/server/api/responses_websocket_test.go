@@ -492,7 +492,8 @@ func TestResponsesWebSocketWarmupReturnsIDAndMergesContinuation(t *testing.T) {
 	conn := dialResponsesWebSocket(t, server.URL, nil)
 	defer conn.Close()
 
-	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-test","generate":false,"previous_response_id":"resp_upstream","instructions":"be concise","input":"hello"}`)))
+	const declaration = `{"type":"additional_tools","id":"at_12345678-1234-5678-1234-123456789abc","tools":[]}`
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-test","generate":false,"previous_response_id":"resp_upstream","instructions":"be concise","input":[`+declaration+`,{"role":"user","content":"hello"}]}`)))
 	_, created, err := conn.ReadMessage()
 	require.NoError(t, err)
 	require.Equal(t, "response.created", gjson.GetBytes(created, "type").String())
@@ -527,9 +528,10 @@ func TestResponsesWebSocketWarmupReturnsIDAndMergesContinuation(t *testing.T) {
 	continuationRequest := <-requests
 	require.Equal(t, "be concise", gjson.GetBytes(continuationRequest.Body, "instructions").String())
 	require.Equal(t, "resp_upstream", gjson.GetBytes(continuationRequest.Body, "previous_response_id").String())
-	require.Len(t, gjson.GetBytes(continuationRequest.Body, "input").Array(), 2)
-	require.Equal(t, "hello", gjson.GetBytes(continuationRequest.Body, "input.0.content").String())
-	require.Equal(t, "function_call_output", gjson.GetBytes(continuationRequest.Body, "input.1.type").String())
+	require.Len(t, gjson.GetBytes(continuationRequest.Body, "input").Array(), 3)
+	require.JSONEq(t, declaration, gjson.GetBytes(continuationRequest.Body, "input.0").Raw)
+	require.Equal(t, "hello", gjson.GetBytes(continuationRequest.Body, "input.1.content").String())
+	require.Equal(t, "function_call_output", gjson.GetBytes(continuationRequest.Body, "input.2.type").String())
 }
 
 func TestResponsesWebSocketWarmupsAreIsolatedByStream(t *testing.T) {

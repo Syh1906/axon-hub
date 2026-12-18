@@ -19,6 +19,11 @@ func SupportsModelCatalog(baseURL string) bool {
 	if baseURL == "" || baseURL == "https://api.openai.com/v1" {
 		return true
 	}
+	return IsOfficialCatalogAddress(baseURL)
+}
+
+// IsOfficialCatalogAddress 检查直接访问的地址。只有构造 Codex 渠道时才会替换旧版基础地址。
+func IsOfficialCatalogAddress(baseURL string) bool {
 	parsed, err := url.Parse(strings.TrimRight(baseURL, "#"))
 	return err == nil && parsed.Scheme == "https" && parsed.Host == "chatgpt.com" &&
 		strings.TrimRight(parsed.Path, "/") == "/backend-api/codex"

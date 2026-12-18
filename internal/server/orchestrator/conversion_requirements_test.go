@@ -20,7 +20,7 @@ func TestNativeToolsUseMappedModel(t *testing.T) {
 	endpoints := []objects.ChannelEndpoint{{APIFormat: chat}, {APIFormat: responsesAPI}}
 	req := &llm.Request{RequestType: llm.RequestTypeChat, APIFormat: llm.APIFormatOpenAIChatCompletion, Model: "alias", Tools: []llm.Tool{{Type: "function", Function: llm.Function{Name: "run"}}}}
 	ch := &biz.Channel{Channel: &ent.Channel{ID: 1, Endpoints: endpoints}}
-	for _, model := range []string{"gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.3-astra-2026-12-10"} {
+	for _, model := range []string{"gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.3-astra-2026-12-10", "gpt-6.2-sol-2026-12-10", "gpt-6.2-astra-2026-12-10"} {
 		entries := []biz.ChannelModelEntry{{ActualModel: model}}
 		got, _ := selectChannelAPIFormat(t.Context(), ch, entries, req, req.Model)
 		require.Equal(t, responsesAPI, got, model)
@@ -38,6 +38,18 @@ func TestNativeToolsUseMappedModel(t *testing.T) {
 	require.Equal(t, chat, SelectAPIFormat(endpoints, req))
 	req.Messages = []llm.Message{{Role: "tool"}}
 	require.Empty(t, SelectAPIFormat(endpoints[:1], req))
+}
+
+func TestPersistentReasoningUsesActualModel(t *testing.T) {
+	body := []byte(`{"model":"alias","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}},"tools":[{"type":"clock"}],"input":"go"}`)
+	req, err := responses.NewInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{Body: body})
+	require.NoError(t, err)
+	ch := &biz.Channel{Channel: &ent.Channel{ID: 1, Endpoints: []objects.ChannelEndpoint{{APIFormat: "openai/responses"}}}}
+	entries := []biz.ChannelModelEntry{{ActualModel: "gpt-6.2-astra"}, {ActualModel: "gpt-6.3-astra-2026-12-10"}}
+	got := populateAPIFormat(t.Context(), []*ChannelModelsCandidate{{Channel: ch, Models: entries}}, req)
+	require.Len(t, got, 1)
+	require.Equal(t, entries[1:], got[0].Models)
+	require.Equal(t, "alias", req.Model)
 }
 
 func TestAdditionalToolsFollowChannelPermissions(t *testing.T) {
@@ -59,6 +71,7 @@ func TestAdditionalToolsFollowChannelPermissions(t *testing.T) {
 func TestNativeToolsRequireLosslessProtocol(t *testing.T) {
 	for _, test := range []struct{ body, feature string }{
 		{`"input":"hi","tools":[{"type":"function","name":"run","defer_loading":true}]`, "defer_loading"},
+		{`"input":[{"type":"function_call_output","namespace":"agent","name":"ide_context","call_id":"  ","output":"active"}]`, "standalone"},
 		{`"input":[{"type":"function_call","name":"run","call_id":"c","arguments":"{}","encrypted_content":"opaque"}]`, "encrypted_content"},
 		{`"input":[{"type":"function_call","name":"run","call_id":"c","arguments":"{}","encrypted_function_args":[]}]`, "encrypted_function_args"},
 		{`"input":[{"type":"tool_search_call","execution":"client","call_id":"c","arguments":{"query":"q"}}]`, "tool_search_call"},

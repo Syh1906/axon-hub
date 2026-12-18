@@ -231,6 +231,17 @@ func (t *OutboundTransformer) TransformRequest(ctx context.Context, llmReq *llm.
 		return nil, fmt.Errorf("%w: %s is not supported", transformer.ErrInvalidRequest, llmReq.RequestType)
 	}
 
+	if llm.CodexModelFamily(llmReq.Model) == "gpt-6.3-astra" {
+		switch {
+		case llmReq.Temperature != nil:
+			return nil, fmt.Errorf("%w: unsupported temperature for gpt-6.3-astra", transformer.ErrInvalidRequest)
+		case llmReq.TopP != nil:
+			return nil, fmt.Errorf("%w: unsupported top_p for gpt-6.3-astra", transformer.ErrInvalidRequest)
+		case llmReq.TopLogprobs != nil:
+			return nil, fmt.Errorf("%w: unsupported top_logprobs for gpt-6.3-astra", transformer.ErrInvalidRequest)
+		}
+	}
+
 	// Initialize TransformerMetadata if nil
 	if llmReq.TransformerMetadata == nil {
 		llmReq.TransformerMetadata = map[string]any{}

@@ -370,6 +370,8 @@ func (s *Stop) UnmarshalJSON(data []byte) error {
 // Message represents a message in the conversation.
 type Message struct {
 	ResponsesToolSearch *ResponsesToolSearch `json:"responses_tool_search,omitempty"`
+	// Responses 无状态续聊需要区分中间说明和最终答案。
+	ResponsesPhase string `json:"-"`
 	// ID is the upstream message/item identifier when the provider exposes one.
 	ID string `json:"id,omitempty"`
 
@@ -485,6 +487,8 @@ type ResponsesToolOutput struct {
 	Type      string
 	ID        string
 	Namespace string
+	// 独立通知的来源和跨窗口标记。正文始终从处理后的消息读取。
+	ContextFields map[string]json.RawMessage `json:"-"`
 }
 
 // ReasoningItem is an ordered, provider-neutral reasoning item.

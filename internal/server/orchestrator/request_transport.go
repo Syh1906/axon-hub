@@ -74,9 +74,8 @@ func optimizeRequestTransport(outbound *PersistentOutboundTransformer) pipeline.
 			}
 			request.Body = body
 			request.Headers.Del("Content-Length")
-			// Verification may recover a complete snapshot after plugin overrides.
-			// Optimize that final body and retain exactly the bytes actually sent.
-			if continuation := state.ResponsesContinuation; continuation != nil {
+			// 图片优化后的正文可能已包含渠道专用的 Page 文本，不能覆盖原始通知。
+			if continuation := state.ResponsesContinuation; continuation != nil && !continuation.pageAdapted {
 				continuation.captureAttemptBody(body)
 			}
 		}

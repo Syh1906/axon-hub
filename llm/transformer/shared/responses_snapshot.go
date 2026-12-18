@@ -40,6 +40,8 @@ func (s *ResponsesSnapshot) Size() int {
 	return s.bytes
 }
 
+func (s *ResponsesSnapshot) ItemCount() int { return s.items }
+
 // Items performs one linear traversal without copying any JSON item bytes.
 func (s *ResponsesSnapshot) Items() []json.RawMessage {
 	if s == nil {

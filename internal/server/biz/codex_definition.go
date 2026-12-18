@@ -9,7 +9,10 @@ import (
 	"regexp"
 	"slices"
 
+	"github.com/looplj/axonhub/internal/ent/channel"
 	"github.com/looplj/axonhub/internal/objects"
+	"github.com/looplj/axonhub/llm"
+	"github.com/looplj/axonhub/llm/transformer/openai/codex"
 )
 
 type codexDefinition struct {
@@ -218,15 +221,23 @@ func (d *codexDefinition) catalogModel(ctx context.Context, m ModelFacade, chann
 	var variants []map[string]any
 	var tierRoutes []codexTierRoute
 	requiresResponses := codexProfileRequiresResponses(canonical, nil)
+	family := llm.CodexModelFamily(target)
+	if slug, ok := canonical["slug"].(string); ok && family == "" {
+		family = llm.CodexModelFamily(slug)
+	}
+	privateModes := true
 	for _, connection := range m.Connections {
 		ch := channels[connection.Channel.ID]
 		if ch == nil {
 			continue
 		}
 		for _, entry := range connection.Models {
-			chatEndpoint, responsesEndpoint := codexRouteProtocols(ctx, ch, entry, m.TargetID)
+			chatEndpoint, responsesEndpoint, official := codexRouteProtocols(ctx, ch, entry, m.TargetID)
 			if !chatEndpoint || (requiresResponses && !responsesEndpoint) {
 				continue
+			}
+			if family != "" && privateModes {
+				privateModes = official && llm.CodexModelFamily(entry.ActualModel) == family
 			}
 			key := ChannelModelKey{ChannelID: connection.Channel.ID, ModelID: entry.ActualModel}
 			r := bindings[key]
@@ -324,7 +335,72 @@ func (d *codexDefinition) catalogModel(ctx context.Context, m ModelFacade, chann
 		}
 	}
 	applyCodexRouteTiers(result, canonical, tierRoutes)
-	return finalizeCodexModelFields(result, canonical, explicit, m.ConfiguredModel.ModelCard), nil
+	result = finalizeCodexModelFields(result, canonical, explicit, m.ConfiguredModel.ModelCard)
+	if family != "" {
+		// 目前只能无损重建文本和图像。快照中的客户端预设不能证明中转支持私有协议。
+		if inputs, ok := result["input_modalities"].([]any); ok {
+			result["input_modalities"] = slices.DeleteFunc(slices.Clone(inputs), func(input any) bool { return input == "audio" })
+		}
+		if !privateModes {
+			result["use_responses_lite"] = false
+		}
+		levels, _ := result["supported_reasoning_levels"].([]any)
+		result["supported_reasoning_levels"] = slices.DeleteFunc(slices.Clone(levels), func(value any) bool {
+			level, _ := value.(map[string]any)
+			effort, _ := level["effort"].(string)
+			if effort == "persistent" && !privateModes {
+				return true
+			}
+			if family != "gpt-6.3-astra" {
+				return false
+			}
+			if effort == "ultra" {
+				effort, _ = result["multi_agent_reasoning_effort"].(string)
+			}
+			return !codexAstraEffortAvailable(effort, tierRoutes)
+		})
+		clearUnavailableCodexDefaults(result)
+	}
+	return result, nil
+}
+
+func codexAstraEffortAvailable(effort string, routes []codexTierRoute) bool {
+	// Codex 的持续预设依赖 disabled 原样发送。这里只判断预设能否使用。
+	source := effort
+	if effort == "persistent" {
+		source = "disabled"
+	}
+	for _, route := range routes {
+		mapped := source
+		if settings := route.channel.Settings; settings != nil {
+			mapped = llm.ApplyReasoningEffortMapping(source, settings.TransformOptions.ReasoningEffortMapping)
+		}
+		if effort == "persistent" {
+			if mapped != source {
+				return false
+			}
+		} else if !llm.SupportsAstra63Effort(mapped) {
+			return false
+		}
+	}
+	return true
+}
+
+func officialCodexEndpoint(ch *Channel, ep objects.ChannelEndpoint) bool {
+	base := ep.BaseURL
+	if base == "" {
+		base = ch.BaseURL
+	}
+	// 构造请求时先按基础地址处理 Lite 请求头，再从启用的地址中选择实际出口。
+	if ch.Type != channel.TypeCodex || !codex.SupportsModelCatalog(base) {
+		return false
+	}
+	for _, addr := range ch.EnabledUpstreamAddresses(ep.APIFormat) {
+		if !codex.IsOfficialCatalogAddress(addr.URL) {
+			return false
+		}
+	}
+	return true
 }
 
 // Preview is read-only. UpdateModel saves the selected model profiles and any

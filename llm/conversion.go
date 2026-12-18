@@ -13,15 +13,22 @@ func isResponsesAPI(format APIFormat) bool {
 
 func responsesToolModel(model string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
-	switch model {
-	case "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra":
-		return true
+	return model == "gpt-6.1-sol" || model == "gpt-6.1-terra" || CodexModelFamily(model) != ""
+}
+
+// CodexModelFamily 只用于匹配已知能力，发送请求时仍使用完整的模型名。
+func CodexModelFamily(model string) string {
+	for _, name := range []string{"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"} {
+		if model == name {
+			return name
+		}
+		if date, ok := strings.CutPrefix(model, name+"-"); ok {
+			if _, err := time.Parse(time.DateOnly, date); err == nil {
+				return name
+			}
+		}
 	}
-	if date, ok := strings.CutPrefix(model, "gpt-6.3-astra-"); ok {
-		_, err := time.Parse(time.DateOnly, date)
-		return err == nil
-	}
-	return false
+	return ""
 }
 
 const EncryptedFunctionArgsMetadataKey = "openai_responses_encrypted_function_args"
@@ -52,6 +59,9 @@ func ResponsesOnlyFeature(req *Request) string {
 		if message.ResponsesToolOutput != nil && message.ResponsesToolOutput.Type == "custom_tool_call_output" {
 			return "custom tool output"
 		}
+		if message.ResponsesToolOutput != nil && message.ToolCallID == nil {
+			return "standalone function_call_output"
+		}
 		for _, call := range message.ToolCalls {
 			if call.Responses != nil && call.Responses.EncryptedContent != nil {
 				return "input[].encrypted_content"
@@ -71,6 +81,9 @@ func ResponsesOnlyFeature(req *Request) string {
 		return ""
 	}
 	ext := req.ProviderExtensions.OpenAIResponses.Request
+	if len(ext.ReasoningExperimental) != 0 {
+		return "reasoning.experimental"
+	}
 	// RawFields holds the validated array, including its brackets.
 	if raw := ext.RawFields["additional_tools"]; len(raw) > 1 && len(bytes.TrimSpace(raw[1:len(raw)-1])) > 0 {
 		return "additional_tools"
@@ -173,6 +186,11 @@ func UnsupportedRequestFeature(req *Request, target APIFormat) string {
 	}
 	if HasStopSequences(req) && isResponsesAPI(target) {
 		return "stop"
+	}
+	if req.HasPersistentReasoning() {
+		if family := CodexModelFamily(req.Model); family != "" && family != "gpt-6.3-astra" {
+			return "reasoning.experimental.persistent"
+		}
 	}
 	if RequiresLogprobs(req) && (target == APIFormatAnthropicMessage || target == APIFormatOllamaChat || target == APIFormatGeminiContents) {
 		return "logprobs"

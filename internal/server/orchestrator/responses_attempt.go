@@ -23,9 +23,11 @@ type responsesContinuation struct {
 	original             []byte
 	effective            []byte
 	snapshotBody         []byte
+	pageAdapted          bool
 	holdHTTPHistory      bool
 	pendingHTTPHistory   *responsesHTTPHistory
 	previous             string
+	historyItems         int
 	input                []json.RawMessage
 	parent               *shared.ResponsesSnapshot
 	complete             bool
@@ -61,6 +63,7 @@ func prepareResponsesAttemptBodyWithRequest(ctx context.Context, p *PersistentOu
 	c.capture = &responsesCompletion{}
 	c.releaseRetention()
 	c.snapshotBody = nil
+	c.pageAdapted = false
 	c.parent = nil
 	c.replaceInputAtCommit = false
 	c.lane = shared.GetResponsesLane(ctx)
@@ -290,39 +293,26 @@ func prepareResponsesAttempt(ctx context.Context, p *PersistentOutboundTransform
 	if !p.state.ResponsesContinuation.complete || p.state.ResponsesContinuation.previous == "" {
 		return request, nil
 	}
-	parsed, err := responses.NewInboundTransformer().TransformRequest(ctx, &httpclient.Request{Body: body})
-	if err != nil {
-		return nil, err
-	}
 	if c.owner == nil || c.owner.Snapshot == nil {
 		return nil, shared.ResponsesRecoveryError()
 	}
-	historyItems := c.owner.Snapshot.Items()
-	var historyMessages []llm.Message
-	if len(historyItems) > 0 {
-		historyBody, err := json.Marshal(struct {
-			Model string            `json:"model"`
-			Input []json.RawMessage `json:"input"`
-		}{request.Model, historyItems})
-		if err != nil {
-			return nil, err
-		}
-		historyRequest, err := responses.NewInboundTransformer().TransformRequest(ctx, &httpclient.Request{Body: historyBody})
-		if err != nil {
-			return nil, err
-		}
-		historyMessages = historyRequest.Messages
+	parsed, err := responses.RestoredRequest(body, c.owner.Snapshot.ItemCount())
+	if err != nil {
+		return nil, err
 	}
 	cloned := *request
-	cloned.Messages = append(append([]llm.Message(nil), historyMessages...), request.Messages...)
+	cloned.Messages = append(parsed.Messages, request.Messages...)
 	cloned.ProviderExtensions = parsed.ProviderExtensions
 	applyRecoveredReasoning(&cloned, parsed)
 	return &cloned, nil
 }
 
-// Model suffixes are resolved before route recovery and take precedence over
-// the reasoning configuration in the restored input history.
+// 模型后缀优先于历史中的固定档位。恢复持续推理时必须清除自动补入的固定档位。
 func applyRecoveredReasoning(req, restored *llm.Request) {
+	if restored.HasPersistentReasoning() {
+		req.ReasoningEffort, req.ReasoningBudget = "", nil
+		return
+	}
 	if req.TransformerMetadata[autoEffortApplied] != true && restored.ReasoningEffort != "" {
 		req.ReasoningEffort, req.ReasoningBudget = restored.ReasoningEffort, restored.ReasoningBudget
 	}
@@ -469,11 +459,24 @@ func (p *PersistentOutboundTransformer) restoreNativeContinuation(ctx context.Co
 		gjson.GetBytes(raw.Body, "previous_response_id").String() != record.ID {
 		return shared.ResponsesRecoveryError()
 	}
-	body, err := expandResponsesSnapshot(raw.Body, record.Snapshot)
+	delta := raw.Body
+	if c.pageAdapted {
+		// 连接失效时从适配前的增量重新展开，其他传输字段沿用最终请求。
+		var err error
+		delta, err = sjson.SetRawBytes(delta, "input", []byte(gjson.GetBytes(c.effective, "input").Raw))
+		if err != nil {
+			return err
+		}
+	}
+	body, err := expandResponsesSnapshot(delta, record.Snapshot)
 	if err != nil {
 		return err
 	}
-	// The snapshot can include history captured before the channel's Page adapter.
+	body, err = p.prepareResponsesReasoning(body)
+	if err != nil {
+		return err
+	}
+	neutral := body
 	if ch := p.GetCurrentChannel(); ch.Settings != nil && ch.Settings.TransformOptions.CodexPageContextCompatibility {
 		body, err = normalizeCodexPageContext(body)
 		if err != nil {
@@ -501,7 +504,7 @@ func (p *PersistentOutboundTransformer) restoreNativeContinuation(ctx context.Co
 	}
 	raw.Body, raw.JSONBody = body, body
 	c.complete, c.parent = true, record.Snapshot
-	c.captureAttemptBody(body)
+	c.captureAttemptBody(neutral)
 	s.CurrentCandidate.continuationStrict = false
 	s.ExecutionTransport.mu.Lock()
 	s.ExecutionTransport.bytes = len(body)

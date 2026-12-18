@@ -18,6 +18,7 @@ import (
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/streams"
 	"github.com/looplj/axonhub/llm/transformer"
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
@@ -555,6 +556,9 @@ func (p *PersistentInboundTransformer) TransformRequest(ctx context.Context, req
 	}
 	if shared.IsResponsesWebSocket(ctx) && llmRequest.APIFormat == llm.APIFormatOpenAIResponse {
 		llmRequest.APIFormat = llm.APIFormatOpenAIResponseWebSocket
+	}
+	if c := p.state.ResponsesContinuation; c != nil && c.historyItems > 0 {
+		responses.UseCurrentTurnEffort(llmRequest, c.historyItems)
 	}
 
 	llmRequest.RawRequest = request

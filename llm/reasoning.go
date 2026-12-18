@@ -14,6 +14,15 @@ const (
 	ReasoningEffortMax     = "max"
 )
 
+// SupportsAstra63Effort 校验渠道映射后的固定档位。客户端预设另行处理。
+func SupportsAstra63Effort(effort string) bool {
+	switch effort {
+	case ReasoningEffortLow, ReasoningEffortMedium, ReasoningEffortHigh, ReasoningEffortXHigh, ReasoningEffortMax:
+		return true
+	}
+	return false
+}
+
 // ApplyReasoningEffortMapping replaces an effort value according to a per-channel
 // mapping. The first entry whose From matches wins; values not in the list (or an
 // empty/nil list) pass through unchanged. Applied centrally by the orchestrator on

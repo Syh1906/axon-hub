@@ -39,27 +39,48 @@ func (req *inboundRequest) attachExtensions(chatReq *llm.Request, body []byte) e
 	addRawField(&fields, "moderation", req.Moderation)
 	addRawField(&fields, "prompt", req.Prompt)
 	addRawField(&fields, "prompt_cache_options", req.PromptCacheOptions)
-	reasoningContext := ""
-	if req.Reasoning != nil {
-		reasoningContext = req.Reasoning.Context
-	}
-	inputItems, err := buildRawOnlyInputFragments(req.Input, body)
+	inputItems, err := buildRawOnlyFragments(req.Input, body, "input")
 	if err != nil {
 		return err
 	}
 	requestExt := &llm.OpenAIResponsesRequestExtensions{
-		ReasoningContext: reasoningContext,
-		RawFields:        fields,
-		RawTools:         buildRawOnlyToolFragments(req.Tools, body),
-		RawToolChoice:    rawUnsupportedToolChoice(req.ToolChoice, body),
-		RawInputItems:    inputItems,
+		RawFields:     fields,
+		RawTools:      buildRawOnlyToolFragments(req.Tools, body),
+		RawToolChoice: rawUnsupportedToolChoice(req.ToolChoice, body),
+		RawInputItems: inputItems,
 	}
 
+	if req.Reasoning != nil {
+		requestExt.ReasoningContext = req.Reasoning.Context
+		requestExt.ReasoningExperimental = req.Reasoning.Experimental
+		requestExt.InitialEffort = req.Reasoning.Effort
+		requestExt.PersistentReasoning = gjson.GetBytes(req.Reasoning.Experimental, "persistent").Exists()
+	}
+	for i, item := range inputItems {
+		if item.Type != "configuration_update" {
+			continue
+		}
+		update := req.Input.Items[item.InputIndex].Reasoning
+		if update == nil {
+			continue
+		}
+		if update.Effort != "" {
+			requestExt.EffortUpdate = i + 1
+		}
+		if gjson.GetBytes(update.Experimental, "persistent").Exists() {
+			requestExt.PersistentReasoning = true
+		}
+	}
+	if requestExt.PersistentReasoning {
+		if _, err := ValidatePersistentReasoning(body, true); err != nil {
+			return err
+		}
+	}
 	recordAdditionalTools(requestExt)
 	if len(requestExt.RawTools) > 0 {
 		requestExt.ToolSignatures = buildRepresentedToolSignatures(req.Tools)
 	}
-	if requestExt.ReasoningContext == "" && len(requestExt.RawFields) == 0 && len(requestExt.RawTools) == 0 && len(requestExt.RawToolChoice) == 0 && len(requestExt.RawInputItems) == 0 {
+	if requestExt.ReasoningContext == "" && len(requestExt.ReasoningExperimental) == 0 && len(requestExt.RawFields) == 0 && len(requestExt.RawTools) == 0 && len(requestExt.RawToolChoice) == 0 && len(requestExt.RawInputItems) == 0 {
 		return nil
 	}
 
@@ -224,7 +245,7 @@ func rawUnsupportedToolChoice(choice *ToolChoice, body []byte) json.RawMessage {
 	return json.RawMessage(gjson.GetBytes(body, "tool_choice").Raw)
 }
 
-func buildRawOnlyInputFragments(input Input, body []byte) ([]llm.OpenAIResponsesRawFragment, error) {
+func buildRawOnlyFragments(input Input, body []byte, field string) ([]llm.OpenAIResponsesRawFragment, error) {
 	var fragments []llm.OpenAIResponsesRawFragment
 	var rawItems []gjson.Result
 	segmentStart, replayIndex := 0, 0
@@ -234,7 +255,7 @@ func buildRawOnlyInputFragments(input Input, body []byte) ([]llm.OpenAIResponses
 			continue
 		}
 		if rawItems == nil {
-			rawItems = rawArray(body, "input")
+			rawItems = rawArray(body, field)
 		}
 		if i >= len(rawItems) {
 			continue
@@ -247,12 +268,17 @@ func buildRawOnlyInputFragments(input Input, body []byte) ([]llm.OpenAIResponses
 		if err != nil {
 			return nil, err
 		}
-		replayIndex += len(convertInputFromMessages(messages, llm.TransformOptions{ArrayInputs: lo.ToPtr(true)}).Items)
+		if field == "output" {
+			replayIndex += len(convertCompactMessagesToItems(messages))
+		} else {
+			replayIndex += len(convertInputFromMessages(messages, llm.TransformOptions{ArrayInputs: lo.ToPtr(true)}).Items)
+		}
 
 		fragments = append(fragments, llm.OpenAIResponsesRawFragment{
 			Type:          item.Type,
 			Name:          item.Name,
 			CallID:        item.CallID,
+			InputIndex:    i,
 			OriginalIndex: replayIndex,
 			Raw:           json.RawMessage(rawItems[i].Raw),
 		})
@@ -265,7 +291,7 @@ func buildRawOnlyInputFragments(input Input, body []byte) ([]llm.OpenAIResponses
 
 // isStructurallyRepresentedInputItem reports whether an input item type is
 // rebuilt from the unified request. Types that are not rebuilt are replayed
-// verbatim from the raw body; see buildRawOnlyInputFragments.
+// verbatim from the raw body; see buildRawOnlyFragments.
 func isStructurallyRepresentedInputItem(itemType string) bool {
 	switch itemType {
 	case "", "message", "input_text", "input_image", "function_call", "function_call_output",
@@ -327,11 +353,25 @@ func marshalRequestPayload(payload Request, llmReq *llm.Request) ([]byte, error)
 	}
 
 	if input, ok := mergeRawOnlyInputItems(obj["input"], requestExt); ok {
+		if requestExt.EffortUpdate > 0 {
+			index := requestExt.RawInputItems[requestExt.EffortUpdate-1].OriginalIndex
+			if index >= len(input) || gjson.GetBytes(input[index], "type").Str != "configuration_update" {
+				return nil, fmt.Errorf("%w: missing reasoning configuration_update", transformer.ErrInvalidRequest)
+			}
+			if gjson.GetBytes(input[index], "reasoning.effort").Str != llmReq.ReasoningEffort {
+				input[index], err = sjson.SetBytes(input[index], "reasoning.effort", llmReq.ReasoningEffort)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
 		inputRaw, err := json.Marshal(input)
 		if err != nil {
 			return nil, err
 		}
 		obj["input"] = inputRaw
+	} else if requestExt.EffortUpdate > 0 || requestExt.PersistentReasoning && len(requestExt.RawInputItems) > 0 {
+		return nil, fmt.Errorf("%w: cannot replay reasoning history", transformer.ErrInvalidRequest)
 	}
 
 	body, err = json.Marshal(obj)

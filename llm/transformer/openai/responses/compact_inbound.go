@@ -80,7 +80,7 @@ func (t *CompactInboundTransformer) TransformRequest(ctx context.Context, httpRe
 	}
 	// Compaction replays the same history as /responses. Preserve native agent
 	// messages rather than dropping the items unknown to the common model.
-	items, err := buildRawOnlyInputFragments(req.Input, httpReq.Body)
+	items, err := buildRawOnlyFragments(req.Input, httpReq.Body, "input")
 	if err != nil {
 		return nil, err
 	}
@@ -128,6 +128,7 @@ func (t *CompactInboundTransformer) TransformResponse(ctx context.Context, llmRe
 	}
 
 	outputItems := convertCompactMessagesToItems(llmResp.Compact.Output)
+	outputItems = insertNativeOutput(outputItems, llmResp.ResponsesOutput)
 
 	var usage *Usage
 	if llmResp.Usage != nil {
@@ -198,6 +199,7 @@ func convertCompactMessageToItems(msg llm.Message) []Item {
 		}
 		items = append(items, Item{
 			ID:      msg.ID,
+			Phase:   msg.ResponsesPhase,
 			Type:    "message",
 			Role:    role,
 			Content: &Input{Items: contentItems},

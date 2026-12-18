@@ -18,6 +18,10 @@ func snapshotCodexProfile(snapshot *codexSnapshot, modelID string) *codexModelPr
 	if snapshot == nil {
 		return nil
 	}
+	if base := llm.CodexModelFamily(modelID); base != "" && base != modelID && snapshot.Models[modelID] == nil &&
+		(snapshot.public == nil || snapshot.public.models[modelID] == nil) {
+		modelID = base
+	}
 	if snapshot.public != nil {
 		entry := snapshot.public.models[modelID]
 		minimum, _ := entry["minimal_client_version"].(string)

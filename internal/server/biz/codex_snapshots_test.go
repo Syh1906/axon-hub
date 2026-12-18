@@ -31,6 +31,15 @@ func TestCodexSnapshotsBundledAndArchive(t *testing.T) {
 		require.Contains(t, snapshot.Models, "gpt-6-luna")
 	}
 	var calls atomic.Int32
+	latest := svc.snapshots["0.177.3"]
+	require.NotNil(t, latest)
+	require.Len(t, latest.Models, 15)
+	require.Equal(t, "0.177.0", latest.Models["gpt-6.3-astra"]["minimal_client_version"])
+	require.Error(t, checkCodexClientVersion(latest.Models["gpt-6.3-astra"], "0.176.0"))
+	require.NoError(t, checkCodexClientVersion(latest.Models["gpt-6.3-astra"], "0.177.0"))
+	require.NotNil(t, snapshotCodexProfile(latest, "gpt-6.2-sol-2026-12-01"))
+	require.Nil(t, snapshotCodexProfile(latest, "gpt-6.2-sol-2026-02-29"))
+	require.Nil(t, snapshotCodexProfile(latest, "gpt-6.3-astra-custom"))
 	var bad atomic.Bool
 	svc.httpClient.Transport = snapshotTransport(func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
@@ -59,6 +68,9 @@ func TestCodexSnapshotsBundledAndArchive(t *testing.T) {
 	require.Equal(t, snapshot.SHA256, recovered.SHA256)
 	require.Equal(t, snapshot.Body, recovered.Body)
 	require.Equal(t, "0.168.0", restarted.Load(ctx, "0.169.0", "").Version)
+	require.Equal(t, "0.168.0", restarted.Load(ctx, "0.177.0", "").Version)
+	require.Equal(t, "0.177.3", restarted.Load(ctx, "0.177.3", "").Version)
+	require.Equal(t, "0.167.0", restarted.Load(ctx, "0.177.3", "0.167.0").Version)
 	require.Equal(t, "0.166.0", restarted.Load(ctx, "0.169.0", "0.166.0").Version)
 	require.Nil(t, restarted.Load(ctx, "0.165.0", ""), "do not send a newer schema to an older client")
 	require.Nil(t, restarted.Load(ctx, "0.166.0", "0.167.0"))

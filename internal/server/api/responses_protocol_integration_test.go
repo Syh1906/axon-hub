@@ -265,8 +265,142 @@ func TestResponsesInvalidToolKeepsFinalUsage(t *testing.T) {
 	}
 }
 
+func TestResponsesReasoningAtDispatch(t *testing.T) {
+	for _, pass := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pass=%t", pass), func(t *testing.T) {
+			var calls atomic.Int32
+			received := make(chan []byte, 4)
+			upstream := responsesIntegrationServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := readRequestBody(r)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				received <- body
+				n := calls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				report := ""
+				if n == 1 {
+					report = `"reasoning":{"effort":"medium"},`
+				}
+				fmt.Fprintf(w, `{"id":"provider-%d","model":"synthetic-model","status":"completed",%s"output":[{"type":"message","id":"m","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`, n, report)
+			}))
+			db, handlers, project := newResponsesIntegrationFixture(t, upstream.URL, func(c *ent.ChannelCreate) {
+				c.SetSettings(&objects.ChannelSettings{PassThroughBody: &pass, TransformOptions: objects.TransformOptions{
+					ReasoningEffortMapping: []llm.ReasoningEffortMapping{{From: "max", To: "high"}, {From: "high", To: "low"}},
+				}})
+			})
+			gateway := responsesIntegrationGateway(t, db, handlers, project)
+			status, got := responsesIntegrationPost(t, gateway, "/v1/responses", `{"model":"synthetic-model","reasoning":{"effort":"low"},"input":[{"type":"configuration_update","reasoning":{"effort":"max"}},{"type":"configuration_update","reasoning":{"summary":"auto"}},{"role":"user","content":"hello"}]}`)
+			require.Equal(t, 200, status, string(got))
+			wire := gjson.ParseBytes(<-received)
+			require.Equal(t, "low", wire.Get("reasoning.effort").Str)
+			require.Equal(t, "high", wire.Get("input.0.reasoning.effort").Str)
+			require.False(t, wire.Get("input.1.reasoning.effort").Exists())
+			ctx := authz.WithTestBypass(ent.NewContext(t.Context(), db))
+			require.Equal(t, "max", db.Request.Query().OnlyX(ctx).ReasoningEffort)
+			require.Equal(t, &objects.RequestReasoningEvidence{Requested: "high", Reported: "medium"}, db.RequestExecution.Query().OnlyX(ctx).ReasoningEvidence)
+			status, got = responsesIntegrationPost(t, gateway, "/v1/responses", `{"model":"synthetic-model","previous_response_id":"provider-1","input":"continue"}`)
+			require.Equal(t, 200, status, string(got))
+			wire = gjson.ParseBytes(<-received)
+			require.Equal(t, "high", wire.Get("input.0.reasoning.effort").Str)
+			status, got = responsesIntegrationPost(t, gateway, "/v1/responses", `{"model":"synthetic-model","previous_response_id":"provider-2","input":[{"type":"configuration_update","reasoning":{"effort":"high"}},{"role":"user","content":"change"}]}`)
+			require.Equal(t, 200, status, string(got))
+			wire = gjson.ParseBytes(<-received)
+			require.JSONEq(t, `["high","low"]`, wire.Get(`input.#(type=="configuration_update")#.reasoning.effort`).Raw)
+			const persistent = `{"model":"synthetic-model","store":false,"include":["message.input_image.image_url"],"tools":[{"type":"clock"}],"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}},"input":"hello"}`
+			status, got = responsesIntegrationPost(t, gateway, "/v1/responses", persistent)
+			require.Equal(t, 200, status, string(got))
+			wire = gjson.ParseBytes(<-received)
+			require.Equal(t, "24h", wire.Get("reasoning.experimental.persistent.deadline").Str)
+			require.False(t, wire.Get("reasoning.effort").Exists())
+			require.Equal(t, "clock", wire.Get("tools.0.type").Str)
+			require.JSONEq(t, `["message.input_image.image_url","reasoning.encrypted_content"]`, wire.Get("include").Raw)
+			for _, invalid := range []string{strings.Replace(persistent, "24h", "2h", 1), strings.Replace(persistent, `"input"`, `"background":true,"input"`, 1)} {
+				status, got = responsesIntegrationPost(t, gateway, "/v1/responses", invalid)
+				require.Equal(t, 400, status, string(got))
+			}
+			require.EqualValues(t, 4, calls.Load())
+			execs := db.RequestExecution.Query().Order(ent.Asc("id")).AllX(ctx)
+			require.Len(t, execs, 4)
+			require.Equal(t, &objects.RequestReasoningEvidence{Requested: "high"}, execs[1].ReasoningEvidence)
+			require.Equal(t, &objects.RequestReasoningEvidence{Requested: "low"}, execs[2].ReasoningEvidence)
+			require.Equal(t, &objects.RequestReasoningEvidence{Requested: "persistent"}, execs[3].ReasoningEvidence)
+		})
+	}
+}
+
+func TestResponsesStatelessReasoningReplay(t *testing.T) {
+	const output = `[{"type":"reasoning_deadline","id":"deadline","deadline":123,"reason":"activated"},{"type":"reasoning","id":"rs","summary":[],"encrypted_content":"opaque"},{"type":"message","id":"msg","phase":"commentary","role":"assistant","status":"completed","content":[{"type":"output_text","text":"working"}]},{"type":"clock_call","id":"call"},{"type":"clock_call_output","id":"out","output":{"time":120}},{"type":"message","id":"answer","phase":"final_answer","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done"}]}]`
+	const start = `{"model":"synthetic-model","store":false,"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}},"tools":[{"type":"clock"},{"type":"function","name":"lookup","parameters":{"type":"object"}}],`
+	const first = `{"type":"message","role":"user","content":"start"}`
+	for _, pass := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pass=%t", pass), func(t *testing.T) {
+			received := make(chan []byte, 2)
+			upstream := responsesIntegrationServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := readRequestBody(r)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				received <- body
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"id":"stateless","model":"synthetic-model","status":"completed","output":`+output+`}`)
+			}))
+			db, handlers, project := newResponsesIntegrationFixture(t, upstream.URL, func(c *ent.ChannelCreate) {
+				c.SetSettings(&objects.ChannelSettings{PassThroughBody: &pass})
+			})
+			gateway := responsesIntegrationGateway(t, db, handlers, project)
+			status, data := responsesIntegrationPost(t, gateway, "/v1/responses", start+`"input":[`+first+`]}`)
+			require.Equal(t, http.StatusOK, status, string(data))
+			require.JSONEq(t, `["reasoning.encrypted_content"]`, gjson.GetBytes(<-received, "include").Raw)
+			history := gjson.GetBytes(data, "output").Raw
+			require.JSONEq(t, gjson.Get(output, "#.type").Raw, gjson.Get(history, "#.type").Raw)
+			require.Equal(t, "commentary", gjson.Get(history, "2.phase").Str)
+			status, data = responsesIntegrationPost(t, gateway, "/v1/responses", start+`"include":["reasoning.encrypted_content"],"input":[`+first+`,`+history[1:len(history)-1]+`,{"type":"message","role":"user","content":"continue"}]}`)
+			require.Equal(t, http.StatusOK, status, string(data))
+			wire := gjson.ParseBytes(<-received)
+			require.JSONEq(t, `["reasoning.encrypted_content"]`, wire.Get("include").Raw)
+			require.JSONEq(t, `["clock","function"]`, wire.Get("tools.#.type").Raw)
+			require.JSONEq(t, `["message","reasoning_deadline","reasoning","message","clock_call","clock_call_output","message","message"]`, wire.Get("input.#.type").Raw)
+			require.Equal(t, "opaque", wire.Get("input.2.encrypted_content").Str)
+			require.Equal(t, "commentary", wire.Get("input.3.phase").Str)
+			require.Equal(t, "msg", wire.Get("input.3.id").Str)
+			require.Equal(t, "working", wire.Get("input.3.content.0.text").Str)
+			require.Equal(t, "answer", wire.Get("input.6.id").Str)
+			require.Equal(t, "final_answer", wire.Get("input.6.phase").Str)
+			require.Equal(t, "done", wire.Get("input.6.content.0.text").Str)
+			require.Equal(t, "123", wire.Get("input.1.deadline").Raw)
+			require.False(t, wire.Get("previous_response_id").Exists())
+		})
+	}
+}
+
+func TestResponsesCompactReasoningHistory(t *testing.T) {
+	const history = `[{"type":"reasoning_deadline","id":"dl","deadline":123,"reason":"activated"},{"type":"clock_call","id":"clock1"},{"type":"clock_call_output","id":"clock2","output":{"time":1}},{"type":"compaction","encrypted_content":"fixture"},{"type":"current_time_reminder","time":2},{"type":"configuration_update","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}]`
+	for _, pass := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pass=%t", pass), func(t *testing.T) {
+			upstream := responsesIntegrationServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"id":"cmp","object":"response.compaction","model":"synthetic-model","output":`+history+`}`)
+			}))
+			db, handlers, project := newResponsesIntegrationFixture(t, upstream.URL, func(c *ent.ChannelCreate) {
+				c.SetEndpoints([]objects.ChannelEndpoint{{APIFormat: "openai/responses_compact"}})
+				c.SetSettings(&objects.ChannelSettings{PassThroughBody: &pass})
+			})
+			router := responsesFixtureRouter(db, project)
+			router.POST("/v1/responses/compact", handlers.CompactResponse)
+			status, data := responsesIntegrationPost(t, responsesIntegrationServer(t, router), "/v1/responses/compact", `{"model":"synthetic-model","input":[{"role":"user","content":"hello"}]}`)
+			require.Equal(t, http.StatusOK, status, string(data))
+			require.JSONEq(t, history, gjson.GetBytes(data, "output").Raw)
+		})
+	}
+}
+
 func TestResponsesNativeToolTransports(t *testing.T) {
-	const input = `{"model":"synthetic-model","input":"find mail","tools":[{"type":"tool_search","execution":"client"},{"type":"function","name":"read","defer_loading":true,"parameters":{"type":"object","properties":{}}}]}`
+	const notice = `{"type":"function_call_output","id":"notice","namespace":"agent","name":"browser_tabs","output":"[]","retain_across_windows":true}`
+	const declaration = `{"type":"additional_tools","id":"at_12345678-1234-5678-1234-123456789abc","tools":[]}`
+	const input = `{"model":"synthetic-model","input":[` + declaration + `,` + notice + `,{"role":"user","content":"find mail"}],"tools":[{"type":"tool_search","execution":"client"},{"type":"function","name":"read","defer_loading":true,"parameters":{"type":"object","properties":{}}}]}`
 	const item = `{"type":"tool_search_call","id":"ts","call_id":"s","execution":"client","arguments":{"query":"mail"},"status":"completed"}`
 	const answer = `{"id":"provider-native","object":"response","model":"synthetic-model","status":"completed","output":[` + item + `],"usage":{"input_tokens":3,"output_tokens":5,"total_tokens":8}}`
 	const event = `{"type":"response.completed","response":` + answer + `}`
@@ -337,7 +471,10 @@ func TestResponsesNativeToolTransports(t *testing.T) {
 				}
 				require.JSONEq(t, "["+item+"]", output.Raw)
 				require.EqualValues(t, 1, executions.Load())
-				require.JSONEq(t, gjson.Get(input, "tools").Raw, gjson.GetBytes(<-received, "tools").Raw)
+				wire := gjson.ParseBytes(<-received)
+				require.JSONEq(t, gjson.Get(input, "tools").Raw, wire.Get("tools").Raw)
+				require.JSONEq(t, declaration, wire.Get("input.0").Raw)
+				require.JSONEq(t, notice, wire.Get("input.1").Raw)
 			})
 		}
 	}

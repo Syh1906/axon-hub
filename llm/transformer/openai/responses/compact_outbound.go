@@ -92,7 +92,8 @@ func (t *OutboundTransformer) transformCompactResponse(
 		return nil, fmt.Errorf("failed to unmarshal compact response: %w", err)
 	}
 
-	outputMessages, err := convertCompactInputToMessages(&Input{Items: compactResp.Output})
+	output := Input{Items: compactResp.Output}
+	outputMessages, err := convertCompactInputToMessages(&output)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert compact response output: %w", err)
 	}
@@ -117,6 +118,14 @@ func (t *OutboundTransformer) transformCompactResponse(
 		},
 	}
 
+	// 期限、时钟和配置更新没有通用消息表示，按压缩结果中的相对位置保留。
+	fragments, err := buildRawOnlyFragments(output, httpResp.Body, "output")
+	if err != nil {
+		return nil, fmt.Errorf("preserve compact response output: %w", err)
+	}
+	for _, fragment := range fragments {
+		llmResp.ResponsesOutput = append(llmResp.ResponsesOutput, llm.ResponsesOutputItem{Index: fragment.OriginalIndex, Raw: fragment.Raw})
+	}
 	if compactResp.Usage != nil {
 		llmResp.Usage = compactResp.Usage.ToUsage()
 	}

@@ -360,10 +360,11 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 		}
 	}()
 	if shared.IsResponsesAPI(ctx) && request != nil {
+		var historyItems int
 		if processor.responsesSessions != nil && !shared.IsResponsesWebSocket(ctx) {
 			var sessionID string
 			var restoreErr error
-			preparedResponsesBody, sessionID, restoreErr = processor.responsesSessions.prepareEnvelope(ctx, request.Body, func(origin shared.ResponsesOrigin) bool {
+			preparedResponsesBody, sessionID, historyItems, restoreErr = processor.responsesSessions.prepareEnvelope(ctx, request.Body, func(origin shared.ResponsesOrigin) bool {
 				return processor.canInspectHTTPDelta(ctx, state, request.Body, origin)
 			})
 			if restoreErr != nil {
@@ -382,6 +383,7 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 			ctx = shared.WithSessionID(ctx, sessionID)
 		}
 		continuation = responsesContinuationWithID(processor.responsesSessions, request.Body, previousID)
+		continuation.historyItems = historyItems
 		state.ResponsesContinuation = continuation
 	}
 

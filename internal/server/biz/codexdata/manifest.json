@@ -10,5 +10,11 @@
     "source": "https://raw.githubusercontent.com/openai/codex/rust-v0.167.0/codex-rs/models-manager/models.json",
     "sha256": "1384625c0b6b3e67d3c60da29becea2b017f2c283fc1e2d05b8edafb4698eb10",
     "models": 12
+  },
+  {
+    "version": "0.177.3",
+    "source": "https://raw.githubusercontent.com/openai/codex/rust-v0.177.3/codex-rs/models-manager/models.json",
+    "sha256": "46a084eb29fd60c0c70794695f30cf0a427f02622e5c5888001bd010de64d8cb",
+    "models": 15
   }
 ]

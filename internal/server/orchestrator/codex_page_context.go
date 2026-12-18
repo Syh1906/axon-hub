@@ -43,7 +43,8 @@ func applyCodexPageContextCompatibility(p *PersistentOutboundTransformer) pipeli
 		adapted.Body = body
 		adapted.JSONBody = body
 		if continuation := p.state.ResponsesContinuation; continuation != nil {
-			continuation.captureAttemptBody(body)
+			// 历史保留校验时已脱敏的原始通知，执行记录使用渠道实际收到的文本。
+			continuation.pageAdapted = true
 		}
 		p.state.RawProviderRequest = &adapted
 		return &adapted, nil
@@ -105,7 +106,7 @@ func isCodexPageContext(item gjson.Result) bool {
 		return false
 	}
 	callID := item.Get("call_id")
-	if callID.Exists() && (callID.Type != gjson.String || callID.String() != "") {
+	if callID.Exists() && (callID.Type != gjson.String || strings.TrimSpace(callID.String()) != "") {
 		return false
 	}
 	output := item.Get("output")

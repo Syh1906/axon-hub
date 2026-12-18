@@ -6,6 +6,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCodexGatewayCatalogVersion(t *testing.T) {
+	provider := newTestCodexOutbound(t)
+	req, err := ModelsRequest(t.Context(), provider.TokenProvider(), "")
+	require.NoError(t, err)
+	require.Equal(t, "0.177.3", req.Headers.Get("Version"))
+	require.Contains(t, req.URL, "/models?client_version=0.177.3")
+}
+
 func TestCodexModelsIncludeImageModels(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -32,7 +40,7 @@ func TestCodexModelsIncludeImageModels(t *testing.T) {
 		// Given the static fallback catalog, when it is requested.
 		models := DefaultModels()
 		// Then its original order is retained with all supported image models appended.
-		require.Equal(t, []string{"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "codex-auto-review", "gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare"}, models)
+		require.Equal(t, []string{"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra", "codex-auto-review", "gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare"}, models)
 	})
 
 	for _, body := range []string{

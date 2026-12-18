@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
@@ -25,6 +27,111 @@ func TestCodexConfigurationUpdateEffort(t *testing.T) {
 	require.Empty(t, ReportedReasoningEffort([]byte(`{"type":"response.created","response":{"reasoning":{"effort":"high"}}}`), "", true))
 	require.Equal(t, "max", ReportedReasoningEffort([]byte(`{"type":"response.completed","response":{"reasoning":{"effort":"max"}}}`), "", true))
 	require.Equal(t, "low", ReportedReasoningEffort([]byte(`{"reasoning":{"effort":"low"}}`), "", false))
+}
+
+func TestStandaloneContextRoundTrip(t *testing.T) {
+	const notice = `{"type":"function_call_output","name":"browser_tabs","namespace":"agent","id":"item","retain_across_windows":false,"sender":"parent","extra":{"n":9007199254740993},"output":"private"}`
+	body := []byte(`{"model":"test","input":[{"type":"function_call","call_id":"item","name":"browser_tabs","arguments":"{}"},` + notice + `,{"type":"function_call_output","call_id":"item","output":"real"}]}`)
+	req, err := NewInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{Body: body})
+	require.NoError(t, err)
+	require.NotEmpty(t, llm.ResponsesOnlyFeature(req))
+	require.Len(t, req.Messages, 3)
+	require.Nil(t, req.Messages[1].ToolCallID)
+	req.Messages[1].Content.Content = lo.ToPtr("masked")
+	wire, err := additionalToolsOutbound(t).TransformRequest(t.Context(), req)
+	require.NoError(t, err)
+	require.NotContains(t, string(wire.Body), "private")
+	require.JSONEq(t, strings.Replace(notice, "private", "masked", 1), gjson.GetBytes(wire.Body, "input.1").Raw)
+	require.Contains(t, string(wire.Body), "9007199254740993")
+	require.Equal(t, "item", gjson.GetBytes(wire.Body, "input.2.call_id").String())
+}
+
+func TestStandaloneContextIdentity(t *testing.T) {
+	for _, extra := range []string{`"call_id":null,`, `"call_id":"real","call_id":"",`, `"call_id":"","call_id":"real",`, `"name":"second",`, `"call_id":42,`, `"Output":"private",`} {
+		body := []byte(`{"model":"test","input":[{"type":"function_call_output",` + extra + `"name":"terminal_info","output":"x"}]}`)
+		_, err := NewInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{Body: body})
+		require.Error(t, err, extra)
+	}
+}
+
+func TestAstraExplicitSampling(t *testing.T) {
+	for _, field := range []string{"temperature", "top_p", "top_logprobs"} {
+		body := []byte(`{"model":"gpt-6.3-astra","input":"test","` + field + `":0}`)
+		req, err := NewInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{Body: body})
+		require.NoError(t, err)
+		_, err = additionalToolsOutbound(t).TransformRequest(t.Context(), req)
+		require.ErrorIs(t, err, transformer.ErrInvalidRequest)
+		require.ErrorContains(t, err, field)
+	}
+}
+
+func TestReasoningUpdateReplay(t *testing.T) {
+	for _, top := range []string{"", `"reasoning":{"effort":"low"},`} {
+		body := []byte(`{"model":"test",` + top + `"input":[{"type":"configuration_update","reasoning":{"effort":"medium"}},{"type":"configuration_update","reasoning":{"effort":"max","future":1}},{"type":"configuration_update","reasoning":{"summary":"auto"}}]}`)
+		req, err := NewInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{Body: body})
+		require.NoError(t, err)
+		for _, effective := range []string{"max", "high", "max"} {
+			req.ReasoningEffort = effective
+			wire, err := additionalToolsOutbound(t).TransformRequest(t.Context(), req)
+			require.NoError(t, err)
+			got := gjson.ParseBytes(wire.Body)
+			require.Equal(t, gjson.GetBytes(body, "reasoning.effort").Raw, got.Get("reasoning.effort").Raw)
+			require.Equal(t, "medium", got.Get("input.0.reasoning.effort").Str)
+			require.Equal(t, effective, got.Get("input.1.reasoning.effort").Str)
+			require.Equal(t, "1", got.Get("input.1.reasoning.future").Raw)
+			require.False(t, got.Get("input.2.reasoning.effort").Exists())
+			require.Equal(t, effective, EffectiveReasoningEffort(wire.Body))
+		}
+	}
+}
+
+func TestPersistentReasoningReplay(t *testing.T) {
+	const reasoning = `{"experimental":{"persistent":{"deadline":"24h"},"other":false}}`
+	const input = `[{"type":"reasoning_deadline","id":"dl","deadline":123,"reason":"activated"},{"type":"clock_call","id":"clock1"},{"type":"clock_call_output","id":"clock2","output":{"time":1}},{"type":"current_time_reminder","time":2},{"type":"configuration_update","reasoning":` + reasoning + `}]`
+	body := []byte(`{"model":"gpt-6.3-astra","reasoning":` + reasoning + `,"tools":[{"type":"clock"}],"input":` + input + `}`)
+	req, err := NewInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{Body: body})
+	require.NoError(t, err)
+	require.Empty(t, req.ReasoningEffort)
+	req.ProviderExtensions = llm.CloneProviderExtensions(req.ProviderExtensions)
+	wire, err := additionalToolsOutbound(t).TransformRequest(t.Context(), req)
+	require.NoError(t, err)
+	require.JSONEq(t, reasoning, gjson.GetBytes(wire.Body, "reasoning").Raw)
+	require.JSONEq(t, input, gjson.GetBytes(wire.Body, "input").Raw)
+	require.Equal(t, "clock", gjson.GetBytes(wire.Body, "tools.0.type").Str)
+	require.Equal(t, "persistent", EffectiveReasoningEffort(wire.Body))
+	require.Empty(t, ReportedReasoningEffort([]byte(`{"status":"completed","output":`+input+`}`), "", false))
+}
+
+func TestPersistentReasoningInvalid(t *testing.T) {
+	const base = `{"model":"gpt-6.3-astra","tools":[{"type":"clock"}],"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}},"input":"hello"}`
+	for _, tc := range []struct{ from, to, field string }{
+		{"24h", "2h", "deadline"}, {"clock", "function", "clock"},
+		{`"input"`, `"background":true,"input"`, "background"},
+		{`"experimental"`, `"effort":"max","experimental"`, "effort"},
+		{`"hello"`, `[{"type":"configuration_update","reasoning":{"effort":"low"}}]`, "effort"},
+		{`"hello"`, `[{"type":"configuration_update","reasoning":{"effort":null}}]`, "effort"},
+		{`"hello"`, `[{"type":"configuration_update","reasoning":{"experimental":{"persistent":{}}}}]`, "deadline"},
+	} {
+		body := []byte(strings.Replace(base, tc.from, tc.to, 1))
+		_, err := NewInboundTransformer().TransformRequest(t.Context(), &httpclient.Request{Body: body})
+		require.ErrorContains(t, err, tc.field)
+	}
+}
+
+func TestRestoredRequestKeepsOnlyHistoryMessages(t *testing.T) {
+	body := []byte(`{"model":"gpt-6.3-astra","instructions":"current","tools":[{"type":"clock"}],"input":[
+		{"type":"function_call_output","namespace":"agent","name":"ide_context","output":"history"},
+		{"type":"configuration_update","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}},
+		{"type":"function_call","namespace":"tools","name":"edit","call_id":"c","arguments":"{}"},
+		{"type":"function_call_output","call_id":"c","output":"new"}]}`)
+	restored, err := RestoredRequest(body, 3)
+	require.NoError(t, err)
+	require.True(t, restored.HasPersistentReasoning())
+	require.Len(t, restored.Messages, 2)
+	require.Equal(t, "history", *restored.Messages[0].Content.Content)
+	require.Equal(t, "tools__edit", restored.Messages[1].ToolCalls[0].Function.Name)
+	_, err = RestoredRequest(body, 5)
+	require.ErrorIs(t, err, transformer.ErrInvalidRequest)
 }
 
 func TestNewInboundTransformer(t *testing.T) {

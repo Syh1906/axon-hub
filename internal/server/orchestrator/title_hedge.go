@@ -192,6 +192,9 @@ func (processor *ChatCompletionOrchestrator) raceTitle(
 			branch.Perf = nil
 			branch.ChannelModelsCandidates = cloneTitleCandidates(candidates[1:])
 			branch.ResponsesContinuation = newResponsesContinuation(processor.responsesSessions, raw.Body)
+			if seed.ResponsesContinuation != nil {
+				branch.ResponsesContinuation.historyItems = seed.ResponsesContinuation.historyItems
+			}
 			branchRaw := raw
 			branchRaw.Body = bytes.Clone(raw.Body)
 			branchRaw.Headers = raw.Headers.Clone()

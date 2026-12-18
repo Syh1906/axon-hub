@@ -107,7 +107,7 @@ func restoreHTTPRouteAfterOriginLoss(ctx context.Context, s *PersistenceState, r
 	}
 	// This ID was deliberately preserved through preparation. The full-history
 	// prompt/association/plugin checks have already excluded dependent requests.
-	body, _, err := c.store.prepare(ctx, c.original)
+	body, _, historyItems, err := c.store.prepareEnvelope(ctx, c.original, nil)
 	if err != nil {
 		return false, err
 	}
@@ -120,6 +120,7 @@ func restoreHTTPRouteAfterOriginLoss(ctx context.Context, s *PersistenceState, r
 	if err != nil {
 		return false, err
 	}
+	responses.UseCurrentTurnEffort(restored, historyItems)
 	req.Messages, req.ProviderExtensions, req.PreviousResponseID = restored.Messages, restored.ProviderExtensions, nil
 	applyRecoveredReasoning(req, restored)
 	req.RawRequest.Body, req.RawRequest.JSONBody = body, body

@@ -10,6 +10,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/channel"
 	"github.com/looplj/axonhub/internal/ent/model"
 	"github.com/looplj/axonhub/internal/objects"
+	"github.com/looplj/axonhub/llm"
 	"github.com/stretchr/testify/require"
 )
 
@@ -135,6 +136,116 @@ func TestCodexProfileOverridesValidationAndImmutability(t *testing.T) {
 	_, err = decodeCodexDefinition([]byte(`{"mode":"inherit","overrides":{"description":"ok"}}`))
 	require.NoError(t, err)
 	require.False(t, strings.Contains(string(before), "custom"))
+}
+
+func TestCodexAstraCapabilitiesFollowVisibleRoutes(t *testing.T) {
+	svc, err := NewCodexSnapshotService(CodexCatalogConfig{Offline: true}, nil)
+	require.NoError(t, err)
+	snapshot := svc.snapshots["0.177.3"]
+	const id = "gpt-6.3-astra"
+	official := &ent.Channel{ID: 1, Type: channel.TypeCodex, BaseURL: "https://chatgpt.com/backend-api/codex"}
+	relay := &ent.Channel{ID: 2, Type: channel.TypeOpenaiResponses, BaseURL: "https://example.invalid/v1"}
+	proxy := &ent.Channel{ID: 3, Type: channel.TypeCodex, BaseURL: "https://example.invalid/backend-api/codex"}
+	redirected := &ent.Channel{ID: 4, Type: channel.TypeCodex, BaseURL: official.BaseURL + "#", Settings: &objects.ChannelSettings{
+		UpstreamAddresses: []objects.ChannelUpstreamAddress{{ID: "relay", Name: "relay", URL: "https://relay.example.invalid", Enabled: true}},
+	}}
+	require.NoError(t, validateChannelAddresses(redirected.Settings, redirected.Type))
+	dedicated := &ent.Channel{ID: 5, Type: channel.TypeCodex, BaseURL: proxy.BaseURL, Settings: redirected.Settings,
+		Endpoints: []objects.ChannelEndpoint{{APIFormat: "openai/responses", BaseURL: official.BaseURL}},
+	}
+	mixed := &ent.Channel{ID: 6, Type: channel.TypeCodex, BaseURL: official.BaseURL, Settings: &objects.ChannelSettings{
+		UpstreamAddresses: []objects.ChannelUpstreamAddress{{ID: "direct", Name: "direct", URL: official.BaseURL, Enabled: true}, redirected.Settings.UpstreamAddresses[0]},
+	}}
+	for _, routes := range [][]*ent.Channel{{official}, {relay}, {official, relay}, {proxy}, {redirected}, {dedicated}, {mixed}} {
+		m := ModelFacade{ID: id, TargetID: id, ConfiguredModel: &ent.Model{}}
+		for _, ch := range routes {
+			m.Connections = append(m.Connections, &ModelChannelConnection{Channel: ch, Models: []ChannelModelEntry{{ActualModel: id}}})
+		}
+		result, err := automaticCodexModel(t.Context(), m, m.Connections, nil, catalogTestChannels(m), "0.177.3", snapshot, nil)
+		require.NoError(t, err)
+		onlyOfficial := len(routes) == 1 && (routes[0] == official || routes[0] == dedicated)
+		require.Equal(t, onlyOfficial, result["use_responses_lite"])
+		require.NotContains(t, result["input_modalities"], "audio")
+		var choices []any
+		for _, level := range result["supported_reasoning_levels"].([]any) {
+			choices = append(choices, level.(map[string]any)["effort"])
+		}
+		require.Contains(t, choices, "max")
+		if onlyOfficial {
+			require.Contains(t, choices, "persistent")
+		} else {
+			require.NotContains(t, choices, "persistent")
+		}
+	}
+	require.Contains(t, snapshot.Models[id]["input_modalities"], "audio")
+	official.Settings = &objects.ChannelSettings{TransformOptions: objects.TransformOptions{
+		ReasoningEffortMapping: []llm.ReasoningEffortMapping{{From: "disabled", To: "none"}},
+	}}
+	m := ModelFacade{ID: id, TargetID: id, ConfiguredModel: &ent.Model{}, Connections: []*ModelChannelConnection{
+		{Channel: official, Models: []ChannelModelEntry{{ActualModel: id}}},
+	}}
+	result, err := automaticCodexModel(t.Context(), m, m.Connections, nil, catalogTestChannels(m), "0.177.3", snapshot, nil)
+	require.NoError(t, err)
+	require.Equal(t, true, result["use_responses_lite"])
+	for _, level := range result["supported_reasoning_levels"].([]any) {
+		require.NotEqual(t, "persistent", level.(map[string]any)["effort"])
+	}
+}
+
+func TestCodexOfficialAddressSelection(t *testing.T) {
+	const official = "https://chatgpt.com/backend-api/codex#"
+	const legacy = "https://api.openai.com/v1"
+	for _, tc := range []struct {
+		base, address string
+		want          bool
+	}{
+		{official, official, true},
+		{"https://relay.example.invalid", official, false},
+		{official, legacy, false},
+		{legacy, "", true},
+	} {
+		settings := &objects.ChannelSettings{}
+		if tc.address != "" {
+			settings.UpstreamAddresses = []objects.ChannelUpstreamAddress{{ID: "a", Name: "a", URL: tc.address, Enabled: true}}
+			require.NoError(t, validateChannelAddresses(settings, channel.TypeCodex))
+		}
+		ch := &Channel{Channel: &ent.Channel{Type: channel.TypeCodex, BaseURL: tc.base, Settings: settings}}
+		got := officialCodexEndpoint(ch, objects.ChannelEndpoint{APIFormat: "openai/responses"})
+		if got != tc.want {
+			t.Errorf("base=%s address=%s official=%v, want %v", tc.base, tc.address, got, tc.want)
+		}
+	}
+}
+
+func TestCodexAstraEffortsMatchDispatch(t *testing.T) {
+	svc, err := NewCodexSnapshotService(CodexCatalogConfig{Offline: true}, nil)
+	require.NoError(t, err)
+	const id = "gpt-6.3-astra"
+	card := &objects.ModelCard{ReasoningEfforts: []string{"none", "minimal", "high", "max"}}
+	m := ModelFacade{ID: id, TargetID: id, ConfiguredModel: &ent.Model{ModelCard: card}}
+	ch := &ent.Channel{ID: 1, Type: channel.TypeOpenaiResponses, BaseURL: "https://example.invalid/v1"}
+	m.Connections = []*ModelChannelConnection{{Channel: ch, Models: []ChannelModelEntry{{ActualModel: id}}}}
+	check := func(want []string) {
+		t.Helper()
+		result, err := automaticCodexModel(t.Context(), m, m.Connections, nil, catalogTestChannels(m), "0.177.3", svc.snapshots["0.177.3"], nil)
+		require.NoError(t, err)
+		var choices []string
+		for _, level := range result["supported_reasoning_levels"].([]any) {
+			choices = append(choices, level.(map[string]any)["effort"].(string))
+		}
+		require.Equal(t, want, choices)
+		if def := result["default_reasoning_level"]; def != nil {
+			require.Contains(t, choices, def)
+		}
+	}
+	check([]string{"high", "max"})
+	ch.Settings = &objects.ChannelSettings{TransformOptions: objects.TransformOptions{
+		ReasoningEffortMapping: []llm.ReasoningEffortMapping{{From: "minimal", To: "low"}, {From: "max", To: "none"}},
+	}}
+	check([]string{"minimal", "high"})
+	second := &ent.Channel{ID: 2, Type: ch.Type, BaseURL: ch.BaseURL}
+	m.Connections = append(m.Connections, &ModelChannelConnection{Channel: second, Models: []ChannelModelEntry{{ActualModel: id}}})
+	check([]string{"high"})
 }
 
 func TestCodexOfficialSnapshotFallbackPrecedence(t *testing.T) {

@@ -25,6 +25,7 @@ import (
 	"github.com/looplj/axonhub/llm/pipeline"
 	"github.com/looplj/axonhub/llm/streams"
 	"github.com/looplj/axonhub/llm/transformer"
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 )
 
 // OutboundPersistentStream wraps a stream and tracks all responses for final saving to database.
@@ -663,6 +664,9 @@ type PersistentOutboundTransformer struct {
 	replyRules                    *replyRuleMiddleware
 	backupSourceExecutionID       int
 	preparedPassThrough           bool
+	responsesEffort               string
+	responsesEffortPath           string
+	persistentReasoning           bool
 	wrapped                       transformer.Outbound
 	addressIndex                  int
 	continuationAddresses         []objects.ChannelUpstreamAddress
@@ -855,7 +859,14 @@ func (p *PersistentOutboundTransformer) TransformRequest(ctx context.Context, ll
 
 	// Apply channel transform options to create a new request
 	llmRequest = applyTransformOptions(llmRequest, candidate.Channel.Settings)
+	originalEffort := llmRequest.ReasoningEffort
 	llmRequest = applyReasoningEffortMapping(llmRequest, candidate.Channel.Settings)
+	p.responsesEffort = ""
+	p.persistentReasoning = llmRequest.HasPersistentReasoning()
+	if !p.persistentReasoning && (originalEffort != llmRequest.ReasoningEffort || llmRequest.TransformerMetadata[autoEffortApplied] == true) {
+		p.responsesEffort = llmRequest.ReasoningEffort
+		p.responsesEffortPath = responses.OriginalEffortPath(llmRequest)
+	}
 	llmRequest = applyModelDefaultMaxTokens(llmRequest, candidate, outboundFormat)
 	for _, middleware := range p.outboundLlmRequestMiddlewares {
 		transformedRequest, err := middleware.OnOutboundLlmRequest(ctx, llmRequest, outboundFormat)

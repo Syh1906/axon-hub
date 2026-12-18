@@ -9,6 +9,8 @@ import (
 
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm"
+	"github.com/looplj/axonhub/llm/httpclient"
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 )
 
 func TestSplitAutoReasoningEffortModel(t *testing.T) {
@@ -74,6 +76,50 @@ func TestSplitAutoReasoningEffortModel(t *testing.T) {
 			assert.Equal(t, tt.wantBaseModel, baseModel)
 			assert.Equal(t, tt.wantEffort, effort)
 		})
+	}
+}
+
+func TestPersistentReasoningSkipsAutoEffort(t *testing.T) {
+	m := autoReasoningEffortMiddleware{settings: &RequestSettings{ModelSettings: biz.SystemModelSettings{AutoReasoningEffort: true}}}
+	raw := &httpclient.Request{Body: []byte(`{"model":"gpt-6.3-astra-high","tools":[{"type":"clock"}],"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}},"input":"go"}`)}
+	req, err := responses.NewInboundTransformer().TransformRequest(t.Context(), raw)
+	require.NoError(t, err)
+	got, err := m.OnInboundLlmRequest(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, "gpt-6.3-astra", got.Model)
+	require.Empty(t, got.ReasoningEffort)
+}
+
+func TestResponsesReasoningFinalOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		body       string
+		persistent bool
+		field      string
+	}{
+		{`{"model":"gpt-6.3-astra","reasoning":{"effort":"max"}}`, false, ""},
+		{`{"model":"gpt-6.3-astra","temperature":0.2}`, false, "temperature"},
+		{`{"model":"gpt-6.3-astra","top_p":0.5}`, false, "top_p"},
+		{`{"model":"gpt-6.3-astra","include":["message.output_text.logprobs"]}`, false, "logprobs"},
+		{`{"model":"gpt-6.2-sol","temperature":0.2}`, false, ""},
+		{`{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled"}}`, false, "effort"},
+		{`{"model":"gpt-6.3-astra","reasoning":{"effort":"persistent"}}`, false, "effort"},
+		{`{"model":"gpt-6.3-astra","input":[{"type":"configuration_update","reasoning":{"effort":"minimal"}}]}`, false, "effort"},
+		{`{"model":"gpt-6.3-astra-2026-12-10","service_tier":"ultrafast"}`, false, "service_tier"},
+		{`{"model":"gpt-6.2-sol","reasoning":{"effort":"none"}}`, false, ""},
+		{`{"model":"gpt-6.2-sol","tools":[{"type":"clock"}],"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`, false, "persistent"},
+		{`{"model":"gpt-6.2-astra","tools":[{"type":"clock"}],"input":[{"type":"configuration_update","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}]}`, false, "persistent"},
+		{`{"model":"gpt-6.2-sol","input":"persistent","tools":[{"type":"function","name":"persistent"}]}`, false, ""},
+		{`{"model":"gpt-6.3-astra","tools":[{"type":"clock"}]}`, true, "persistent"},
+		{`{"model":"gpt-6.3-astra","input":[{"type":"configuration_update","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}]}`, false, "clock"},
+		{`{"model":"gpt-6.3-astra","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`, true, "clock"},
+	} {
+		p := &PersistentOutboundTransformer{persistentReasoning: tc.persistent}
+		_, err := validateResponsesReasoning(p).OnOutboundRawRequest(t.Context(), &httpclient.Request{Body: []byte(tc.body), APIFormat: string(llm.APIFormatOpenAIResponse)})
+		if tc.field == "" {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, tc.field)
+		}
 	}
 }
 

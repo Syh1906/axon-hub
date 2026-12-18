@@ -63,23 +63,24 @@ func newResponsesSessionStore(loaders ...responsesSessionLoadFunc) *responsesSes
 }
 
 func (s *responsesSessionStore) prepare(ctx context.Context, body []byte) ([]byte, string, error) {
-	return s.prepareEnvelope(ctx, body, nil)
+	prepared, sessionID, _, err := s.prepareEnvelope(ctx, body, nil)
+	return prepared, sessionID, err
 }
 
 // A verified HTTP-to-WS turn may keep its ID only while admission can run on
 // the submitted turn. Custom hooks and history-dependent checks get full input.
-func (s *responsesSessionStore) prepareEnvelope(ctx context.Context, body []byte, allowDelta func(shared.ResponsesOrigin) bool) ([]byte, string, error) {
+func (s *responsesSessionStore) prepareEnvelope(ctx context.Context, body []byte, allowDelta func(shared.ResponsesOrigin) bool) ([]byte, string, int, error) {
 	sessionID, _ := shared.GetSessionID(ctx)
 	// Only continuation and history normalization can change the envelope.
 	if !bytes.Contains(body, []byte(`"previous_response_id"`)) && !bytes.Contains(body, []byte(`"status"`)) && !bytes.Contains(body, []byte(`\u`)) {
-		return body, responseSessionID(sessionID), nil
+		return body, responseSessionID(sessionID), 0, nil
 	}
 	var current map[string]json.RawMessage
 	if json.Unmarshal(body, &current) != nil || current == nil {
 		// Invalid request bodies are validated by the normal request parser;
 		// session restoration must pass them through without changing the error.
 		//nolint:nilerr
-		return body, responseSessionID(sessionID), nil
+		return body, responseSessionID(sessionID), 0, nil
 	}
 
 	normalizedInput, inputChanged := normalizeResponseSessionInput(current["input"])
@@ -89,7 +90,7 @@ func (s *responsesSessionStore) prepareEnvelope(ctx context.Context, body []byte
 
 	previousID := responseSessionString(current["previous_response_id"])
 	if previousID == "" {
-		return encodePreparedResponsesBody(body, current, inputChanged), responseSessionID(sessionID), nil
+		return encodePreparedResponsesBody(body, current, inputChanged), responseSessionID(sessionID), 0, nil
 	}
 
 	// A successfully observed upstream socket owns this ID. Preserve the delta
@@ -100,20 +101,20 @@ func (s *responsesSessionStore) prepareEnvelope(ctx context.Context, body []byte
 		if owner.sessionID != "" {
 			sessionID = owner.sessionID
 		}
-		return encodePreparedResponsesBody(body, current, inputChanged), responseSessionID(sessionID), nil
+		return encodePreparedResponsesBody(body, current, inputChanged), responseSessionID(sessionID), 0, nil
 	}
 	record, err := s.lookupOrLoad(ctx, previousID)
 	if err != nil {
 		if ownsSocket && allowDelta != nil {
-			return nil, responseSessionID(sessionID), fmt.Errorf("%w: %w", shared.ResponsesRecoveryError(), err)
+			return nil, responseSessionID(sessionID), 0, fmt.Errorf("%w: %w", shared.ResponsesRecoveryError(), err)
 		}
-		return encodePreparedResponsesBody(body, current, inputChanged), responseSessionID(sessionID), err
+		return encodePreparedResponsesBody(body, current, inputChanged), responseSessionID(sessionID), 0, err
 	}
 	if record == nil || !record.complete {
 		if ownsSocket && allowDelta != nil {
-			return nil, responseSessionID(sessionID), shared.ResponsesRecoveryError()
+			return nil, responseSessionID(sessionID), 0, shared.ResponsesRecoveryError()
 		}
-		return encodePreparedResponsesBody(body, current, inputChanged), responseSessionID(sessionID), nil
+		return encodePreparedResponsesBody(body, current, inputChanged), responseSessionID(sessionID), 0, nil
 	}
 	if record.sessionID != "" {
 		sessionID = record.sessionID
@@ -125,11 +126,12 @@ func (s *responsesSessionStore) prepareEnvelope(ctx context.Context, body []byte
 	baseItems, _ := normalizeResponseSessionItems(record.input)
 	normalizedOutput, _ := normalizeResponseSessionItems(record.output)
 	baseItems = append(baseItems, normalizedOutput...)
+	historyItems := len(baseItems)
 	baseItems = append(baseItems, responseSessionInputItems(current["input"])...)
 	if len(baseItems) > 0 {
 		encoded, err := json.Marshal(baseItems)
 		if err != nil {
-			return body, sessionID, err
+			return body, sessionID, 0, err
 		}
 		merged["input"] = encoded
 	} else {
@@ -139,10 +141,10 @@ func (s *responsesSessionStore) prepareEnvelope(ctx context.Context, body []byte
 
 	encoded, err := json.Marshal(merged)
 	if err != nil {
-		return body, sessionID, err
+		return body, sessionID, 0, err
 	}
 
-	return encoded, sessionID, nil
+	return encoded, sessionID, historyItems, nil
 }
 
 func (s *responsesSessionStore) lookupOrLoad(ctx context.Context, responseID string) (*responsesSessionRecord, error) {

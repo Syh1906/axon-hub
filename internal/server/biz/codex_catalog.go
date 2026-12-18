@@ -145,6 +145,9 @@ func (s *CodexCatalogService) Models(ctx context.Context, version string) ([]byt
 			if definitionErr == nil {
 				merged, definitionErr = definition.catalogModel(ctx, m, channels, true)
 			}
+			if definitionErr == nil {
+				definitionErr = checkCodexClientVersion(merged, version)
+			}
 			if definitionErr != nil {
 				omitted++
 				log.Warn(ctx, "Codex model omitted", log.String("model", m.ID), log.String("reason", definitionErr.Error()))
@@ -163,6 +166,9 @@ func (s *CodexCatalogService) Models(ctx context.Context, version string) ([]byt
 			continue
 		}
 		merged, err := automaticCodexModel(ctx, m, sourceConnections[m.ID], sources, channels, version, snapshots[pin], definition)
+		if err == nil {
+			err = checkCodexClientVersion(merged, version)
+		}
 		if err != nil {
 			if errors.Is(err, errCodexMetadataUnavailable) {
 				log.Debug(ctx, "Codex model has no configured metadata", log.String("model", m.ID))
@@ -182,6 +188,14 @@ func (s *CodexCatalogService) Models(ctx context.Context, version string) ([]byt
 		return nil, omitted, fmt.Errorf("filtered Codex catalog exceeds 1 MiB; narrow the API key model list")
 	}
 	return body, omitted, err
+}
+
+func checkCodexClientVersion(model map[string]any, version string) error {
+	if minimum, _ := model["minimal_client_version"].(string); minimum != "" &&
+		(!validCodexSnapshotVersion(version) || !validCodexSnapshotVersion(minimum) || compareCodexVersions(version, minimum) < 0) {
+		return fmt.Errorf("model requires Codex %s or later", minimum)
+	}
+	return nil
 }
 
 // Public snapshot discovery and authenticated provider catalogs share a deadline

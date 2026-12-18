@@ -140,7 +140,7 @@ func selectCodexProfile(ctx context.Context, m ModelFacade, connections []*Model
 	for _, connection := range m.Connections {
 		if ch := channels[connection.Channel.ID]; ch != nil {
 			for _, entry := range connection.Models {
-				if _, native := codexRouteProtocols(ctx, ch, entry, m.TargetID); native {
+				if _, native, _ := codexRouteProtocols(ctx, ch, entry, m.TargetID); native {
 					canUseResponses = true
 					break
 				}
@@ -306,23 +306,27 @@ func codexProfileRequiresResponses(profile, overrides map[string]any) bool {
 	return patchTool == "freeform" || toolMode == "code_mode_only"
 }
 
-func codexRouteProtocols(ctx context.Context, ch *Channel, entry ChannelModelEntry, target string) (chat, responses bool) {
+func codexRouteProtocols(ctx context.Context, ch *Channel, entry ChannelModelEntry, target string) (chat, responses, official bool) {
 	var policy *objects.ChannelProtocolPolicy
 	if ch.Settings != nil {
 		policy = ch.Settings.ProtocolPolicy
 	}
 	if !policy.AllowsClient(llm.APIFormatOpenAIResponse) {
-		return false, false
+		return false, false, false
 	}
 	endpoints := ApplyForcedAPIFormats(ctx, ch, []ChannelModelEntry{entry}, target, ch.ResolveEndpoints())
 	capable := llm.CapableAPIFormats(llm.RequestTypeChat)
+	official = true
 	for _, ep := range endpoints {
 		if _, ok := capable[ep.APIFormat]; ok && policy.AllowsConversion(llm.APIFormatOpenAIResponse, llm.APIFormat(ep.APIFormat)) {
 			chat = true
-			responses = responses || isResponsesEndpoint(ep.APIFormat)
+			if isResponsesEndpoint(ep.APIFormat) {
+				responses = true
+				official = official && officialCodexEndpoint(ch, ep)
+			}
 		}
 	}
-	return chat, responses
+	return chat, responses, responses && official
 }
 
 // These are client model metadata, not per-route admission constraints. Keep

@@ -162,9 +162,9 @@ AxonHub 的模型配置文件支持将请求模型映射到具体提供商模型
 
 本机以 Codex `0.166.0-alpha.6` 模拟请求时，选择 Ultra 会使用该模型的 `multi_agent_reasoning_effort` 发送请求。模型页未明确设置相关档位时，若路线 `limits` 移除了 Ultra 所用的实际档位，目录也会移除 Ultra。模型页明确设置档位时，先按模型页优先级合并，再检查 Ultra 所需的档位是否仍然可用。目录只发布模型资料中已声明且映射明确的 Ultra。这些规则同时适用于自动目录和手动定义。实际推理仍使用所选渠道的参数配置。升级客户端时应复核 Ultra 的映射。
 
-**持续模式（Persistent）** 可以和 Fast 同时使用。所选 Codex 资料在 `supported_reasoning_levels` 中声明 `persistent` 时，模型页勾选普通推理档位会保留这个选项。例如，使用本仓库的 GPT-6.3 Astra 目录时，只勾选 `high` 也可以选择“持续”。如果明确关闭推理、从手动覆盖列表中移除 `persistent`，或合并后的路线限制排除了它，客户端就看不到这个选项。旧的固定定义若没有该选项，需要更新定义或改为继承包含该选项的目录。
+**持续模式（Persistent）** 可以和 Fast 同时使用。所选 Codex 资料在 `supported_reasoning_levels` 中声明 `persistent` 时，勾选普通推理档位不会单独关闭它。例如，所有可用路线都支持持续模式时，GPT-6.3 Astra 只勾选 `high` 也可以选择“持续”。如果明确关闭推理、从手动覆盖列表中移除 `persistent`，或合并后的路线限制排除了它，客户端就看不到这个选项。旧的固定定义若没有该选项，需要更新定义或改为继承包含该选项的目录。
 
-[Codex 0.177.1 的持续模式请求](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/tests/suite/remote_models.rs#L641-L754) 使用 `reasoning.effort=disabled`，并可附带持续任务指令。若渠道按推理档位筛选或改写请求，请检查它如何处理 `disabled`。持续模式没有独立计费档，速度档位 `service_tier` 仍按原有渠道和计费配置处理。
+[Codex 0.177.1 的持续模式请求](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/tests/suite/remote_models.rs#L641-L754) 使用 `reasoning.effort=disabled`，并可附带持续任务指令。任一可用渠道将 `disabled` 映射为其他值时，GPT-6.3 Astra 的目录会隐藏持续预设。持续模式没有独立计费档，速度档位 `service_tier` 仍按原有渠道和计费配置处理。
 
 目录保留 `model_messages.persistent_instructions` 与可选的 `model_messages.persistent_turn_budget`。提供时间配置时，需包含 `instructions`、`deadline_template` 和 `budget_seconds`，可选填 `refresh_interval_seconds`。
 
@@ -206,7 +206,13 @@ AxonHub 的模型配置文件支持将请求模型映射到具体提供商模型
 
 自 `v1.0.0-beta10-fork.7.syh.19` 起提供。已有自动目录配置无需重新导入；升级后即可按下列规则补足资料。第三方完整定义继续保留。
 
-网关内置来自 OpenAI 开源 Codex 发布 tag 的完整 `models.json`，包含 0.166.0、0.167.0 两个版本，原始文件、来源与 SHA-256 位于 `internal/server/biz/codexdata/`。不需要 OpenAI 凭据，也不依赖 Su8 等推理渠道。它是发布时的配置快照，不等于认证接口的实时目录或模型可用性声明。
+网关内置 OpenAI 开源 Codex 0.166.0、0.167.0 和 0.177.3 的完整 `models.json`。原始文件、来源与 SHA-256 位于 `internal/server/biz/codexdata/`。读取快照无需 OpenAI 凭据，模型权限仍由项目、密钥和渠道决定。
+
+网关主动拉取 Codex 模型和生成缺省请求头时使用 0.177.3。客户端查询目录时请传入自己的版本。GPT-6.3 Astra 的官方定义要求客户端至少为 0.177.0，离线时还需有适用的目录。若只有内置快照，0.177.0 客户端无法使用较新的 0.177.3 快照。
+
+GPT-6.2 Sol、GPT-6.2 Astra 和 GPT-6.3 Astra 的日期快照可沿用基础型号的能力，出站保留完整日期。只有可见的兼容路线全部直连相同系列的官方 Codex 时，目录才保留定义中的 Responses Lite 和持续推理预设。这三个型号当前不展示音频输入。
+
+排查目录中缺少的选项时，先检查 Responses 接口专用地址。未指定专用地址时，检查渠道所有已启用的上游地址，包括备用地址。GPT-6.3 Astra 的固定档位还需要在每条可用路线应用渠道映射后均受支持。
 
 按模型页面的**对外模型 ID**精确查找；Key 别名先还原为目标 ID。显式继承配置的 `sourceModelId` 可选择真实基础型号。不根据 `gpt-*`、正则或相似名称猜测型号，不自动增加可调用模型。上游已有同型号完整资料时沿用稳定来源；官方资料在缺定义、仅有其他型号别名，或同型号非 `none` 思考档位更少时补足。完整程度相同保留渠道来源，工具协议仍须适用于当前 Key 的可见路线。
 
@@ -323,7 +329,7 @@ HTTP 客户端将完整历史提交到 Responses WS 上游时，网关在同一�
 
 ### 原生工具调用与选路
 
-使用工具搜索、延迟加载、自定义工具或加密工具参数时，渠道需要提供允许该请求的 Responses 端点。渠道映射后的实际模型为 `gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6.2-sol`、`gpt-6.2-astra`、`gpt-6.3-astra` 或 `gpt-6.3-astra-YYYY-MM-DD` 日期快照时，普通函数和带工具调用的历史也遵循这条规则。纯文本请求保持原有选路。
+使用工具搜索、延迟加载、自定义工具或加密工具参数时，渠道需要提供允许该请求的 Responses 端点。渠道映射后的实际模型为 `gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6.2-sol`、`gpt-6.2-astra`、`gpt-6.3-astra` 或后三者的 `-YYYY-MM-DD` 日期快照时，普通函数和带工具调用的历史也遵循这条规则。纯文本请求保持原有选路。
 
 如果匹配的模型关联只有 Chat 端点，网关会在发送前拒绝这类工具请求。遇到 `no_compatible_endpoint` 时，先检查渠道映射后的模型，再检查 Responses 端点、禁用列表和协议转换策略。无需为此打开 WebSocket。
 
@@ -335,7 +341,9 @@ HTTP 客户端将完整历史提交到 Responses WS 上游时，网关在同一�
 
 Codex 接收其他聊天主动投递的任务时，可以使用带 `id`、`namespace`、`name` 和 `output` 的独立工具输出。接收聊天没有发起对应工具调用时，这条输出没有 `call_id`；输出项自身的 `id` 不能用来代替调用编号。
 
-Responses 同协议转换保留工具输出原始 `type`、`id`、`namespace`、名称和实际提供的 `call_id`。下一轮携带同一条投递历史时仍按工具输出转发；自定义工具的调用仅存在于 `previous_response_id` 指向的响应中时，也保留 `custom_tool_call_output` 类型。
+`function_call_output` 省略 `call_id` 或只提供空白时必须有非空 `name`。此类通知只走 Responses，保留 `retain_across_windows`、来源、目标及其他扩展字段，正文采用提示词保护处理后的内容。`call_id: null` 会触发参数错误。
+
+有实际 `call_id` 的工具回执继续按调用编号配对。即使调用仅存在于 `previous_response_id` 指向的响应中，也保留 `custom_tool_call_output` 类型。
 
 本功能不要求客户端开启 WebSocket，HTTPS 直连与发送前的安全 WSS→HTTPS 回退共用这些转换。上游仍需支持独立工具输出；收到缺少 `call_id` 的错误时，应先比较入站和出站的上述字段，再核实上游支持情况。切换传输不能替代字段兼容性，普通 HTTP 参数错误也不会触发协议回退。
 
@@ -346,6 +354,18 @@ Codex Desktop 发送消息时可能附加 `agent.codex_apps_open_page` 和 `agen
 对于已确认存在此问题的 Responses 渠道，在 **渠道 → 转换选项 → 兼容 Codex 页面上下文** 中启用兼容。该选项默认关闭，对应 `settings.transformOptions.codexPageContextCompatibility`。启用后，只将名称、命名空间和快照结构匹配的独立 Page 输出转换为明确标注“不可信外部资料”的用户角色文本，保留原通知的字段、内容、顺序、分片和空状态。它不代表用户指令，不提升为系统或开发者消息，也不伪造工具调用编号。
 
 普通工具调用、跨聊天投递和未识别的输入继续原样处理。适配在本渠道发送前执行，覆盖请求体透传、重建及恢复的续聊历史；换到未开启该选项的渠道时仍使用原始输入。请求执行详情记录实际发送的适配正文。关闭选项后恢复原有转发行为，无需修改客户端传输或迁移数据库。
+
+### 持续推理与档位更新
+
+通过支持[持续推理](https://developers.openai.com/api/docs/guides/persistent-reasoning)的 Responses 渠道调用 GPT-6.3 Astra 时，将 `reasoning.experimental.persistent.deadline` 设为 `"24h"`，在 `tools` 中声明 `{"type":"clock"}` 并省略 `reasoning.effort`。网关暂不提供后台任务查询和取消，持续推理请求带 `background: true` 时会被拒绝。现有连接超时和并发限制仍生效。
+
+续期时在工具结果后显式追加包含新期限的 `configuration_update`。恢复历史时保留已有的时钟和期限条目，网关不会自行续期。
+
+使用 `store: false` 时，网关从第一轮起在 `include` 中补齐 `reasoning.encrypted_content`。客户端需按顺序把完整的 `response.output` 追加到已有输入，再加入新消息，并继续提供工具清单。保留加密推理、时钟、期限及助手消息的 `phase` 字段。
+
+固定档位支持 `low`、`medium`、`high`、`xhigh` 和 `max`。例如顶层选择 `low`，后续更新为 `max`，渠道将 `max` 映射为 `high`，则顶层仍为 `low`，最后一次档位更新和执行记录为 `high`。只改摘要的更新不会改变档位。服务速度和推理档位分别记录。
+
+使用 `previous_response_id` 时，网关只对本轮提交的档位执行渠道映射。调用 GPT-6.3 Astra 时请省略 `temperature`、`top_p`、`top_logprobs` 和 `include` 中的 `message.output_text.logprobs`，否则请求会返回字段错误。
 
 ### 完整续聊历史与模式计费
 

@@ -51,6 +51,9 @@ func (m *autoReasoningEffortMiddleware) OnInboundLlmRequest(ctx context.Context,
 
 	originalModel := llmRequest.Model
 	llmRequest.Model = baseModel
+	if llmRequest.HasPersistentReasoning() {
+		return llmRequest, nil
+	}
 	llmRequest.ReasoningEffort = reasoningEffort
 	if llmRequest.TransformerMetadata == nil {
 		llmRequest.TransformerMetadata = make(map[string]any)

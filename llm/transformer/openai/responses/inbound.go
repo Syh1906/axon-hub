@@ -80,8 +80,34 @@ func (t *InboundTransformer) TransformRequest(ctx context.Context, httpReq *http
 		return nil, fmt.Errorf("%w: unsupported content type: %s", transformer.ErrInvalidRequest, contentType)
 	}
 
+	converted, err := decodeRequest(httpReq.Body, new(inboundRequest))
+	if err != nil {
+		return nil, err
+	}
+	converted.APIFormat = t.APIFormat()
+	return converted, nil
+}
+
+// RestoredRequest 从展开后的完整请求提取配置和历史前缀。本轮消息由调用方保留已处理的版本。
+func RestoredRequest(body []byte, historyItems int) (*llm.Request, error) {
 	var req inboundRequest
-	if err := json.Unmarshal(httpReq.Body, &req); err != nil {
+	converted, err := decodeRequest(body, &req)
+	if err != nil {
+		return nil, err
+	}
+	if historyItems < 0 || historyItems > len(req.Input.Items) {
+		return nil, fmt.Errorf("%w: incomplete Responses history", transformer.ErrInvalidRequest)
+	}
+	UseCurrentTurnEffort(converted, historyItems)
+	converted.Messages, err = convertCompactInputToMessages(&Input{Items: req.Input.Items[:historyItems]})
+	if err != nil {
+		return nil, err
+	}
+	return converted, nil
+}
+
+func decodeRequest(body []byte, req *inboundRequest) (*llm.Request, error) {
+	if err := json.Unmarshal(body, req); err != nil {
 		return nil, fmt.Errorf("%w: failed to decode responses api request: %w", transformer.ErrInvalidRequest, err)
 	}
 
@@ -94,10 +120,9 @@ func (t *InboundTransformer) TransformRequest(ctx context.Context, httpReq *http
 	if err != nil {
 		return nil, err
 	}
-	if err := req.attachExtensions(converted, httpReq.Body); err != nil {
+	if err := req.attachExtensions(converted, body); err != nil {
 		return nil, err
 	}
-	converted.APIFormat = t.APIFormat()
 	return converted, nil
 }
 
@@ -412,6 +437,9 @@ func convertInputToMessages(input *Input) ([]llm.Message, error) {
 
 		item := &input.Items[i]
 
+		if item.standalone() && strings.TrimSpace(item.Name) == "" {
+			return nil, fmt.Errorf("%w: input[%d].name is required without call_id", transformer.ErrInvalidRequest, i)
+		}
 		if item.Type == "additional_tools" && !gjson.GetBytes(item.Raw, "tools").IsArray() {
 			return nil, fmt.Errorf("%w: input[%d].tools must be an array for additional_tools", transformer.ErrInvalidRequest, i)
 		}
@@ -506,6 +534,10 @@ func convertInputToMessages(input *Input) ([]llm.Message, error) {
 	return messages, nil
 }
 
+func (item *Item) standalone() bool {
+	return item.Type == "function_call_output" && strings.TrimSpace(item.CallID) == ""
+}
+
 // collectToolCallOutputs returns the tool results belonging to toolCalls, in input
 // order, and marks them emitted. Chat-compatible upstreams reject a tool message
 // that is not adjacent to the assistant message carrying its tool_calls, while the
@@ -527,6 +559,9 @@ func collectToolCallOutputs(items []Item, emitted []bool, from int, toolCalls []
 		}
 
 		item := &items[j]
+		if item.standalone() {
+			return outputs, nil
+		}
 		switch item.Type {
 		case "tool_search_call", "tool_search_output", "configuration_update", "additional_tools", "agent_message", "item_reference":
 			return outputs, nil
@@ -598,6 +633,7 @@ func convertReasoningWithFollowing(items []Item, startIdx int) (*llm.Message, in
 			// If we encounter a text message with assistant role, merge its content
 			if nextItem.Role == "assistant" {
 				msg.ID = nextItem.ID
+				msg.ResponsesPhase = nextItem.Phase
 				if nextItem.Content != nil && len(nextItem.Content.Items) > 0 && nextItem.isOutputMessageContent() {
 					msg.Content = convertContentItemsToMessageContent(nextItem.GetContentItems())
 				} else if nextItem.Content != nil {
@@ -607,6 +643,9 @@ func convertReasoningWithFollowing(items []Item, startIdx int) (*llm.Message, in
 				}
 
 				consumed++
+				if nextItem.Phase != "" {
+					return msg, consumed, nil
+				}
 			} else {
 				// Non-assistant message, stop merging
 				return msg, consumed, nil
@@ -630,8 +669,9 @@ func convertItemToMessage(item *Item) (*llm.Message, error) {
 	switch item.Type {
 	case "message", "input_text", "":
 		msg := &llm.Message{
-			ID:   item.ID,
-			Role: item.Role,
+			ID:             item.ID,
+			Role:           item.Role,
+			ResponsesPhase: item.Phase,
 		}
 
 		// Handle content - check Content.Items first (output message format from JSON)
@@ -683,7 +723,11 @@ func convertItemToMessage(item *Item) (*llm.Message, error) {
 			Content:    llm.MessageContent{Content: item.Output.Text},
 			ResponsesToolOutput: &llm.ResponsesToolOutput{
 				Type: item.Type, ID: item.ID, Namespace: item.Namespace,
+				ContextFields: item.ContextFields,
 			},
+		}
+		if item.standalone() {
+			msg.ToolCallID = nil
 		}
 		if item.Output.Items != nil {
 			msg.Content = llm.MessageContent{MultipleContent: convertToMessageContentParts(*item.Output)}
@@ -1101,9 +1145,10 @@ func convertToResponsesAPIResponse(chatResp *llm.Response) *Response {
 				Annotations: []Annotation{},
 			}}, message.Annotations)
 			resp.Output = append(resp.Output, Item{
-				ID:   messageItemID,
-				Type: "message",
-				Role: "assistant",
+				ID:    messageItemID,
+				Type:  "message",
+				Role:  "assistant",
+				Phase: message.ResponsesPhase,
 				Content: &Input{
 					Items: contentItems,
 				},
@@ -1152,6 +1197,7 @@ func convertToResponsesAPIResponse(chatResp *llm.Response) *Response {
 					ID:      messageItemID,
 					Type:    "message",
 					Role:    "assistant",
+					Phase:   message.ResponsesPhase,
 					Content: &Input{Items: contentItems},
 					Status:  lo.ToPtr("completed"),
 				})

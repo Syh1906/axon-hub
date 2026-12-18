@@ -99,7 +99,7 @@ func convertInputFromMessages(msgs []llm.Message, transformOptions llm.Transform
 
 	wasArrayFormat := transformOptions.ArrayInputs != nil && *transformOptions.ArrayInputs
 
-	if len(msgs) == 1 && msgs[0].Content.Content != nil && !wasArrayFormat {
+	if len(msgs) == 1 && msgs[0].Content.Content != nil && msgs[0].ResponsesPhase == "" && !wasArrayFormat {
 		return Input{Text: msgs[0].Content.Content}
 	}
 
@@ -308,12 +308,16 @@ func convertAssistantMessage(msg llm.Message) []Item {
 			return
 		}
 
-		items = append(items, Item{
+		item := Item{
 			Type:    "message",
 			Role:    msg.Role,
 			Status:  lo.ToPtr("completed"),
 			Content: &Input{Items: contentItems},
-		})
+		}
+		if msg.ResponsesPhase != "" {
+			item.ID, item.Phase = msg.ID, msg.ResponsesPhase
+		}
+		items = append(items, item)
 		contentItems = nil
 	}
 
@@ -407,6 +411,7 @@ func convertToolMessageWithType(msg llm.Message, pairedType string) Item {
 	}
 	if original := msg.ResponsesToolOutput; original != nil {
 		item.Type, item.ID, item.Namespace = original.Type, original.ID, original.Namespace
+		item.ContextFields = original.ContextFields
 	} else if item.Type == "" {
 		item.Type = "function_call_output"
 	}
@@ -624,24 +629,17 @@ func convertStreamOptions(src *llm.StreamOptions, metadata map[string]any) *Stre
 // Only one of "reasoning.effort" and "reasoning.max_tokens" can be specified.
 // Priority is given to effort when both are present.
 func convertReasoning(req *llm.Request) *Reasoning {
-	reasoningContext := ""
+	reasoning := &Reasoning{Effort: req.ReasoningEffort, MaxTokens: req.ReasoningBudget}
 	if requestExt := openAIResponsesRequestExtensions(req); requestExt != nil {
-		reasoningContext = requestExt.ReasoningContext
+		reasoning.Context = requestExt.ReasoningContext
+		reasoning.Experimental = requestExt.ReasoningExperimental
+		if requestExt.EffortUpdate > 0 {
+			reasoning.Effort = requestExt.InitialEffort
+		}
 	}
 
-	// Check if any reasoning-related fields are present
-	hasReasoningFields := reasoningContext != "" ||
-		req.ReasoningEffort != "" ||
-		req.ReasoningBudget != nil ||
-		req.ReasoningSummary != nil
-	if !hasReasoningFields {
+	if reasoning.Context == "" && len(reasoning.Experimental) == 0 && reasoning.Effort == "" && reasoning.MaxTokens == nil && req.ReasoningSummary == nil {
 		return nil
-	}
-
-	reasoning := &Reasoning{
-		Context:   reasoningContext,
-		Effort:    req.ReasoningEffort,
-		MaxTokens: req.ReasoningBudget,
 	}
 
 	// Handle summary field (generate_summary is already merged at inbound)
@@ -776,6 +774,7 @@ func convertOutputToMessage(output []Item, transformerMetadata map[string]any) l
 		reasoningSignature   *string
 		reasoningItems       []llm.ReasoningItem
 		messageID            string
+		phase                string
 		toolCalls            []llm.ToolCall
 		annotations          []llm.Annotation
 		visibleTextRuneCount int64
@@ -798,6 +797,7 @@ func convertOutputToMessage(output []Item, transformerMetadata map[string]any) l
 		case "message":
 			if messageID == "" {
 				messageID = outputItem.ID
+				phase = outputItem.Phase
 			}
 
 			if outputItem.Content == nil {
@@ -883,10 +883,11 @@ func convertOutputToMessage(output []Item, transformerMetadata map[string]any) l
 	flushText()
 
 	msg := llm.Message{
-		ID:          messageID,
-		Role:        "assistant",
-		ToolCalls:   toolCalls,
-		Annotations: annotations,
+		ID:             messageID,
+		ResponsesPhase: phase,
+		Role:           "assistant",
+		ToolCalls:      toolCalls,
+		Annotations:    annotations,
 	}
 
 	if reasoningContent.Len() > 0 {

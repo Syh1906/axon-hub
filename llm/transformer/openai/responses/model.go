@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/tidwall/gjson"
+
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/internal/pkg/xjson"
 	"github.com/looplj/axonhub/llm/transformer"
@@ -171,10 +173,11 @@ type Prompt struct {
 
 // Reasoning represents configuration options for reasoning models.
 type Reasoning struct {
+	Experimental json.RawMessage `json:"experimental,omitempty"`
 	// The reasoning context scope requested by internal Responses features.
 	// Responses Lite requires "all_turns" when this field is emitted.
 	Context string `json:"context,omitempty"`
-	// The effort level for reasoning. Any of "low", "medium", "high".
+	// 固定推理档位由实际模型决定，持续推理请求省略此字段。
 	Effort string `json:"effort,omitempty"`
 	// Whether to generate a summary of the reasoning. Any of "auto", "concise", "detailed".
 	GenerateSummary string `json:"generate_summary,omitempty"`
@@ -182,6 +185,17 @@ type Reasoning struct {
 	Summary string `json:"summary,omitempty"`
 	// Maximum number of reasoning tokens.
 	MaxTokens *int64 `json:"max_tokens,omitempty"`
+}
+
+func (r *Reasoning) UnmarshalJSON(data []byte) error {
+	type fields Reasoning
+	if err := json.Unmarshal(data, (*fields)(r)); err != nil {
+		return err
+	}
+	if strings.TrimSpace(r.Effort) == "" && gjson.GetBytes(data, "effort").Exists() {
+		return errors.New("reasoning.effort must be a nonempty string")
+	}
+	return nil
 }
 
 // StreamOptions represents options for streaming responses.
@@ -345,8 +359,11 @@ type Input struct {
 }
 
 func (i *Input) UnmarshalJSON(data []byte) error {
-	var text string
-	if err := json.Unmarshal(data, &text); err == nil {
+	if len(data) > 0 && (data[0] == '"' || data[0] == 'n') {
+		var text string
+		if err := json.Unmarshal(data, &text); err != nil {
+			return fmt.Errorf("%w: invalid input: %w", transformer.ErrInvalidRequest, err)
+		}
 		i.Text = &text
 		i.Items = nil
 
@@ -354,14 +371,12 @@ func (i *Input) UnmarshalJSON(data []byte) error {
 	}
 
 	var items []Item
-	if err := json.Unmarshal(data, &items); err == nil {
-		i.Text = nil
-		i.Items = items
-
-		return nil
+	if err := json.Unmarshal(data, &items); err != nil {
+		return fmt.Errorf("%w: invalid input: %w", transformer.ErrInvalidRequest, err)
 	}
-
-	return fmt.Errorf("invalid input: %w", transformer.ErrInvalidRequest)
+	i.Text = nil
+	i.Items = items
+	return nil
 }
 
 func (i Input) MarshalJSON() ([]byte, error) {
@@ -516,6 +531,7 @@ func (a ItemAction) MarshalJSON() ([]byte, error) {
 // This follows the openai-go pattern where input and output items share the same structure.
 // Reference: github.com/openai/openai-go/v3/responses.ResponseOutputItemUnion.
 type Item struct {
+	ContextFields map[string]json.RawMessage `json:"-"`
 	// Raw retains native output with no equivalent in the unified message.
 	Raw json.RawMessage `json:"-"`
 	// Codex configuration_update items change the effort for subsequent input.
@@ -532,7 +548,8 @@ type Item struct {
 	Annotations []Annotation `json:"annotations,omitzero"`
 
 	// Any of "system", "user", "assistant", "developer".
-	Role string `json:"role,omitempty"`
+	Role  string `json:"role,omitempty"`
+	Phase string `json:"phase,omitempty"`
 
 	// The content of the message. Can be string or array of content items.
 	// For input items: string or array of input items.
@@ -628,6 +645,13 @@ func (item *Item) UnmarshalJSON(data []byte) error {
 	}
 
 	*item = Item(raw.itemAlias)
+	if item.Type == "function_call_output" {
+		fields, err := functionOutputFields(data, item.standalone())
+		if err != nil {
+			return err
+		}
+		item.ContextFields = fields
+	}
 	if len(raw.EncryptedArgs) > 0 {
 		var args []string
 		if err := json.Unmarshal(raw.EncryptedArgs, &args); err != nil {
@@ -657,12 +681,61 @@ func (item *Item) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// 两种回执都要检查重复身份字段。仅独立通知保留扩展，避免重放未脱敏的 output。
+func functionOutputFields(data []byte, standalone bool) (map[string]json.RawMessage, error) {
+	seen := make(map[string]bool)
+	var fields map[string]json.RawMessage
+	var err error
+	gjson.ParseBytes(data).ForEach(func(key, value gjson.Result) bool {
+		k := key.String()
+		switch lower := strings.ToLower(k); lower {
+		case "type", "name", "output", "id", "namespace", "call_id":
+			if lower != k {
+				err = errors.New("function_call_output field names must be lowercase")
+				return false
+			}
+		}
+		if seen[k] {
+			err = fmt.Errorf("duplicate function_call_output.%s", k)
+			return false
+		}
+		seen[k] = true
+		switch k {
+		case "type", "id", "namespace", "name", "output":
+		case "call_id":
+			if value.Type != gjson.String {
+				err = errors.New("function_call_output.call_id must be a string")
+			}
+		default:
+			if standalone {
+				addRawField(&fields, k, json.RawMessage(value.Raw))
+			}
+		}
+		return err == nil
+	})
+	return fields, err
+}
+
 // MarshalJSON omits summary for non-reasoning items and forces an empty array for reasoning items.
 func (item Item) MarshalJSON() ([]byte, error) {
 	if len(item.Raw) > 0 {
 		return item.Raw, nil
 	}
 	type itemAlias Item
+
+	if len(item.ContextFields) != 0 {
+		fields := make(map[string]any, len(item.ContextFields)+5)
+		for key, value := range item.ContextFields {
+			fields[key] = value
+		}
+		for key, value := range map[string]string{"type": item.Type, "id": item.ID, "namespace": item.Namespace, "name": item.Name, "call_id": item.CallID} {
+			if value != "" {
+				fields[key] = value
+			}
+		}
+		fields["output"] = item.Output
+		return json.Marshal(fields)
+	}
 
 	if item.Type == "function_call" {
 		type functionCallItem struct {

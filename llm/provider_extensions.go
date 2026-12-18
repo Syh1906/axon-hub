@@ -13,17 +13,24 @@ type OpenAIResponsesProviderExtensions struct {
 }
 
 type OpenAIResponsesRequestExtensions struct {
-	AdditionalWebSearch       bool                         `json:"-"`
-	AdditionalImageGeneration bool                         `json:"-"`
-	ReasoningContext          string                       `json:"-"`
-	RawFields                 map[string]json.RawMessage   `json:"-"`
-	RawTools                  []OpenAIResponsesRawFragment `json:"-"`
-	ToolSignatures            []string                     `json:"-"`
-	RawToolChoice             json.RawMessage              `json:"-"`
-	RawInputItems             []OpenAIResponsesRawFragment `json:"-"`
+	AdditionalWebSearch       bool            `json:"-"`
+	AdditionalImageGeneration bool            `json:"-"`
+	ReasoningContext          string          `json:"-"`
+	ReasoningExperimental     json.RawMessage `json:"-"`
+	PersistentReasoning       bool            `json:"-"`
+	InitialEffort             string          `json:"-"`
+	// EffortUpdate 是最后一次更改档位的原始片段下标加一，零表示沿用顶层设置。
+	EffortUpdate   int                          `json:"-"`
+	RawFields      map[string]json.RawMessage   `json:"-"`
+	RawTools       []OpenAIResponsesRawFragment `json:"-"`
+	ToolSignatures []string                     `json:"-"`
+	RawToolChoice  json.RawMessage              `json:"-"`
+	RawInputItems  []OpenAIResponsesRawFragment `json:"-"`
 }
 
 type OpenAIResponsesRawFragment struct {
+	// InputIndex 是原始 input 的下标。OriginalIndex 是结构化转换后回填片段的位置。
+	InputIndex    int    `json:"-"`
 	Type          string `json:"-"`
 	Name          string `json:"-"`
 	CallID        string `json:"-"`
@@ -31,6 +38,11 @@ type OpenAIResponsesRawFragment struct {
 	// RepresentedToolCount is the number of structured tools replaced when Raw is replayed.
 	RepresentedToolCount int             `json:"-"`
 	Raw                  json.RawMessage `json:"-"`
+}
+
+func (req *Request) HasPersistentReasoning() bool {
+	return req != nil && req.ProviderExtensions != nil && req.ProviderExtensions.OpenAIResponses != nil &&
+		req.ProviderExtensions.OpenAIResponses.Request != nil && req.ProviderExtensions.OpenAIResponses.Request.PersistentReasoning
 }
 
 func EnsureOpenAIResponsesProviderExtensions(req *Request) *OpenAIResponsesProviderExtensions {
@@ -62,6 +74,10 @@ func CloneProviderExtensions(src *ProviderExtensions) *ProviderExtensions {
 				AdditionalWebSearch:       src.OpenAIResponses.Request.AdditionalWebSearch,
 				AdditionalImageGeneration: src.OpenAIResponses.Request.AdditionalImageGeneration,
 				ReasoningContext:          src.OpenAIResponses.Request.ReasoningContext,
+				ReasoningExperimental:     cloneRawMessage(src.OpenAIResponses.Request.ReasoningExperimental),
+				PersistentReasoning:       src.OpenAIResponses.Request.PersistentReasoning,
+				InitialEffort:             src.OpenAIResponses.Request.InitialEffort,
+				EffortUpdate:              src.OpenAIResponses.Request.EffortUpdate,
 				RawFields:                 cloneRawMessageMap(src.OpenAIResponses.Request.RawFields),
 				RawTools:                  cloneOpenAIResponsesRawFragments(src.OpenAIResponses.Request.RawTools),
 				ToolSignatures:            append([]string(nil), src.OpenAIResponses.Request.ToolSignatures...),

@@ -74,6 +74,9 @@ func verifyHTTPContinuation(t *testing.T, payloadSize int, disconnect, switchPro
 	}))
 	client, handlers, project := newResponsesIntegrationFixture(t, upstream.URL, func(create *ent.ChannelCreate) {
 		create.SetEndpoints([]objects.ChannelEndpoint{{APIFormat: "openai/responses"}, {APIFormat: "openai/responses-ws"}})
+		if switchProfile {
+			create.SetSettings(&objects.ChannelSettings{TransformOptions: objects.TransformOptions{CodexPageContextCompatibility: true}})
+		}
 	})
 	gateway := responsesIntegrationGateway(t, client, handlers, project)
 	if disconnect || switchProfile {
@@ -84,6 +87,10 @@ func verifyHTTPContinuation(t *testing.T, payloadSize int, disconnect, switchPro
 	require.Equal(t, "r1", gjson.GetBytes(responsesIntegrationTurn(t, warm, `{"type":"response.create","model":"synthetic-model","input":"warm"}`), "response.id").String())
 	<-frames
 	body := `{"model":"synthetic-model","stream":true,"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + strings.Repeat("A", payloadSize) + `"}]}]}`
+	const page = `{"type":"function_call_output","id":"page","name":"codex_apps_open_page","namespace":"agent","output":"{\"page_id\":null}"}`
+	if switchProfile {
+		body = strings.Replace(body, `"input":[`, `"input":[`+page+`,`, 1)
+	}
 	for turn := 2; turn <= 4; turn++ {
 		if switchProfile && turn == 4 {
 			ctx := authz.WithTestBypass(ent.NewContext(t.Context(), client))
@@ -110,6 +117,7 @@ func verifyHTTPContinuation(t *testing.T, payloadSize int, disconnect, switchPro
 			require.Contains(t, string(answer), "r4")
 			frame := <-received
 			require.False(t, gjson.GetBytes(frame, "previous_response_id").Exists())
+			require.JSONEq(t, page, gjson.GetBytes(frame, "input.0").Raw)
 			require.Contains(t, string(frame), "data:image/png;base64,")
 			require.Equal(t, 2, strings.Count(string(frame), `"text":"hi"`))
 			require.EqualValues(t, 3, generations.Load())
@@ -129,6 +137,10 @@ func verifyHTTPContinuation(t *testing.T, payloadSize int, disconnect, switchPro
 			require.Less(t, len(frame), 1024)
 		} else {
 			require.Greater(t, len(frame), payloadSize)
+			if switchProfile {
+				require.Equal(t, "message", gjson.GetBytes(frame, "input.0.type").Str)
+				require.Contains(t, gjson.GetBytes(frame, "input.0.content.0.text").Str, "codex_apps_open_page")
+			}
 		}
 		body = fmt.Sprintf(`{"model":"synthetic-model","stream":true,"previous_response_id":"r%d","input":[{"role":"user","content":"continue"}]}`, turn)
 	}

@@ -10,6 +10,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestReasoningDeadlineTerminal(t *testing.T) {
+	const output = `[{"type":"reasoning_deadline","id":"dl","reason":"activated","deadline":123},{"type":"current_time_reminder","id":"tm","time":120},{"type":"clock_call","id":"a","status":"completed"},{"type":"clock_call_output","id":"b","output":{"time":123}}]`
+	body := []byte(`{"id":"resp-expired","model":"gpt-6.3-astra","status":"incomplete","incomplete_details":{"reason":"reasoning_deadline_exceeded"},"output":` + output + `}`)
+	response, err := new(OutboundTransformer).TransformResponse(t.Context(), &httpclient.Response{StatusCode: 200, Body: body})
+	require.NoError(t, err)
+	require.Empty(t, response.Choices[0].Message.ToolCalls)
+	converted, err := NewInboundTransformer().TransformResponse(t.Context(), response)
+	require.NoError(t, err)
+	var actual Response
+	require.NoError(t, json.Unmarshal(converted.Body, &actual))
+	require.Equal(t, "incomplete", *actual.Status)
+	require.Equal(t, "reasoning_deadline_exceeded", actual.IncompleteDetails.Reason)
+	items, err := json.Marshal(actual.Output)
+	require.NoError(t, err)
+	require.JSONEq(t, output, string(items))
+}
+
 func TestNonStreamingTerminalRoundTripPreservesOutcomeWithToolCall(t *testing.T) {
 	for _, status := range []string{"completed", "failed", "incomplete", "canceled", "cancelled"} {
 		t.Run(status, func(t *testing.T) {

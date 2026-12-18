@@ -215,9 +215,9 @@ Reasoning choices, their default and support for dynamic effort updates belong t
 
 Earlier local simulated requests with Codex `0.166.0-alpha.6` verified that Ultra sends the selected profile's `multi_agent_reasoning_effort`. When the model page leaves the relevant efforts unspecified, route `limits` that remove the underlying effort also remove Ultra. When the model page explicitly sets efforts, its field priority applies before the catalog checks whether Ultra's underlying effort is available. The catalog publishes Ultra only when the model profile declares it with a known mapping. Automatic and manual catalogs share these rules. Inference uses the selected channel's parameter settings. Recheck the Ultra mapping when upgrading the client.
 
-**Persistent mode** works alongside Fast. If the selected Codex profile lists `persistent` in `supported_reasoning_levels`, selecting ordinary reasoning levels on the model page preserves this option. For example, selecting only `high` with the repository's GPT-6.3 Astra profile still offers Persistent. Disabling reasoning, removing `persistent` in a manual override, or excluding it through the applicable route limits hides the option. For an older fixed definition that lacks Persistent, update the definition or inherit a catalog that includes it.
+**Persistent mode** works alongside Fast. If the selected Codex profile lists `persistent` in `supported_reasoning_levels`, selecting ordinary reasoning levels alone does not disable it. For example, selecting only `high` for GPT-6.3 Astra still offers Persistent when all eligible routes support it. Disabling reasoning, removing `persistent` in a manual override, or excluding it through the applicable route limits hides the option. For an older fixed definition that lacks Persistent, update the definition or inherit a catalog that includes it.
 
-[Codex 0.177.1 requests in Persistent mode](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/tests/suite/remote_models.rs#L641-L754) use `reasoning.effort=disabled` and can include instructions for long-running tasks. Check how any channel filters or mappings handle `disabled`. Persistent has no separate billing tier. Existing channel and pricing rules still apply to `service_tier`.
+[Codex 0.177.1 requests in Persistent mode](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/tests/suite/remote_models.rs#L641-L754) use `reasoning.effort=disabled` and can include instructions for long-running tasks. If any eligible channel maps `disabled` to another value, the GPT-6.3 Astra catalog hides Persistent. Persistent has no separate billing tier. Existing channel and pricing rules still apply to `service_tier`.
 
 The catalog preserves `model_messages.persistent_instructions` and the optional `model_messages.persistent_turn_budget`. A supplied budget must include `instructions`, `deadline_template`, and `budget_seconds`. The `refresh_interval_seconds` field is optional.
 
@@ -259,7 +259,13 @@ Automatic discovery prefers an exact public model entry if it declares a compati
 
 Available since `v1.0.0-beta10-fork.7.syh.19`. Existing automatic catalog configurations need no reimport: the rules below apply after upgrading. Complete third-party definitions remain supported.
 
-AxonHub bundles the complete `models.json` from OpenAI Codex release tags 0.166.0 and 0.167.0. Original bytes, source URLs and SHA-256 digests are in `internal/server/biz/codexdata/`. No OpenAI credential or metadata-bearing inference channel is required. These are release snapshots, not the authenticated service's live catalog or a grant of model access.
+AxonHub bundles the complete `models.json` from OpenAI Codex releases 0.166.0, 0.167.0 and 0.177.3. Original bytes, source URLs and SHA-256 digests are in `internal/server/biz/codexdata/`. Reading these snapshots requires no OpenAI credentials. Project, key and channel permissions still govern model access.
+
+Gateway-initiated Codex model fetches and default request headers use 0.177.3. Supply your actual client version when querying the catalog. The official GPT-6.3 Astra profile requires at least 0.177.0 and a compatible catalog. With only the bundled files available offline, client 0.177.0 cannot use the newer 0.177.3 snapshot.
+
+Dated variants of GPT-6.2 Sol, GPT-6.2 Astra and GPT-6.3 Astra can inherit the base profile while retaining their full outbound model ID. For these models, the catalog keeps Responses Lite and the persistent preset only when all eligible routes reach the same model family through official Codex. Audio input is currently omitted.
+
+If an option is missing, check the endpoint-specific Responses URL first. If none is set, check every enabled upstream address, including backups. For GPT-6.3 Astra, each eligible route must support a fixed effort after applying its channel mapping.
 
 Lookup uses the model page's exact **public model ID**, after resolving key aliases. An inherited definition can explicitly select a `sourceModelId`. No model names are guessed from prefixes, regexes or similarity, and no inference routes are added. Existing equally complete same-model channel metadata retains precedence. Official metadata fills missing profiles, different-model alias profiles, or a smaller set of non-`none` reasoning choices. Client tool protocols must still be compatible with a caller-visible route.
 
@@ -365,7 +371,7 @@ When an upstream 429 includes `Retry-After`, AxonHub records a channel cooldown 
 
 ### Native tools and routing
 
-Tool search, deferred loading, custom tools, and encrypted tool arguments require an eligible Responses endpoint. This also applies to ordinary functions and tool history when the channel maps the request to `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.3-astra`, or a dated `gpt-6.3-astra-YYYY-MM-DD` snapshot. Routing for text-only requests stays the same.
+Tool search, deferred loading, custom tools, and encrypted tool arguments require an eligible Responses endpoint. This also applies to ordinary functions and tool history when the channel maps the request to `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.3-astra` or a dated `-YYYY-MM-DD` snapshot of the last three models. Routing for text-only requests stays the same.
 
 If the matching model associations offer only Chat endpoints, AxonHub rejects these tool requests before dispatch. For `no_compatible_endpoint`, check the mapped model, the Responses endpoints, the disabled endpoint list, and the conversion policy. WebSocket is optional.
 
@@ -377,7 +383,9 @@ An item's `id` identifies the item itself. The `call_id` pairs the call with its
 
 Codex can represent a task delivered by another thread as a standalone tool output with `id`, `namespace`, `name`, and `output`. If the receiving thread did not make the corresponding tool call, the output has no `call_id`. The output item's own `id` must not substitute for a call ID.
 
-Responses-to-Responses conversion preserves the original tool-output `type`, `id`, `namespace`, name, and any actual `call_id`. Later turns replay the delivery as tool output. A `custom_tool_call_output` also retains its type when its matching call exists only in the response referenced by `previous_response_id`.
+When `function_call_output` omits `call_id` or provides a blank string, supply a nonempty `name`. These notifications require Responses. They retain `retain_across_windows`, sender, recipient and extension fields while using the output processed by prompt protection. A null `call_id` triggers a parameter error.
+
+Tool results with a real `call_id` still match by call ID. A `custom_tool_call_output` retains its type even when its matching call exists only in the response referenced by `previous_response_id`.
 
 This does not require enabling WebSocket on the client. Direct HTTPS and safe WSS-to-HTTPS fallback before sending share these conversions. The upstream must still support standalone tool outputs. For a missing-`call_id` error, first compare these fields in the inbound and outbound requests, then check upstream support. Switching transport does not establish field compatibility, and ordinary HTTP parameter errors do not trigger protocol fallback.
 
@@ -388,6 +396,18 @@ Codex Desktop may attach standalone `agent.codex_apps_open_page` and `agent.code
 For a Responses channel with this confirmed incompatibility, enable **Channels → Transform Options → Codex Page context compatibility**. It defaults to off and is stored as `settings.transformOptions.codexPageContextCompatibility`. Matching standalone Page outputs are represented as user-role text explicitly marked as untrusted external data, retaining the original notification fields, content, ordering, fragments, and null state. They are not user instructions, are never promoted to system/developer messages, and receive no fabricated call IDs.
 
 Ordinary tool results, cross-thread deliveries, and unrecognized inputs retain their existing behavior. Adaptation runs immediately before dispatch for this channel, covering body pass-through, reconstructed requests, and restored continuation history. A fallback channel with the option off still receives the original input. Execution details record the adapted body actually sent. Turning the option off restores the original forwarding behavior without a client transport change or database migration.
+
+### Persistent reasoning and effort updates
+
+To use [persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning) with GPT-6.3 Astra on a compatible Responses channel, set `reasoning.experimental.persistent.deadline` to `"24h"`, include `{"type":"clock"}` in `tools` and omit `reasoning.effort`. AxonHub rejects `background: true` for persistent requests because it lacks background task retrieval and cancellation. Connection timeouts and concurrency limits still apply.
+
+To renew a deadline, explicitly append a `configuration_update` with the new deadline after the tool result. History recovery preserves existing clock and deadline items without requesting a renewal.
+
+With `store: false`, AxonHub includes `reasoning.encrypted_content` in `include` from the first persistent request. Append every item in `response.output` to the existing input in order, then add the new message and send the tool list again. Keep encrypted reasoning, clock and deadline items, and each assistant message’s `phase`.
+
+Fixed effort levels are `low`, `medium`, `high`, `xhigh` and `max`. For example, if a request starts at `low`, later selects `max` and the channel maps `max` to `high`, the initial effort stays `low`. The last effort update and execution record use `high`. Summary-only updates leave effort unchanged. Service speed is tracked separately.
+
+When you use `previous_response_id`, channel mappings apply only to effort settings submitted in the current turn. For GPT-6.3 Astra, omit `temperature`, `top_p`, `top_logprobs` and the `message.output_text.logprobs` entry in `include` to avoid a field error.
 
 ### Complete Continuation History and Mode Billing
 

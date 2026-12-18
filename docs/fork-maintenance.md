@@ -6,6 +6,12 @@
 
 同步上游时核对[实际模型与协议选择](../internal/server/orchestrator/channel_protocol.go)和[工具限制](../llm/conversion.go)。适用模型和排查步骤见 [Codex 集成指南](zh/guides/codex-integration.md#原生工具调用与选路)。
 
+- 内置 [0.177.3 快照清单](../internal/server/biz/codexdata/manifest.json)与 Codex 缺省出站版本同步更新。用 `TestCodexSnapshotsBundledAndArchive` 和 `TestCodexAstraCapabilitiesFollowVisibleRoutes` 检查客户端版本、混合渠道和旧快照回退。
+- 用 `TestStandaloneContextRoundTrip`、`TestResponsesWebSocketWarmupReturnsIDAndMergesContinuation` 和 `TestRestoredRequestKeepsOnlyHistoryMessages` 核对独立通知、声明 ID 和恢复后的消息边界。
+- 用 `TestCodexOfficialAddressSelection` 核对渠道基础地址、旧版别名与实际出口。用 `TestCodexAstraEffortsMatchDispatch` 和 `TestResponsesReasoningFinalOverrides` 核对渠道映射后的档位与最终正文。
+- 用 `TestHTTPPreviousChannelRemovedFromKeyProfile` 检查换渠道后能否恢复 Page 原始通知。
+- 用 `TestResponsesReasoningAtDispatch` 和 `TestReasoningDeadlineTerminal` 检查三轮档位映射、执行记录和过期原因。核对[推理设置](../llm/transformer/openai/responses/reasoning_effort.go)与[发送前校验](../internal/server/orchestrator/reasoning_effort.go)时，区分客户端预设、实际发出的配置和上游终态。
+- 用 `TestResponsesStatelessReasoningReplay` 和 `TestResponsesCompactReasoningHistory` 检查无状态续聊与压缩时的条目顺序、加密推理和期限。
 - 用 `TestNativeToolsUseMappedModel`、`TestResponsesDisabledTools` 和 `TestConversionPreservesAllowedTools` 检查模型别名、渠道权限和跨协议工具限制。
 - 用 `TestResponsesNativeToolTransports`、`TestResponsesToolOutputConsistency` 和 `TestResponsesNativeToolHistory` 检查 HTTP、WebSocket 双向组合、分项恢复和续聊。
 - 用 `TestResponsesSparseSearchDoesNotRetry` 和 `TestResponsesInvalidToolKeepsFinalUsage` 检查执行次数、用量和金额。
