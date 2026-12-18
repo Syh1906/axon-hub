@@ -43,7 +43,7 @@ func NormalizeHistoryItem(item json.RawMessage) (json.RawMessage, bool) {
 	}
 	var kind string
 	_ = json.Unmarshal(fields["type"], &kind)
-	if kind == "web_search_call" || kind == "tool_search_call" || kind == "tool_search_output" {
+	if kind == "web_search_call" || kind == "tool_search_call" || kind == "tool_search_output" || isVideoItem(kind) {
 		return item, false
 	}
 	delete(fields, "status")

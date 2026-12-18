@@ -21,12 +21,13 @@ type ImageSummary struct {
 // ContentSummary partitions raw JSON bytes; image metadata is included in ImageBytes.
 // Counts do not estimate tokens or provider-side image processing cost.
 type ContentSummary struct {
-	ImageBytes     int `json:"image_bytes,omitempty"`
-	TextBytes      int `json:"text_bytes,omitempty"`
-	ToolTextBytes  int `json:"tool_text_bytes,omitempty"`
-	FileBytes      int `json:"file_bytes,omitempty"`
-	EncryptedBytes int `json:"encrypted_bytes,omitempty"`
-	OtherBytes     int `json:"other_bytes,omitempty"`
+	ResponsesMedia bool `json:"-"`
+	ImageBytes     int  `json:"image_bytes,omitempty"`
+	TextBytes      int  `json:"text_bytes,omitempty"`
+	ToolTextBytes  int  `json:"tool_text_bytes,omitempty"`
+	FileBytes      int  `json:"file_bytes,omitempty"`
+	EncryptedBytes int  `json:"encrypted_bytes,omitempty"`
+	OtherBytes     int  `json:"other_bytes,omitempty"`
 }
 
 type imagePart struct {
@@ -167,6 +168,16 @@ func walk(body []byte, visit func(imagePart)) (ImageSummary, *ContentSummary) {
 		fields := part.Map()
 		signed := visit != nil && (fields["thoughtSignature"].Exists() || fields["thought_signature"].Exists())
 		switch fields["type"].String() {
+		case "input_audio":
+			if fields["audio_url"].Exists() || fields["file_id"].Exists() {
+				content.ResponsesMedia = true
+				content.FileBytes += len(part.Raw)
+			}
+			return
+		case "input_video_reference", "video_read_call", "video_read_call_output", "video_metadata_call", "video_metadata_call_output":
+			content.ResponsesMedia = true
+			content.FileBytes += len(part.Raw)
+			return
 		case "input_image":
 			countImage(part, fields["image_url"], "", tool, false, signed)
 			return

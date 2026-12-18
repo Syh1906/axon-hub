@@ -6,6 +6,8 @@
 
 同步上游时核对[实际模型与协议选择](../internal/server/orchestrator/channel_protocol.go)和[工具限制](../llm/conversion.go)。适用模型和排查步骤见 [Codex 集成指南](zh/guides/codex-integration.md#原生工具调用与选路)。
 
+- [Claude Code 工具搜索和媒体输入](zh/guides/codex-integration.md#claude-code-工具搜索和媒体输入)默认关闭。同步时核对渠道转换选项、全局暂停、GraphQL 回读和文件接口的独立认证。用 `TestClientSearchBridge`、`TestNativeMediaContinuation`、`TestNativeMediaGrant` 检查延迟定义、父响应和最终文件来源。标准 API Key 渠道的原生文件授权同时绑定 `upstream_ref` 与 `key_ref`。
+- [本地 MP4 读取](../internal/server/orchestrator/video_read.go)复用单次请求和逐轮执行。用 `TestVideoReadGateway` 检查上传次数、逐轮费用、Key 配额、错误后的清理及停用行为。文件只在[实例内存](../internal/server/videoread/store.go)暂存，远端会话与远端文件的生命周期不同。用 `TestVideoReadFilterBeforeRetryLimit` 和 `TestChannelResolver_CodexVideoReadEligible` 核对调度和弹窗使用同一套渠道资格判断。
 - 内置 [0.177.3 快照清单](../internal/server/biz/codexdata/manifest.json)与 Codex 缺省出站版本同步更新。用 `TestCodexSnapshotsBundledAndArchive` 和 `TestCodexAstraCapabilitiesFollowVisibleRoutes` 检查客户端版本、混合渠道和旧快照回退。
 - 用 `TestStandaloneContextRoundTrip`、`TestResponsesWebSocketWarmupReturnsIDAndMergesContinuation` 和 `TestRestoredRequestKeepsOnlyHistoryMessages` 核对独立通知、声明 ID 和恢复后的消息边界。
 - 用 `TestCodexOfficialAddressSelection` 核对渠道基础地址、旧版别名与实际出口。用 `TestCodexAstraEffortsMatchDispatch` 和 `TestResponsesReasoningFinalOverrides` 核对渠道映射后的档位与最终正文。

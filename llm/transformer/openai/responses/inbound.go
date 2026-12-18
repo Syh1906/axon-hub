@@ -120,6 +120,10 @@ func decodeRequest(body []byte, req *inboundRequest) (*llm.Request, error) {
 	if err != nil {
 		return nil, err
 	}
+	converted.ResponsesMedia, err = inspectMedia(req.Input, req.Tools, lo.FromPtr(req.PreviousResponseID) != "", false)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", transformer.ErrInvalidRequest, err)
+	}
 	if err := req.attachExtensions(converted, body); err != nil {
 		return nil, err
 	}
@@ -563,7 +567,8 @@ func collectToolCallOutputs(items []Item, emitted []bool, from int, toolCalls []
 			return outputs, nil
 		}
 		switch item.Type {
-		case "tool_search_call", "tool_search_output", "configuration_update", "additional_tools", "agent_message", "item_reference":
+		case "tool_search_call", "tool_search_output", "configuration_update", "additional_tools", "agent_message", "item_reference",
+			"video_read_call", "video_read_call_output", "video_metadata_call", "video_metadata_call_output":
 			return outputs, nil
 		}
 		if item.Type != "function_call_output" && item.Type != "custom_tool_call_output" {
@@ -824,6 +829,8 @@ func convertContentItemToPart(item *Item) (*llm.MessageContentPart, error) {
 	}
 
 	switch item.Type {
+	case "input_audio", "input_video_reference":
+		return &llm.MessageContentPart{Type: item.Type, ResponsesMedia: item.Raw}, nil
 	case "input_text", "text", "output_text":
 		if item.Text != nil {
 			return &llm.MessageContentPart{

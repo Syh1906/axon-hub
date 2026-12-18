@@ -44,13 +44,14 @@ type responsesSessionKey struct {
 }
 
 type responsesSessionRecord struct {
-	input     []json.RawMessage
-	output    []json.RawMessage
-	sessionID string
-	updatedAt time.Time
-	size      int
-	complete  bool
-	origin    shared.ResponsesOrigin
+	input        []json.RawMessage
+	output       []json.RawMessage
+	sessionID    string
+	updatedAt    time.Time
+	size         int
+	complete     bool
+	origin       shared.ResponsesOrigin
+	pendingVideo bool
 }
 
 func newResponsesSessionStore(loaders ...responsesSessionLoadFunc) *responsesSessionStore {
@@ -205,6 +206,7 @@ func (s *responsesSessionStore) lookupOrLoad(ctx context.Context, responseID str
 	record.complete = true
 	if metadata != nil {
 		record.origin = metadata.origin
+		record.pendingVideo = metadata.pendingVideo
 		if metadata.sessionID != "" {
 			sessionID = metadata.sessionID
 		}
@@ -258,6 +260,10 @@ func decodeResponseSessionRecord(requestBody, responseBody []byte) (string, stri
 }
 
 func (s *responsesSessionStore) record(ctx context.Context, requestBody, responseBody []byte) {
+	s.recordCompletion(ctx, requestBody, responseBody, false)
+}
+
+func (s *responsesSessionStore) recordCompletion(ctx context.Context, requestBody, responseBody []byte, pendingVideo bool) {
 	if s.save != nil {
 		s.save(ctx, requestBody, responseBody)
 	}
@@ -292,6 +298,7 @@ func (s *responsesSessionStore) record(ctx context.Context, requestBody, respons
 	if attempt := shared.GetResponsesAttempt(ctx); attempt != nil {
 		record.origin = attempt.Origin()
 	}
+	record.pendingVideo = pendingVideo || responses.PendingClientVideo(responseBody)
 	record.sessionID, _ = shared.GetSessionID(ctx)
 	s.cacheRecord(ctx, id, record)
 }

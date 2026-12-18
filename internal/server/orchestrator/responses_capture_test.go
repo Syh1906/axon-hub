@@ -48,6 +48,26 @@ func TestResponsesNativeToolHistory(t *testing.T) {
 	}
 }
 
+func TestNativeMediaPendingCallSurvivesSnapshotEviction(t *testing.T) {
+	lane := shared.NewResponsesLane("video", shared.NewResponsesBudget(1))
+	defer lane.Close()
+	c := newResponsesContinuation(nil, []byte(`{"input":"first"}`))
+	c.lane, c.retain, c.complete = lane, true, true
+	c.capture.budget = lane.Budget()
+	c.capture.observe(&httpclient.StreamEvent{Data: []byte(`{"type":"response.output_item.done","output_index":0,"item":{"type":"video_metadata_call","call_id":"lookup","execution":"client","video_id":"clip","status":"completed"}}`)})
+	c.capture.observe(&httpclient.StreamEvent{Data: []byte(`{"type":"response.completed","response":{"id":"parent","status":"completed","output":[]}}`)})
+	ctx := shared.WithSessionScope(t.Context(), "scope")
+	c.accept(shared.WithResponsesLane(ctx, lane))
+	require.Nil(t, lane.Record().Snapshot)
+	require.True(t, lane.Record().PendingVideo)
+	store := newResponsesSessionStore()
+	store.record(ctx, []byte(`{"previous_response_id":"unavailable"}`), []byte(`{"id":"parent","status":"completed","output":[{"type":"video_metadata_call","call_id":"lookup","execution":"client","video_id":"clip","status":"completed"}]}`))
+	parent := store.lookup(ctx, "parent")
+	require.NotNil(t, parent)
+	require.False(t, parent.complete)
+	require.True(t, parent.pendingVideo)
+}
+
 func TestResponsesSparseTerminalKeepsCompletedToolInHistory(t *testing.T) {
 	lane := shared.NewResponsesLane("sparse", shared.NewResponsesBudget(4096))
 	defer lane.Close()

@@ -367,6 +367,11 @@ export const reasoningEffortMappingSchema = z.object({
 export type ReasoningEffortMapping = z.infer<typeof reasoningEffortMappingSchema>;
 
 export const transformOptionsSchema = z.object({
+  codexToolSearch: z.boolean().optional(),
+  responsesAudio: z.boolean().optional(),
+  responsesClientVideo: z.boolean().optional(),
+  responsesHostedVideo: z.boolean().optional(),
+  codexVideoRead: z.boolean().nullish(),
   codexPageContextCompatibility: z.boolean().optional(),
   forceArrayInstructions: z.boolean().optional(),
   forceArrayInputs: z.boolean().optional(),
@@ -669,6 +674,7 @@ export const channelSchema = z.object({
   type: channelTypeSchema,
   baseURL: z.string(),
   websiteURL: z.string().nullable().optional(),
+  codexVideoReadEligible: z.boolean().optional(),
   name: z.string(),
   status: channelStatusSchema,
   policies: channelPoliciesSchema.optional().nullable(),

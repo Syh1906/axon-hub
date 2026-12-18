@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"sync/atomic"
@@ -166,12 +167,16 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawRequest(ctx context.Con
 			return nil, continuationRouteError("continuation_upstream_changed", "原历史使用的上游地址或账号已改变，请恢复原上游身份后继续会话。")
 		}
 	}
+	recorded := *request
+	if state.video != nil {
+		recorded.JSONBody = fmt.Appendf(nil, `{"type":"video_read","bytes":%d,"redacted":true}`, len(request.Body))
+	}
 	requestExec, err := state.RequestService.CreateRequestExecution(
 		ctx,
 		channel,
 		entry.ActualModel,
 		state.Request,
-		*request,
+		recorded,
 		format,
 		state.PassThroughApplied,
 		m.cacheSample,
@@ -371,6 +376,9 @@ func (m *persistRequestExecutionMiddleware) OnOutboundLlmResponse(ctx context.Co
 	)
 	if err != nil {
 		log.Warn(persistCtx, "Failed to update request execution status to completed", log.Cause(err))
+		if state.video != nil {
+			state.ResponseTerminalError = fmt.Errorf("finalize video inference: %w", err)
+		}
 	}
 
 	return llmResp, nil
@@ -396,7 +404,7 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawError(ctx context.Conte
 	channel := m.outbound.GetCurrentChannel()
 	if channel != nil {
 		logFields := []log.Field{
-			log.Cause(err),
+			log.String("error", ExtractErrorMessage(err)),
 			log.Int("channel_id", channel.ID),
 			log.String("channel_name", channel.Name),
 		}
@@ -404,7 +412,7 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawError(ctx context.Conte
 			logFields = append(logFields, log.String("model_id", modelID))
 		}
 		// Add response body for HTTP errors to help debug 400 errors (sanitized for PII)
-		if httpErr, ok := xerrors.As[*httpclient.Error](err); ok && len(httpErr.Body) > 0 {
+		if httpErr, ok := xerrors.As[*httpclient.Error](err); ok && m.outbound.media.Feature() == "" && len(httpErr.Body) > 0 {
 			sanitizedBody := sanitizeResponseBody(httpErr.Body, 1024)
 			logFields = append(logFields, log.ByteString("response_body", sanitizedBody))
 		}
@@ -506,6 +514,10 @@ func extractExecutionErrorInfo(err error, secret string) *biz.ExecutionErrorInfo
 
 // ExtractErrorMessage extracts HTTP error message from error.
 func ExtractErrorMessage(err error) string {
+	return redactDiagnosticMedia(extractErrorMessage(err))
+}
+
+func extractErrorMessage(err error) string {
 	httpErr, ok := xerrors.As[*httpclient.Error](err)
 	if !ok {
 		// Prefer the structured message over ResponseError.Error(), which also

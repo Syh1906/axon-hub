@@ -52,6 +52,20 @@ test('every settings selection block in channels.ts requests quotaRoutingMode', 
   );
 });
 
+test('转换选项保留媒体能力、显式关闭和全局继承', () => {
+  const fields = ['codexToolSearch', 'responsesAudio', 'responsesClientVideo', 'responsesHostedVideo', 'codexVideoRead'];
+  const blocks = extractSettingsBlocks().filter((block) => block.body.includes('transformOptions {'));
+  assert.ok(blocks.length > 0);
+  for (const { name, body } of blocks) {
+    for (const field of fields) assert.ok(body.includes(field), name + ' 缺少 ' + field);
+  }
+  for (const codexVideoRead of [false, true, null]) {
+    const transformOptions = { responsesAudio: true, codexVideoRead };
+    const settings = mergeChannelSettingsForUpdate({ transformOptions }, { forceStream: false });
+    assert.deepEqual(settings.transformOptions, transformOptions);
+  }
+});
+
 test('渠道请求设置的读写返回都包含模式覆写', () => {
   const blocks = extractSettingsBlocks().filter((block) => /\ballowImageGenerationTool\b/.test(block.body));
   assert.ok(blocks.length > 0);

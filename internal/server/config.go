@@ -9,6 +9,7 @@ import (
 
 	"github.com/looplj/axonhub/internal/server/api"
 	"github.com/looplj/axonhub/internal/server/safeguards"
+	"github.com/looplj/axonhub/internal/server/videoread"
 	"github.com/looplj/axonhub/internal/tracing"
 )
 
@@ -79,6 +80,7 @@ func (m *MemorySize) UnmarshalText(text []byte) error {
 }
 
 type Config struct {
+	ResponsesFileGrants []videoread.Grant     `conf:"responses_file_grants" yaml:"responses_file_grants" json:"responses_file_grants"`
 	GeminiExplicitCache api.GeminiCacheConfig `conf:"gemini_explicit_cache" yaml:"gemini_explicit_cache" json:"gemini_explicit_cache"`
 	Host                string                `conf:"host" yaml:"host" json:"host"`
 	Port                int                   `conf:"port" yaml:"port" json:"port"`

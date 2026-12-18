@@ -909,12 +909,10 @@ func (s *anthropicInboundStream) Next() bool {
 				// Initialize tool call if it doesn't exist
 				if _, ok := s.toolCalls[toolCallIndex]; !ok {
 					// Start a new tool use block, we should stop the previous tool use block
-					if toolCallIndex > 0 {
-						if s.hasToolContentStarted {
-							if err := s.closeToolBlock(); err != nil {
-								s.err = fmt.Errorf("failed to close previous tool block: %w", err)
-								return false
-							}
+					if s.hasToolContentStarted {
+						if err := s.closeToolBlock(); err != nil {
+							s.err = fmt.Errorf("failed to close previous tool block: %w", err)
+							return false
 						}
 					}
 

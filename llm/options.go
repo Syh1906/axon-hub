@@ -1,6 +1,8 @@
 package llm
 
 type TransformOptions struct {
+	CodexToolSearch bool `json:"-"`
+
 	// ArrayInstructions specifies whether the system instructions is an array.
 	ArrayInstructions *bool `json:"array_instructions,omitempty"`
 

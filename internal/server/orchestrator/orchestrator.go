@@ -16,6 +16,7 @@ import (
 	"github.com/looplj/axonhub/internal/pkg/xcontext"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/events"
+	"github.com/looplj/axonhub/internal/server/videoread"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
@@ -126,6 +127,8 @@ func NewChatCompletionOrchestrator(
 }
 
 type ChatCompletionOrchestrator struct {
+	FileGrants         []videoread.Grant
+	VideoFiles         *videoread.Store
 	geminiHistory      *geminiHistory
 	compactionCooldown *compactionCooldown
 	firstContentRoutes *firstContentRoutes
@@ -277,6 +280,7 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 	}
 
 	state := &PersistenceState{
+		fileGrants:            processor.FileGrants,
 		routeHistory:          processor.firstContentRoutes,
 		routeLimiter:          processor.channelLimiterManager,
 		titleTask:             isCodexTitleRequest(request),
@@ -392,7 +396,7 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 	preparing = true
 	prepared, err := pipe.Prepare(ctx, request)
 	var result *pipeline.Result
-	if err == nil && canHedgeTitle(ctx, state, prepared, retryPolicy) {
+	if err == nil && prepared.ResponsesMedia.Feature() == "" && canHedgeTitle(ctx, state, prepared, retryPolicy) {
 		outcome := processor.raceTitle(ctx, state, prepared, pipe, outbound, healthGateTracker, retryPolicy, hedgeDelay)
 		state, outbound, healthGateTracker, ctx = outcome.state, outcome.outbound, outcome.tracker, outcome.ctx
 		result, err = outcome.result, outcome.err
@@ -419,6 +423,19 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 			}
 		} else if outcome.lifecycle != nil {
 			outcome.lifecycle.Close()
+		}
+	} else if err == nil && prepared.ResponsesMedia.LocalVideo {
+		var video *videoRequest
+		video, err = processor.startVideo(ctx, state, prepared)
+		if err == nil {
+			defer video.close(ctx)
+			state.video = video
+			state.ResponsesContinuation = nil
+			continuation = nil
+			preparedResponsesBody = nil
+			result, err = pipe.ProcessPrepared(ctx, prepared, pipeline.WithNextRound(outbound.nextVideoRound))
+		} else {
+			pipe.DiscardPrepared()
 		}
 	} else if err == nil {
 		result, err = pipe.ProcessPrepared(ctx, prepared)

@@ -17,6 +17,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestResponsesMediaDebugBody(t *testing.T) {
+	for _, body := range []string{
+		`{"input":[{"role":"user","content":[{"type":"input_\u0061udio","audio_url":"data:audio/wav;base64,YQ=="}]}]}`,
+		`{"input":[{"type":"video_read_call_output","output":{"frames":[{"image_url":"data:image/png;base64,abc"}]}}]}`,
+	} {
+		_, content := requestpayload.Inspect([]byte(body))
+		got := string(mediaDebugBody(content, []byte(body)))
+		require.Contains(t, got, "redacted")
+		require.NotContains(t, got, "base64")
+	}
+	text := []byte(`{"input":"explain video_read and input_audio"}`)
+	_, content := requestpayload.Inspect(text)
+	require.Equal(t, text, mediaDebugBody(content, text))
+}
+
 func TestImageWorkCooldownOnlyAfterCostlyMisses(t *testing.T) {
 	h := new(imageWorkHistory)
 	key := imageWorkClass{project: 1, channel: 2, size: 22, tool: true}

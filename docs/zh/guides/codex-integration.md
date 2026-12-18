@@ -337,6 +337,45 @@ HTTP 客户端将完整历史提交到 Responses WS 上游时，网关在同一�
 
 工具条目的 `id` 标识条目本身，`call_id` 用于配对调用和回执。客户端执行工具搜索时，请原样回传 `call_id`，在 `tool_search_output` 中保留 `status` 和工具定义数组。服务端搜索可以使用空的 `call_id`。如果分项事件与最终结果矛盾，或工具调用仍标为未完成，网关不会用这段输出自动展开续聊。此时请提供完整历史。
 
+### Claude Code 工具搜索和媒体输入
+
+在「渠道 → 转换选项 → Responses 工具与媒体」中按渠道启用。四项能力默认关闭，保存后对新请求生效。请先确认映射后的模型和上游账号支持对应功能。
+
+| 选项 | 网关行为 |
+| --- | --- |
+| Claude Code 工具搜索 | 对支持工具搜索的 Responses 模型，将 Messages 中的客户端 `ToolSearch` 映射为 `tool_search`。延迟工具只在客户端返回已授权的 `tool_reference` 后发送。强制选择未加载的函数时保留普通函数声明。 |
+| 原生音频输入 | 保留 `input_audio.audio_url` 中的内联音频或已授权的 `file_id`。不抓取远程 URL，不调用转写接口。 |
+| 客户端视频读取 | `input_video_reference` 和 `video_read` 均指定 `execution: client`。客户端保管原片，按相同的 `call_id` 返回元数据、帧或音频片段。 |
+| 上游托管视频读取 | 两处均指定 `execution: server`。网关转发已授权的上游文件引用，抽帧由上游完成。 |
+
+原生媒体目前只允许实际模型为 `gpt-6.3-astra` 及其日期快照的 Responses 端点。原生上游文件须由管理员在服务配置 `server.responses_file_grants` 列表中登记，重启加载。每条包含项目 ID `project`、用户 ID `user`、调用密钥的数字 ID `key_id`、渠道 ID `channel`、对应执行记录的上游标识 `upstream_ref` 和文件 ID 原文的 SHA-256 小写十六进制摘要 `file_sha256`。上游标识由[实际地址和账号信息](../../../internal/server/biz/responses_continuation_route.go)生成。缺少授权或来源不匹配时拒绝发送。调试正文只保存媒体请求摘要，续聊历史仍受会话存储策略约束。
+
+- 标准 API Key 渠道还须填写 `key_ref`，取自同一执行记录的上游密钥引用 `keyRef`。切换密钥后须重新授权。不要填写密钥原文。
+- OAuth 渠道省略 `key_ref`，网关使用上游账号标识核对授权。无法确认账号时拒绝发送。
+- 客户端视频回执须与父调用的类型、编号和时间范围相符。使用 compact 时，请在本次输入中提供配对的调用与回执。
+
+#### Codex OAuth 读取本地 MP4
+
+此功能独立于上游托管视频开关，默认关闭。全局默认值和紧急停用位于「渠道 → 设置 → Codex OAuth 视频读取」。每个直连 Codex OAuth 渠道绑定一个账号，可在转换选项选择继承、开启或关闭。紧急停用优先，阻止新上传和后续推理轮次，仍可删除文件。仅支持 HTTP 直连。仅配置 WebSocket、使用自定义代理、备用地址或改写请求头的渠道无法读取本地视频。
+
+1. 使用已认证的 API Key 向 `POST /v1/files` 提交 multipart 表单，包含 `purpose=user_data` 和一个 `file` 字段。只接收带视频轨的 MP4，最大 32 MiB。网关在本实例内存暂存 15 分钟，重启即失效。多实例部署需让上传、推理和删除落到相同实例。
+2. 使用同一项目、用户和 Key 调用非流式 `POST /v1/responses`。请求只包含一条带文字和本地文件引用的用户消息及一个服务端 `video_read` 工具。此路径不支持 WS、压缩请求、混合工具或音轨。下例中的模型名和文件 ID 请替换为实际值。
+
+```json
+{
+  "model": "gpt-6.3-astra",
+  "stream": false,
+  "input": [{"role":"user","content":[
+    {"type":"input_text","text":"概括画面中的动作。"},
+    {"type":"input_video_reference","execution":"server","file_id":"file-axon-video-example"}
+  ]}],
+  "tools": [{"type":"video_read","execution":"server"}]
+}
+```
+
+3. 通过首轮准入后，网关会将原片上传至 ChatGPT。同一外部请求复用一次上传，最多读 4 次、推理 5 轮。每次最多 12 帧，编码帧累计不超过 16 MiB。每轮使用当轮的价格和用量结算，中途失败保留已经发生的费用。每轮结束后，网关会在继续抽帧前检查调用密钥的次数、token 和费用配额。返回的 `usage` 汇总实际用量，启用费用回传后，`usage.cost` 为逐轮费用之和。
+4. 使用 `DELETE /v1/files/{file_id}` 清理本地副本。文件接口也支持 `/files` 前缀。网关会尝试结束远端读取会话。本地删除或过期不保证 ChatGPT 上的副本已经删除。
+
 ### 跨聊天投递与工具结果
 
 Codex 接收其他聊天主动投递的任务时，可以使用带 `id`、`namespace`、`name` 和 `output` 的独立工具输出。接收聊天没有发起对应工具调用时，这条输出没有 `call_id`；输出项自身的 `id` 不能用来代替调用编号。

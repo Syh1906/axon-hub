@@ -60,6 +60,11 @@ func (t *CompactInboundTransformer) TransformRequest(ctx context.Context, httpRe
 		return nil, fmt.Errorf("%w: model is required", transformer.ErrInvalidRequest)
 	}
 
+	// Compact 不恢复父响应，视频回执必须能在本次输入中找到对应调用。
+	media, err := inspectMedia(req.Input, nil, false, true)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", transformer.ErrInvalidRequest, err)
+	}
 	// Convert compact input to unified messages with flat function names.
 	inputMessages, err := convertCompactInputToMessages(&req.Input)
 	if err != nil {
@@ -67,11 +72,12 @@ func (t *CompactInboundTransformer) TransformRequest(ctx context.Context, httpRe
 	}
 
 	llmReq := &llm.Request{
-		Model:       req.Model,
-		Messages:    []llm.Message{},
-		RequestType: llm.RequestTypeCompact,
-		APIFormat:   llm.APIFormatOpenAIResponseCompact,
-		Stream:      lo.ToPtr(false),
+		Model:          req.Model,
+		ResponsesMedia: media,
+		Messages:       []llm.Message{},
+		RequestType:    llm.RequestTypeCompact,
+		APIFormat:      llm.APIFormatOpenAIResponseCompact,
+		Stream:         lo.ToPtr(false),
 		Compact: &llm.CompactRequest{
 			Input:          inputMessages,
 			Instructions:   req.Instructions,
@@ -92,7 +98,9 @@ func (t *CompactInboundTransformer) TransformRequest(ctx context.Context, httpRe
 	if len(items) > 0 || len(fields) > 0 {
 		ext := llm.EnsureOpenAIResponsesProviderExtensions(llmReq)
 		ext.Request = &llm.OpenAIResponsesRequestExtensions{RawInputItems: items, RawFields: fields}
-		recordAdditionalTools(ext.Request)
+		if err := recordAdditionalTools(ext.Request); err != nil {
+			return nil, err
+		}
 	}
 
 	return llmReq, nil
@@ -218,6 +226,10 @@ func convertCompactMessageToItems(msg llm.Message) []Item {
 
 	for _, part := range msg.Content.MultipleContent {
 		switch part.Type {
+		case "input_audio", "input_video_reference":
+			if len(part.ResponsesMedia) > 0 {
+				contentItems = append(contentItems, Item{Type: part.Type, Raw: part.ResponsesMedia})
+			}
 		case "text":
 			if part.Text != nil {
 				contentItems = append(contentItems, Item{

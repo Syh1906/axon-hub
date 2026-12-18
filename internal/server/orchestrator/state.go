@@ -7,6 +7,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/events"
+	"github.com/looplj/axonhub/internal/server/videoread"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 )
@@ -14,6 +15,8 @@ import (
 // PersistenceState holds shared state with channel management and retry capabilities.
 // TODO: move the dependencies out of the state to make it a real state.
 type PersistenceState struct {
+	fileGrants             []videoread.Grant
+	video                  *videoRequest
 	compactionTask         *compactionIdentity
 	compactionAttempt      *compactionDispatch
 	routeHistory           *firstContentRoutes

@@ -169,7 +169,7 @@ func loadResponsesContinuationOwner(ctx context.Context, c *responsesContinuatio
 	// For HTTP ingress the connection pool will check the scoped key, ID and
 	// generation before writing. Load archived bodies only if replay is needed.
 	if record := c.store.lookup(ctx, c.previous); record != nil && record.origin.Generation != 0 && record.origin.Format == string(llm.APIFormatOpenAIResponseWebSocket) && !record.complete {
-		return &shared.ResponsesRecord{ID: c.previous, Origin: record.origin}
+		return &shared.ResponsesRecord{ID: c.previous, Origin: record.origin, PendingVideo: record.pendingVideo}
 	}
 	record, err := c.store.lookupOrLoad(ctx, c.previous)
 	if err != nil {
@@ -178,7 +178,7 @@ func loadResponsesContinuationOwner(ctx context.Context, c *responsesContinuatio
 	if record == nil {
 		return nil
 	}
-	owner := &shared.ResponsesRecord{ID: c.previous, Origin: record.origin}
+	owner := &shared.ResponsesRecord{ID: c.previous, Origin: record.origin, PendingVideo: record.pendingVideo}
 	if record.complete {
 		owner.Snapshot = httpRecoverySnapshot(record)
 	}
@@ -279,10 +279,35 @@ func prepareResponsesAttempt(ctx context.Context, p *PersistentOutboundTransform
 	if err != nil {
 		return nil, err
 	}
+	if !c.complete && c.owner != nil && c.owner.PendingVideo && request.ResponsesMedia.VideoExecution != "client" {
+		return nil, fmt.Errorf("%w: missing client video result for parent call_id", transformer.ErrInvalidRequest)
+	}
+	if request.ResponsesMedia.Feature() != "" {
+		// HTTP 在选路之前展开历史，原始父 ID 仍约束媒体的来源。
+		if id, _ := ctx.Value(responsesPreviousIDContextKey{}).(string); id != "" && c.previous == "" {
+			if c.store != nil {
+				if prev := c.store.lookup(ctx, id); prev != nil && prev.origin.ChannelID != 0 {
+					c.owner = &shared.ResponsesRecord{ID: id, Origin: prev.origin}
+				}
+			}
+			if c.owner == nil && (!candidate.continuationStrict || candidate.continuationUpstreamRef == "") {
+				return nil, shared.ResponsesRecoveryError()
+			}
+		}
+		if c.previous != "" && c.owner == nil || c.owner != nil && (c.owner.Origin.ChannelID != origin.ChannelID || c.owner.Origin.Model != origin.Model) {
+			return nil, shared.ResponsesRecoveryError()
+		}
+		if !c.complete && c.owner != nil && c.owner.Snapshot == nil && request.ResponsesMedia.VideoExecution == "client" {
+			if err := c.loadHTTPSnapshot(ctx); err != nil {
+				return nil, err
+			}
+			c.parent = c.owner.Snapshot
+		}
+	}
 	if lane != nil && c.complete && c.owner != nil && c.owner.Snapshot != nil {
 		// Candidate selection already enforced model/project/key permissions.
 		// Only the verified, fully expanded request can release the old key binding.
-		candidate.continuationStrict = false
+		candidate.continuationStrict = request.ResponsesMedia.Feature() != ""
 		if credentialChanged {
 			lane.RetireLeases()
 		}
@@ -303,6 +328,7 @@ func prepareResponsesAttempt(ctx context.Context, p *PersistentOutboundTransform
 	cloned := *request
 	cloned.Messages = append(parsed.Messages, request.Messages...)
 	cloned.ProviderExtensions = parsed.ProviderExtensions
+	cloned.ResponsesMedia = parsed.ResponsesMedia
 	applyRecoveredReasoning(&cloned, parsed)
 	return &cloned, nil
 }
@@ -373,6 +399,9 @@ func verifyResponsesAttempt(p *PersistentOutboundTransformer) pipeline.Middlewar
 				if err != nil {
 					return nil, err
 				}
+				if err := p.restoreMedia(request.Body, body, c.owner.Snapshot); err != nil {
+					return nil, err
+				}
 				request.Body = body
 				c.complete, c.parent = true, c.owner.Snapshot
 				c.effective = body
@@ -380,7 +409,7 @@ func verifyResponsesAttempt(p *PersistentOutboundTransformer) pipeline.Middlewar
 					// Late recovery (after plugin/header overrides) must release
 					// the same old-ID binding as recovery during preparation.
 					// The execution gate still protects requests that retain an ID.
-					p.state.CurrentCandidate.continuationStrict = false
+					p.state.CurrentCandidate.continuationStrict = p.media.Feature() != ""
 				}
 			} else if c.firstOrigin != nil && !originMatches(*c.firstOrigin, origin) {
 				return nil, shared.ResponsesRecoveryError()
@@ -485,6 +514,14 @@ func (p *PersistentOutboundTransformer) restoreNativeContinuation(ctx context.Co
 	}
 	restored := *raw
 	restored.Body, restored.JSONBody = body, body
+	if err := p.restoreMedia(delta, body, record.Snapshot); err != nil {
+		return err
+	}
+	if p.media.Feature() != "" {
+		if err := p.validateNativeMedia(&restored); err != nil {
+			return err
+		}
+	}
 	if !s.budgetUnreserved && s.APIKey != nil {
 		service := s.UsageLogService.BudgetService
 		estimate, quoteErr := service.Estimate(ctx, s.RequestExec, s.LlmRequest, &restored, estimatePromptTokens(s.LlmRequest))
@@ -505,7 +542,7 @@ func (p *PersistentOutboundTransformer) restoreNativeContinuation(ctx context.Co
 	raw.Body, raw.JSONBody = body, body
 	c.complete, c.parent = true, record.Snapshot
 	c.captureAttemptBody(neutral)
-	s.CurrentCandidate.continuationStrict = false
+	s.CurrentCandidate.continuationStrict = p.media.Feature() != ""
 	s.ExecutionTransport.mu.Lock()
 	s.ExecutionTransport.bytes = len(body)
 	s.ExecutionTransport.mu.Unlock()

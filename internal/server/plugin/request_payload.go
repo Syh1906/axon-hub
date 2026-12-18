@@ -6,6 +6,14 @@ import "github.com/looplj/axonhub/llm"
 // projection. JS never receives these buffers, so retain them without cloning.
 // This does not copy or isolate requests between upstream attempts.
 func preserveRequestPayload(dst, src *llm.Request) {
+	if src.ResponsesMedia.Feature() != "" {
+		dst.ResponsesMedia = src.ResponsesMedia
+		for i, msg := range src.Messages {
+			for j, part := range msg.Content.MultipleContent {
+				dst.Messages[i].Content.MultipleContent[j].ResponsesMedia = part.ResponsesMedia
+			}
+		}
+	}
 	if src.Image != nil {
 		if dst.Image == nil {
 			dst.Image = &llm.ImageRequest{}
@@ -40,4 +48,22 @@ func preserveRequestPayload(dst, src *llm.Request) {
 		}
 		dst.Decisions.Body = src.Decisions.Body
 	}
+}
+
+func sameMediaLayout(before, after []llm.Message) bool {
+	if len(before) != len(after) {
+		return false
+	}
+	for i, msg := range before {
+		a, b := msg.Content.MultipleContent, after[i].Content.MultipleContent
+		if msg.Role != after[i].Role || len(a) != len(b) {
+			return false
+		}
+		for j := range a {
+			if a[j].Type != b[j].Type {
+				return false
+			}
+		}
+	}
+	return true
 }

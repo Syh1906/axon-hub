@@ -240,6 +240,7 @@ func SetupRoutes(server *Server, handlers Handlers, client *ent.Client, services
 	})
 
 	registerCodexRoutes(server, handlers, services)
+	handlers.OpenAI.SetResponsesFileGrants(server.Config.ResponsesFileGrants)
 
 	apiMiddlewares := []gin.HandlerFunc{
 		middleware.WithIPBlocklist(services.SystemService),
@@ -249,6 +250,15 @@ func SetupRoutes(server *Server, handlers Handlers, client *ent.Client, services
 	apiGroup := server.Group("/", append([]gin.HandlerFunc{
 		middleware.WithTimeout(server.Config.LLMRequestTimeout),
 	}, apiMiddlewares...)...)
+
+	// 文件通过 multipart.Reader 直接读取，不进入推理正文缓存和追踪。
+	files := server.Group("/", middleware.WithTimeout(server.Config.LLMRequestTimeout),
+		middleware.WithIPBlocklist(services.SystemService), middleware.WithStrictAPIKeyConfig(services.AuthService, nil),
+		middleware.WithSource(request.SourceAPI), middleware.RequireInferenceScope)
+	for _, path := range []string{"/files", "/v1/files"} {
+		files.POST(path, handlers.OpenAI.UploadVideoFile)
+		files.DELETE(path+"/:file_id", handlers.OpenAI.DeleteVideoFile)
+	}
 
 	// WebSocket mode owns a long-lived connection and applies its processing
 	// timeout per response.create event, so it must not inherit the ordinary

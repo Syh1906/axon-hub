@@ -478,6 +478,7 @@ type ComplexityRoot struct {
 		BaseURL                 func(childComplexity int) int
 		ChannelModelPrices      func(childComplexity int) int
 		ChannelProbes           func(childComplexity int) int
+		CodexVideoReadEligible  func(childComplexity int) int
 		CreatedAt               func(childComplexity int) int
 		Credentials             func(childComplexity int) int
 		DefaultEndpoints        func(childComplexity int) int
@@ -3276,10 +3277,12 @@ type ComplexityRoot struct {
 	}
 
 	SystemChannelSettings struct {
-		AutoSync         func(childComplexity int) int
-		Probe            func(childComplexity int) int
-		TestSystemPrompt func(childComplexity int) int
-		TestUserPrompt   func(childComplexity int) int
+		AutoSync                func(childComplexity int) int
+		CodexVideoRead          func(childComplexity int) int
+		CodexVideoReadSuspended func(childComplexity int) int
+		Probe                   func(childComplexity int) int
+		TestSystemPrompt        func(childComplexity int) int
+		TestUserPrompt          func(childComplexity int) int
 	}
 
 	SystemConnection struct {
@@ -3466,10 +3469,15 @@ type ComplexityRoot struct {
 
 	TransformOptions struct {
 		CodexPageContextCompatibility  func(childComplexity int) int
+		CodexToolSearch                func(childComplexity int) int
+		CodexVideoRead                 func(childComplexity int) int
 		ForceArrayInputs               func(childComplexity int) int
 		ForceArrayInstructions         func(childComplexity int) int
 		ReasoningEffortMapping         func(childComplexity int) int
 		ReplaceDeveloperRoleWithSystem func(childComplexity int) int
+		ResponsesAudio                 func(childComplexity int) int
+		ResponsesClientVideo           func(childComplexity int) int
+		ResponsesHostedVideo           func(childComplexity int) int
 	}
 
 	TriggerBackupPayload struct {
@@ -3767,6 +3775,7 @@ type ChannelResolver interface {
 	Settings(ctx context.Context, obj *ent.Channel) (*objects.ChannelSettings, error)
 
 	ProviderQuotaStatus(ctx context.Context, obj *ent.Channel) (*ent.ProviderQuotaStatus, error)
+	CodexVideoReadEligible(ctx context.Context, obj *ent.Channel) (bool, error)
 	DefaultEndpoints(ctx context.Context, obj *ent.Channel) ([]*objects.ChannelEndpoint, error)
 	AllModelEntries(ctx context.Context, obj *ent.Channel) ([]*biz.ChannelModelEntry, error)
 	Credentials(ctx context.Context, obj *ent.Channel) (*objects.ChannelCredentials, error)
@@ -5788,6 +5797,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Channel.ChannelProbes(childComplexity), true
+	case "Channel.codexVideoReadEligible":
+		if e.complexity.Channel.CodexVideoReadEligible == nil {
+			break
+		}
+
+		return e.complexity.Channel.CodexVideoReadEligible(childComplexity), true
 	case "Channel.createdAt":
 		if e.complexity.Channel.CreatedAt == nil {
 			break
@@ -18925,6 +18940,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.SystemChannelSettings.AutoSync(childComplexity), true
+	case "SystemChannelSettings.codexVideoRead":
+		if e.complexity.SystemChannelSettings.CodexVideoRead == nil {
+			break
+		}
+
+		return e.complexity.SystemChannelSettings.CodexVideoRead(childComplexity), true
+	case "SystemChannelSettings.codexVideoReadSuspended":
+		if e.complexity.SystemChannelSettings.CodexVideoReadSuspended == nil {
+			break
+		}
+
+		return e.complexity.SystemChannelSettings.CodexVideoReadSuspended(childComplexity), true
 	case "SystemChannelSettings.probe":
 		if e.complexity.SystemChannelSettings.Probe == nil {
 			break
@@ -19661,6 +19688,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.TransformOptions.CodexPageContextCompatibility(childComplexity), true
+	case "TransformOptions.codexToolSearch":
+		if e.complexity.TransformOptions.CodexToolSearch == nil {
+			break
+		}
+
+		return e.complexity.TransformOptions.CodexToolSearch(childComplexity), true
+	case "TransformOptions.codexVideoRead":
+		if e.complexity.TransformOptions.CodexVideoRead == nil {
+			break
+		}
+
+		return e.complexity.TransformOptions.CodexVideoRead(childComplexity), true
 	case "TransformOptions.forceArrayInputs":
 		if e.complexity.TransformOptions.ForceArrayInputs == nil {
 			break
@@ -19685,6 +19724,24 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.TransformOptions.ReplaceDeveloperRoleWithSystem(childComplexity), true
+	case "TransformOptions.responsesAudio":
+		if e.complexity.TransformOptions.ResponsesAudio == nil {
+			break
+		}
+
+		return e.complexity.TransformOptions.ResponsesAudio(childComplexity), true
+	case "TransformOptions.responsesClientVideo":
+		if e.complexity.TransformOptions.ResponsesClientVideo == nil {
+			break
+		}
+
+		return e.complexity.TransformOptions.ResponsesClientVideo(childComplexity), true
+	case "TransformOptions.responsesHostedVideo":
+		if e.complexity.TransformOptions.ResponsesHostedVideo == nil {
+			break
+		}
+
+		return e.complexity.TransformOptions.ResponsesHostedVideo(childComplexity), true
 
 	case "TriggerBackupPayload.message":
 		if e.complexity.TriggerBackupPayload.Message == nil {
@@ -31273,6 +31330,8 @@ func (ec *executionContext) fieldContext_ApplyChannelOverrideTemplatePayload_cha
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -33404,6 +33463,8 @@ func (ec *executionContext) fieldContext_BulkImportChannelsResult_channels(_ con
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -33563,6 +33624,8 @@ func (ec *executionContext) fieldContext_BulkUpdateChannelAutoDisablePayload_cha
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -33722,6 +33785,8 @@ func (ec *executionContext) fieldContext_BulkUpdateChannelOrderingResult_channel
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -34822,6 +34887,35 @@ func (ec *executionContext) fieldContext_Channel_providerQuotaStatus(_ context.C
 	return fc, nil
 }
 
+func (ec *executionContext) _Channel_codexVideoReadEligible(ctx context.Context, field graphql.CollectedField, obj *ent.Channel) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Channel_codexVideoReadEligible,
+		func(ctx context.Context) (any, error) {
+			return ec.resolvers.Channel().CodexVideoReadEligible(ctx, obj)
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Channel_codexVideoReadEligible(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Channel",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Channel_defaultEndpoints(ctx context.Context, field graphql.CollectedField, obj *ent.Channel) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -35750,6 +35844,8 @@ func (ec *executionContext) fieldContext_ChannelEdge_node(_ context.Context, fie
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -37246,6 +37342,8 @@ func (ec *executionContext) fieldContext_ChannelModelPrice_channel(_ context.Con
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -39334,6 +39432,8 @@ func (ec *executionContext) fieldContext_ChannelProbe_channel(_ context.Context,
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -40867,6 +40967,16 @@ func (ec *executionContext) fieldContext_ChannelSettings_transformOptions(_ cont
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "codexVideoRead":
+				return ec.fieldContext_TransformOptions_codexVideoRead(ctx, field)
+			case "codexToolSearch":
+				return ec.fieldContext_TransformOptions_codexToolSearch(ctx, field)
+			case "responsesAudio":
+				return ec.fieldContext_TransformOptions_responsesAudio(ctx, field)
+			case "responsesClientVideo":
+				return ec.fieldContext_TransformOptions_responsesClientVideo(ctx, field)
+			case "responsesHostedVideo":
+				return ec.fieldContext_TransformOptions_responsesHostedVideo(ctx, field)
 			case "codexPageContextCompatibility":
 				return ec.fieldContext_TransformOptions_codexPageContextCompatibility(ctx, field)
 			case "forceArrayInstructions":
@@ -45731,6 +45841,8 @@ func (ec *executionContext) fieldContext_ClearChannelOverrideTemplatesPayload_ch
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -58773,6 +58885,8 @@ func (ec *executionContext) fieldContext_ModelChannelConnection_channel(_ contex
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -60616,6 +60730,8 @@ func (ec *executionContext) fieldContext_Mutation_createChannel(ctx context.Cont
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -60729,6 +60845,8 @@ func (ec *executionContext) fieldContext_Mutation_duplicateChannel(ctx context.C
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -60842,6 +60960,8 @@ func (ec *executionContext) fieldContext_Mutation_bulkCreateChannels(ctx context
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -60955,6 +61075,8 @@ func (ec *executionContext) fieldContext_Mutation_updateChannel(ctx context.Cont
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -61068,6 +61190,8 @@ func (ec *executionContext) fieldContext_Mutation_updateChannelSettings(ctx cont
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -61181,6 +61305,8 @@ func (ec *executionContext) fieldContext_Mutation_saveChannelEndpoints(ctx conte
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -61339,6 +61465,8 @@ func (ec *executionContext) fieldContext_Mutation_updateChannelStatus(ctx contex
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -67295,6 +67423,8 @@ func (ec *executionContext) fieldContext_Mutation_updateChannelPriorities(ctx co
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -67408,6 +67538,8 @@ func (ec *executionContext) fieldContext_Mutation_updateChannelTagPriorities(ctx
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -78637,6 +78769,8 @@ func (ec *executionContext) fieldContext_ProviderQuotaStatus_channel(_ context.C
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -80319,6 +80453,8 @@ func (ec *executionContext) fieldContext_Query_allChannelSummarys(ctx context.Co
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -82512,6 +82648,10 @@ func (ec *executionContext) fieldContext_Query_systemChannelSettings(_ context.C
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "codexVideoRead":
+				return ec.fieldContext_SystemChannelSettings_codexVideoRead(ctx, field)
+			case "codexVideoReadSuspended":
+				return ec.fieldContext_SystemChannelSettings_codexVideoReadSuspended(ctx, field)
 			case "probe":
 				return ec.fieldContext_SystemChannelSettings_probe(ctx, field)
 			case "autoSync":
@@ -87670,6 +87810,8 @@ func (ec *executionContext) fieldContext_Request_channel(_ context.Context, fiel
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -89894,6 +90036,8 @@ func (ec *executionContext) fieldContext_RequestExecution_channel(_ context.Cont
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -91872,6 +92016,8 @@ func (ec *executionContext) fieldContext_RequestSessionExecution_channel(_ conte
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -101924,6 +102070,64 @@ func (ec *executionContext) fieldContext_System_value(_ context.Context, field g
 	return fc, nil
 }
 
+func (ec *executionContext) _SystemChannelSettings_codexVideoRead(ctx context.Context, field graphql.CollectedField, obj *biz.SystemChannelSettings) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_SystemChannelSettings_codexVideoRead,
+		func(ctx context.Context) (any, error) {
+			return obj.CodexVideoRead, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_SystemChannelSettings_codexVideoRead(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "SystemChannelSettings",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _SystemChannelSettings_codexVideoReadSuspended(ctx context.Context, field graphql.CollectedField, obj *biz.SystemChannelSettings) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_SystemChannelSettings_codexVideoReadSuspended,
+		func(ctx context.Context) (any, error) {
+			return obj.CodexVideoReadSuspended, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_SystemChannelSettings_codexVideoReadSuspended(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "SystemChannelSettings",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _SystemChannelSettings_probe(ctx context.Context, field graphql.CollectedField, obj *biz.SystemChannelSettings) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -105655,6 +105859,151 @@ func (ec *executionContext) fieldContext_TraceEdge_cursor(_ context.Context, fie
 	return fc, nil
 }
 
+func (ec *executionContext) _TransformOptions_codexVideoRead(ctx context.Context, field graphql.CollectedField, obj *objects.TransformOptions) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_TransformOptions_codexVideoRead,
+		func(ctx context.Context) (any, error) {
+			return obj.CodexVideoRead, nil
+		},
+		nil,
+		ec.marshalOBoolean2ᚖbool,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_TransformOptions_codexVideoRead(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TransformOptions",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _TransformOptions_codexToolSearch(ctx context.Context, field graphql.CollectedField, obj *objects.TransformOptions) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_TransformOptions_codexToolSearch,
+		func(ctx context.Context) (any, error) {
+			return obj.CodexToolSearch, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_TransformOptions_codexToolSearch(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TransformOptions",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _TransformOptions_responsesAudio(ctx context.Context, field graphql.CollectedField, obj *objects.TransformOptions) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_TransformOptions_responsesAudio,
+		func(ctx context.Context) (any, error) {
+			return obj.ResponsesAudio, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_TransformOptions_responsesAudio(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TransformOptions",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _TransformOptions_responsesClientVideo(ctx context.Context, field graphql.CollectedField, obj *objects.TransformOptions) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_TransformOptions_responsesClientVideo,
+		func(ctx context.Context) (any, error) {
+			return obj.ResponsesClientVideo, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_TransformOptions_responsesClientVideo(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TransformOptions",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _TransformOptions_responsesHostedVideo(ctx context.Context, field graphql.CollectedField, obj *objects.TransformOptions) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_TransformOptions_responsesHostedVideo,
+		func(ctx context.Context) (any, error) {
+			return obj.ResponsesHostedVideo, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_TransformOptions_responsesHostedVideo(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TransformOptions",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _TransformOptions_codexPageContextCompatibility(ctx context.Context, field graphql.CollectedField, obj *objects.TransformOptions) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -105944,6 +106293,8 @@ func (ec *executionContext) fieldContext_UnassociatedChannel_channel(_ context.C
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -108390,6 +108741,8 @@ func (ec *executionContext) fieldContext_UsageLog_channel(_ context.Context, fie
 				return ec.fieldContext_Channel_channelModelPrices(ctx, field)
 			case "providerQuotaStatus":
 				return ec.fieldContext_Channel_providerQuotaStatus(ctx, field)
+			case "codexVideoReadEligible":
+				return ec.fieldContext_Channel_codexVideoReadEligible(ctx, field)
 			case "defaultEndpoints":
 				return ec.fieldContext_Channel_defaultEndpoints(ctx, field)
 			case "allModelEntries":
@@ -137448,13 +137801,48 @@ func (ec *executionContext) unmarshalInputTransformOptionsInput(ctx context.Cont
 		asMap[k] = v
 	}
 
-	fieldsInOrder := [...]string{"codexPageContextCompatibility", "forceArrayInstructions", "forceArrayInputs", "replaceDeveloperRoleWithSystem", "reasoningEffortMapping"}
+	fieldsInOrder := [...]string{"codexVideoRead", "codexToolSearch", "responsesAudio", "responsesClientVideo", "responsesHostedVideo", "codexPageContextCompatibility", "forceArrayInstructions", "forceArrayInputs", "replaceDeveloperRoleWithSystem", "reasoningEffortMapping"}
 	for _, k := range fieldsInOrder {
 		v, ok := asMap[k]
 		if !ok {
 			continue
 		}
 		switch k {
+		case "codexVideoRead":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("codexVideoRead"))
+			data, err := ec.unmarshalOBoolean2ᚖbool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.CodexVideoRead = data
+		case "codexToolSearch":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("codexToolSearch"))
+			data, err := ec.unmarshalOBoolean2bool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.CodexToolSearch = data
+		case "responsesAudio":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("responsesAudio"))
+			data, err := ec.unmarshalOBoolean2bool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ResponsesAudio = data
+		case "responsesClientVideo":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("responsesClientVideo"))
+			data, err := ec.unmarshalOBoolean2bool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ResponsesClientVideo = data
+		case "responsesHostedVideo":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("responsesHostedVideo"))
+			data, err := ec.unmarshalOBoolean2bool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ResponsesHostedVideo = data
 		case "codexPageContextCompatibility":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("codexPageContextCompatibility"))
 			data, err := ec.unmarshalOBoolean2bool(ctx, v)
@@ -140012,13 +140400,27 @@ func (ec *executionContext) unmarshalInputUpdateSystemChannelSettingsInput(ctx c
 		asMap[k] = v
 	}
 
-	fieldsInOrder := [...]string{"probe", "autoSync", "testSystemPrompt", "testUserPrompt"}
+	fieldsInOrder := [...]string{"codexVideoRead", "codexVideoReadSuspended", "probe", "autoSync", "testSystemPrompt", "testUserPrompt"}
 	for _, k := range fieldsInOrder {
 		v, ok := asMap[k]
 		if !ok {
 			continue
 		}
 		switch k {
+		case "codexVideoRead":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("codexVideoRead"))
+			data, err := ec.unmarshalOBoolean2ᚖbool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.CodexVideoRead = data
+		case "codexVideoReadSuspended":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("codexVideoReadSuspended"))
+			data, err := ec.unmarshalOBoolean2ᚖbool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.CodexVideoReadSuspended = data
 		case "probe":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("probe"))
 			data, err := ec.unmarshalOUpdateChannelProbeSettingInput2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐChannelProbeSetting(ctx, v)
@@ -147831,6 +148233,42 @@ func (ec *executionContext) _Channel(ctx context.Context, sel ast.SelectionSet, 
 					}
 				}()
 				res = ec._Channel_providerQuotaStatus(ctx, field, obj)
+				return res
+			}
+
+			if field.Deferrable != nil {
+				dfs, ok := deferred[field.Deferrable.Label]
+				di := 0
+				if ok {
+					dfs.AddField(field)
+					di = len(dfs.Values) - 1
+				} else {
+					dfs = graphql.NewFieldSet([]graphql.CollectedField{field})
+					deferred[field.Deferrable.Label] = dfs
+				}
+				dfs.Concurrently(di, func(ctx context.Context) graphql.Marshaler {
+					return innerFunc(ctx, dfs)
+				})
+
+				// don't run the out.Concurrently() call below
+				out.Values[i] = graphql.Null
+				continue
+			}
+
+			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return innerFunc(ctx, out) })
+		case "codexVideoReadEligible":
+			field := field
+
+			innerFunc := func(ctx context.Context, fs *graphql.FieldSet) (res graphql.Marshaler) {
+				defer func() {
+					if r := recover(); r != nil {
+						ec.Error(ctx, ec.Recover(ctx, r))
+					}
+				}()
+				res = ec._Channel_codexVideoReadEligible(ctx, field, obj)
+				if res == graphql.Null {
+					atomic.AddUint32(&fs.Invalids, 1)
+				}
 				return res
 			}
 
@@ -171878,6 +172316,16 @@ func (ec *executionContext) _SystemChannelSettings(ctx context.Context, sel ast.
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("SystemChannelSettings")
+		case "codexVideoRead":
+			out.Values[i] = ec._SystemChannelSettings_codexVideoRead(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "codexVideoReadSuspended":
+			out.Values[i] = ec._SystemChannelSettings_codexVideoReadSuspended(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "probe":
 			out.Values[i] = ec._SystemChannelSettings_probe(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -173771,6 +174219,28 @@ func (ec *executionContext) _TransformOptions(ctx context.Context, sel ast.Selec
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("TransformOptions")
+		case "codexVideoRead":
+			out.Values[i] = ec._TransformOptions_codexVideoRead(ctx, field, obj)
+		case "codexToolSearch":
+			out.Values[i] = ec._TransformOptions_codexToolSearch(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "responsesAudio":
+			out.Values[i] = ec._TransformOptions_responsesAudio(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "responsesClientVideo":
+			out.Values[i] = ec._TransformOptions_responsesClientVideo(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "responsesHostedVideo":
+			out.Values[i] = ec._TransformOptions_responsesHostedVideo(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "codexPageContextCompatibility":
 			out.Values[i] = ec._TransformOptions_codexPageContextCompatibility(ctx, field, obj)
 			if out.Values[i] == graphql.Null {

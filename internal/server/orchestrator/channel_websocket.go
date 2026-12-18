@@ -159,6 +159,11 @@ func (p *PersistentOutboundTransformer) selectHTTPResponsesTransport(ctx context
 		}
 	}
 	ws := llm.APIFormatOpenAIResponseWebSocket
+	if req.ResponsesMedia.Feature() != "" {
+		mapped := *req
+		mapped.Model = entry.ActualModel
+		req = &mapped
+	}
 	if c.Channel.Outbounds[string(ws)] == nil || channelProtocolRejection(c.Channel, req, ws) != "" {
 		return
 	}
@@ -304,6 +309,15 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 		PrepareResponsesHTTP(*httpclient.Request) *httpclient.Request
 	}); ok {
 		policy.PrepareHTTP = target.PrepareResponsesHTTP
+	}
+	if p.media.Feature() != "" {
+		httpURL := p.responsesHTTPURL()
+		if httpURL != "" && biz.ResponsesUpstreamRef(httpURL, raw.Headers) != key.EndpointRef {
+			// 文件授权和会话来源按本次 WS 目标核对，不能改发到另一个地址。
+			policy.HTTPDisabled = true
+			policy.NativeOnly = true
+			return nil
+		}
 	}
 	if contexts.GetSourceOrDefault(ctx, request.SourceAPI) == request.SourceTest {
 		policy.HTTPURL = p.responsesHTTPURL()

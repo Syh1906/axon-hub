@@ -71,6 +71,13 @@ func selectCandidates(inbound *PersistentInboundTransformer, quotaProvider Provi
 			selector = WithAnthropicNativeToolsSelector(selector)
 		}
 
+		if llmRequest.ResponsesMedia.LocalVideo {
+			policy, err := inbound.state.ChannelService.SystemService.ChannelSetting(ctx)
+			if err != nil {
+				return nil, err
+			}
+			selector = &videoChannelSelector{CandidateSelector: selector, policy: policy}
+		}
 		selector = WithImageGenerationToolSelector(selector)
 		selector = WithStreamPolicySelector(selector)
 

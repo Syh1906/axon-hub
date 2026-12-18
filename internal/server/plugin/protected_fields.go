@@ -162,6 +162,12 @@ func (m *Manager) noteProtectedDrop(ctx context.Context, item *LoadedPlugin, hoo
 // protectedRequestFields preserves the transport selected by the API handler.
 func protectedRequestFields(before, after *llm.Request) []string {
 	var fields []string
+	if before.ResponsesMedia.Feature() != "" {
+		// 插件只能看到媒体块的位置和类型。消息结构变化后，原始媒体无法再可靠地对应到公开字段。
+		if !sameMediaLayout(before.Messages, after.Messages) {
+			fields = append(fields, "messages")
+		}
+	}
 	if !sameStreamShape(before.Stream, after.Stream) {
 		fields = append(fields, "stream")
 	}

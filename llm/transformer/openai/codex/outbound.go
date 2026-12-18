@@ -264,8 +264,10 @@ func (t *OutboundTransformer) TransformRequest(ctx context.Context, llmReq *llm.
 
 	reqCopy.Store = lo.ToPtr(false)
 
-	// Codex recommends parallel tool calls.
-	reqCopy.ParallelToolCalls = lo.ToPtr(true)
+	// 客户端搜索须遵守 Messages 显式指定的并行限制。
+	if reqCopy.ParallelToolCalls == nil || !reqCopy.UseClientToolSearch() {
+		reqCopy.ParallelToolCalls = lo.ToPtr(true)
+	}
 
 	if reqCopy.TransformerMetadata == nil {
 		reqCopy.TransformerMetadata = map[string]any{}

@@ -307,6 +307,8 @@ type ChannelModelAutoSyncSetting {
 }
 
 type SystemChannelSettings {
+  codexVideoRead: Boolean!
+  codexVideoReadSuspended: Boolean!
   probe: ChannelProbeSetting!
   autoSync: ChannelModelAutoSyncSetting!
   testSystemPrompt: String!
@@ -323,6 +325,8 @@ input UpdateChannelModelAutoSyncSettingInput {
 }
 
 input UpdateSystemChannelSettingsInput {
+  codexVideoRead: Boolean
+  codexVideoReadSuspended: Boolean
   probe: UpdateChannelProbeSettingInput
   autoSync: UpdateChannelModelAutoSyncSettingInput
   testSystemPrompt: String

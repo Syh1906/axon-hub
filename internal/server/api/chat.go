@@ -144,9 +144,9 @@ func (handlers *ChatCompletionHandlers) ChatCompletionWithRequest(c *gin.Context
 	}
 	if err != nil {
 		if errors.Is(err, biz.ErrRequestInterrupted) || isCanceledRequest(ctx, err) {
-			log.Info(ctx, "Chat request canceled", log.Cause(err))
+			log.Info(ctx, "Chat request canceled", log.String("error", orchestrator.ExtractErrorMessage(err)))
 		} else {
-			log.Error(ctx, "Error processing chat completion", log.Cause(err))
+			log.Error(ctx, "Error processing chat completion", log.String("error", orchestrator.ExtractErrorMessage(err)))
 		}
 
 		writeOrchestratorError(c, err, handlers.ChatCompletionOrchestrator)
@@ -198,7 +198,7 @@ func (handlers *ChatCompletionHandlers) ChatCompletionWithRequest(c *gin.Context
 				waiter.WaitForFinalization()
 			}
 			if err != nil {
-				logger.Error(ctx, "Error closing stream", log.Cause(err))
+				logger.Error(ctx, "Error closing stream", log.String("error", orchestrator.ExtractErrorMessage(err)))
 			}
 		}()
 
@@ -412,7 +412,7 @@ func writeSSEStreamWithoutHeartbeat(c *gin.Context, stream streams.Stream[*httpc
 
 			return
 		}
-		log.Debug(ctx, "write stream event", log.Any("event", cur))
+		log.Debug(ctx, "write stream event", log.Int("bytes", len(cur.Data)))
 	}
 }
 
@@ -528,7 +528,7 @@ func writeEncodedSSEStreamWithHeartbeat(
 
 				return
 			}
-			log.Debug(ctx, "write stream event", log.Any("event", cur))
+			log.Debug(ctx, "write stream event", log.Int("bytes", len(cur.Data)))
 
 			if timerC != nil {
 				resetTimer(timer, interval)
@@ -573,12 +573,12 @@ func writeSSEStreamEnd(
 	switch {
 	case terminalSeen:
 		if streamErr != nil && !errors.Is(streamErr, context.Canceled) {
-			log.Warn(ctx, "Stream error after terminal event was delivered, suppressing trailing error event", log.Cause(streamErr))
+			log.Warn(ctx, "Stream error after terminal event was delivered, suppressing trailing error event", log.String("error", orchestrator.ExtractErrorMessage(streamErr)))
 		}
 	case errors.Is(ctx.Err(), context.DeadlineExceeded) &&
 		(streamErr == nil || errors.Is(streamErr, context.Canceled) || errors.Is(streamErr, context.DeadlineExceeded)):
 		streamErr = ctx.Err()
-		log.Error(ctx, "Stream deadline exceeded", log.Cause(streamErr))
+		log.Error(ctx, "Stream deadline exceeded", log.String("error", orchestrator.ExtractErrorMessage(streamErr)))
 		if err := writeSSEErrorEvent(ctx, c.Writer, formatErr, streamErr); err != nil {
 			*clientDisconnected = true
 			log.Warn(ctx, "Failed to write SSE deadline error", log.Cause(err))
@@ -592,10 +592,10 @@ func writeSSEStreamEnd(
 			*clientDisconnected = true
 
 			if !errors.Is(streamErr, context.Canceled) {
-				log.Warn(ctx, "Stream error after client disconnected", log.Cause(streamErr))
+				log.Warn(ctx, "Stream error after client disconnected", log.String("error", orchestrator.ExtractErrorMessage(streamErr)))
 			}
 		} else {
-			log.Error(ctx, "Error in stream", log.Cause(streamErr))
+			log.Error(ctx, "Error in stream", log.String("error", orchestrator.ExtractErrorMessage(streamErr)))
 			if err := writeSSEErrorEvent(ctx, c.Writer, formatErr, streamErr); err != nil {
 				*clientDisconnected = true
 				log.Warn(ctx, "Failed to write SSE stream error", log.Cause(err))

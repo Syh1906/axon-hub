@@ -7,6 +7,7 @@ export const CREATE_CHANNEL_MUTATION = `
       updatedAt
       baseURL
       websiteURL
+      codexVideoReadEligible
       name
       status
       policies {
@@ -66,6 +67,11 @@ export const CREATE_CHANNEL_MUTATION = `
         }
         transformOptions {
           codexPageContextCompatibility
+          codexToolSearch
+          responsesAudio
+          responsesClientVideo
+          responsesHostedVideo
+          codexVideoRead
           forceArrayInstructions
           forceArrayInputs
           replaceDeveloperRoleWithSystem
@@ -131,6 +137,7 @@ export const DUPLICATE_CHANNEL_MUTATION = `
       updatedAt
       baseURL
       websiteURL
+      codexVideoReadEligible
       name
       status
       policies {
@@ -190,6 +197,11 @@ export const DUPLICATE_CHANNEL_MUTATION = `
         }
         transformOptions {
           codexPageContextCompatibility
+          codexToolSearch
+          responsesAudio
+          responsesClientVideo
+          responsesHostedVideo
+          codexVideoRead
           forceArrayInstructions
           forceArrayInputs
           replaceDeveloperRoleWithSystem
@@ -255,6 +267,7 @@ export const BULK_CREATE_CHANNELS_MUTATION = `
       updatedAt
       baseURL
       websiteURL
+      codexVideoReadEligible
       name
       status
       policies {
@@ -314,6 +327,11 @@ export const BULK_CREATE_CHANNELS_MUTATION = `
         }
         transformOptions {
           codexPageContextCompatibility
+          codexToolSearch
+          responsesAudio
+          responsesClientVideo
+          responsesHostedVideo
+          codexVideoRead
           forceArrayInstructions
           forceArrayInputs
           replaceDeveloperRoleWithSystem

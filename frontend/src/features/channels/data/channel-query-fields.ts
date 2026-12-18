@@ -5,6 +5,7 @@ export const CHANNEL_QUERY_FULL_NODE_SELECTION = `
           type
           baseURL
           websiteURL
+          codexVideoReadEligible
           name
           status
           policies {
@@ -94,6 +95,11 @@ export const CHANNEL_QUERY_FULL_NODE_SELECTION = `
             }
             transformOptions {
               codexPageContextCompatibility
+              codexToolSearch
+              responsesAudio
+              responsesClientVideo
+              responsesHostedVideo
+              codexVideoRead
               forceArrayInstructions
               forceArrayInputs
               replaceDeveloperRoleWithSystem
@@ -185,6 +191,7 @@ export const CHANNEL_QUERY_LIST_NODE_BASE_SELECTION = `
           type
           baseURL
           websiteURL
+          codexVideoReadEligible
           name
           status
           defaultTestModel

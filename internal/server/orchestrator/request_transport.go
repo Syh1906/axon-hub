@@ -56,13 +56,17 @@ func optimizeRequestTransport(outbound *PersistentOutboundTransformer) pipeline.
 			// The HTTP transport applies this only if the executor actually sends an HTTPS POST.
 			request.HTTP1Endpoints = payload.ResponsesHTTP1Endpoints()
 		}
-		body, stats := state.RequestService.OptimizeRequestImages(ctx, state.Request.ProjectID, channel.ID, request.Body, func() httpclient.UploadEstimate {
-			if state.Proxy != nil || request.APIFormat == string(llm.APIFormatOpenAIResponseWebSocket) {
-				return httpclient.UploadEstimate{}
-			}
-			request.MeasurePlainUpload = true
-			return channel.HTTPClient.EstimateUpload(request)
-		})
+		body := request.Body
+		var stats requestpayload.Optimization
+		if outbound.media.Feature() == "" {
+			body, stats = state.RequestService.OptimizeRequestImages(ctx, state.Request.ProjectID, channel.ID, request.Body, func() httpclient.UploadEstimate {
+				if state.Proxy != nil || request.APIFormat == string(llm.APIFormatOpenAIResponseWebSocket) {
+					return httpclient.UploadEstimate{}
+				}
+				request.MeasurePlainUpload = true
+				return channel.HTTPClient.EstimateUpload(request)
+			})
+		}
 		if stats.ColdEncodes > 0 && stats.OutputBytes < stats.InputBytes {
 			// A cold PNG pass already paid to shrink this request. Use the new
 			// plain-body measurement; a later cache hit can use learned zstd.

@@ -64,13 +64,25 @@ func (p *pipeline) notStream(
 		return nil, fmt.Errorf("failed to apply llm response middlewares: %w", err)
 	}
 
+	if p.nextRound != nil {
+		more, err := p.nextRound(ctx, httpResp, llmResp)
+		if err != nil {
+			return nil, err
+		}
+		if more {
+			p.continuing = true
+			return nil, nil
+		}
+	}
 	if p.emptyResponseDetection && !hasResponseContent(llmResp) {
 		p.applyRawErrorResponseMiddlewares(ctx, ErrEmptyResponse)
 
 		return nil, ErrEmptyResponse
 	}
 
-	slog.DebugContext(ctx, "LLM response", slog.Any("response", llmResp))
+	if !p.media {
+		slog.DebugContext(ctx, "LLM response", slog.Any("response", llmResp))
+	}
 
 	llmResp = withTransformerMetadata(request.TransformerMetadata, llmResp)
 	finalResp, err := p.Inbound.TransformResponse(ctx, llmResp)

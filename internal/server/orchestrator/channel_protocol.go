@@ -22,6 +22,31 @@ func channelProtocolPolicy(ch *biz.Channel) *objects.ChannelProtocolPolicy {
 // channelProtocolRejection is shared by selection, inspection and final dispatch.
 // Policy applies to chat requests; dedicated image/audio/etc APIs are unaffected.
 func channelProtocolRejection(ch *biz.Channel, req *llm.Request, target llm.APIFormat) string {
+	if req != nil && req.ResponsesMedia.Feature() != "" && target != "" {
+		if req.ResponsesMedia.LocalVideo {
+			if target != llm.APIFormatOpenAIResponse || ch == nil || ch.Channel == nil || ch.ResponsesTransportMode() == objects.ResponsesTransportWSOnly || ch.Type != channel.TypeCodex || !ch.Credentials.IsOAuth() || llm.CodexModelFamily(req.Model) != "gpt-6.3-astra" {
+				return "local_video_requires_codex_oauth"
+			}
+		} else {
+			if !isResponsesFormat(target) || llm.CodexModelFamily(req.Model) != "gpt-6.3-astra" || ch == nil || ch.Channel == nil || ch.Settings == nil {
+				return "responses_media_not_supported"
+			}
+			opts := ch.Settings.TransformOptions
+			if req.ResponsesMedia.Audio && !opts.ResponsesAudio {
+				return "input_audio_not_allowed"
+			}
+			switch req.ResponsesMedia.VideoExecution {
+			case "client":
+				if !opts.ResponsesClientVideo {
+					return "client_video_not_allowed"
+				}
+			case "server":
+				if !opts.ResponsesHostedVideo {
+					return "hosted_video_not_allowed"
+				}
+			}
+		}
+	}
 	if target != "" && ch != nil && ch.Channel != nil && ch.Settings != nil && req != nil {
 		disabled := ch.Settings.DisabledEndpoints
 		if slices.Contains(disabled, string(target)) && !(target == llm.APIFormatOpenAIResponse && ch.UsesAdaptedResponsesTool(req)) {
@@ -115,6 +140,7 @@ func selectChannelAPIFormat(ctx context.Context, ch *biz.Channel, entries []biz.
 		resolved = append(resolved, objects.ChannelEndpoint{APIFormat: string(llm.APIFormatOpenAIResponse)})
 	}
 	endpoints, forced := applyForcedAPIFormatsForRequest(ctx, ch, entries, requestModel, req.RequestType, resolved)
+	req = candidateProtocolRequest(ch, entries, req)
 	allowed := make([]objects.ChannelEndpoint, 0, len(endpoints))
 	reason := "no_compatible_endpoint"
 	for _, ep := range endpoints {
@@ -124,16 +150,26 @@ func selectChannelAPIFormat(ctx context.Context, ch *biz.Channel, entries []biz.
 		}
 		allowed = append(allowed, ep)
 	}
-	if len(entries) == 1 && entries[0].ActualModel != "" && entries[0].ActualModel != req.Model {
-		mapped := *req
-		mapped.Model = entries[0].ActualModel
-		req = &mapped
-	}
 	format := selectEndpointAPIFormat(allowed, req, forced)
 	if format == "" {
 		return "", reason
 	}
 	return format, ""
+}
+
+func candidateProtocolRequest(ch *biz.Channel, entries []biz.ChannelModelEntry, req *llm.Request) *llm.Request {
+	model := req.Model
+	if len(entries) == 1 && entries[0].ActualModel != "" {
+		model = entries[0].ActualModel
+	}
+	search := req.APIFormat == llm.APIFormatAnthropicMessage && ch.Settings != nil && ch.Settings.TransformOptions.CodexToolSearch
+	if model == req.Model && !search {
+		return req
+	}
+	mapped := *req
+	mapped.Model = model
+	mapped.TransformOptions.CodexToolSearch = search
+	return &mapped
 }
 
 func validateChannelProtocol(ch *biz.Channel, req *llm.Request, target llm.APIFormat) error {

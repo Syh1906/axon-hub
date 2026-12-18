@@ -3,6 +3,7 @@ package biz
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"sync"
 
 	"entgo.io/ent/dialect/sql"
@@ -48,6 +49,14 @@ func (cache *bodyInspection) inspect(body []byte) {
 	}
 }
 
+// 调试预览和导出共用这里的副本。恢复会话使用独立的历史存储。
+func mediaDebugBody(content *requestpayload.ContentSummary, body []byte) []byte {
+	if content != nil && content.ResponsesMedia {
+		return fmt.Appendf(nil, `{"type":"responses_media","bytes":%d,"redacted":true}`, len(body))
+	}
+	return body
+}
+
 func (s *RequestPayloadService) saveRequestDebug(ctx context.Context, body []byte) objects.JSONRawMessage {
 	cache, _ := ctx.Value(bodyInspectionKey{}).(*bodyInspection)
 	if cache != nil && len(body) > 0 {
@@ -57,7 +66,7 @@ func (s *RequestPayloadService) saveRequestDebug(ctx context.Context, body []byt
 		if cache.marker != nil {
 			return cache.marker
 		}
-		ref, _ := parsePayloadMarker(s.saveDebug(ctx, body))
+		ref, _ := parsePayloadMarker(s.saveDebug(ctx, mediaDebugBody(cache.analysis.Content, body)))
 		ref.Images, ref.Content = cache.analysis.Images, cache.analysis.Content
 		marker := payloadMarker(ref)
 		if ref.State == "cached" {
@@ -65,10 +74,9 @@ func (s *RequestPayloadService) saveRequestDebug(ctx context.Context, body []byt
 		}
 		return marker
 	}
-	ref, _ := parsePayloadMarker(s.saveDebug(ctx, body))
-	if ref.State != "invalid" {
-		ref.Images, ref.Content = requestpayload.Inspect(body)
-	}
+	images, content := requestpayload.Inspect(body)
+	ref, _ := parsePayloadMarker(s.saveDebug(ctx, mediaDebugBody(content, body)))
+	ref.Images, ref.Content = images, content
 	return payloadMarker(ref)
 }
 

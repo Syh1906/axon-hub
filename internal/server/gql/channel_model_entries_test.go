@@ -13,6 +13,23 @@ import (
 	"github.com/looplj/axonhub/internal/server/biz"
 )
 
+func TestChannelResolver_CodexVideoReadEligible(t *testing.T) {
+	resolver := &channelResolver{&Resolver{}}
+	ch := &ent.Channel{Type: channel.TypeCodex, Credentials: objects.ChannelCredentials{OAuth: &objects.OAuthCredentials{AccessToken: "fixture"}}}
+	check := func(want bool) {
+		t.Helper()
+		got, err := resolver.CodexVideoReadEligible(t.Context(), ch)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	check(true)
+	ch.BaseURL = "https://example.invalid"
+	check(false)
+	ch.BaseURL = ""
+	ch.Credentials = objects.ChannelCredentials{APIKey: "fixture"}
+	check(false)
+}
+
 func TestSortChannelModelEntries_SortsByRequestModelAscending(t *testing.T) {
 	entries := []biz.ChannelModelEntry{
 		{RequestModel: "gpt-4o", ActualModel: "gpt-4o", Source: "direct"},

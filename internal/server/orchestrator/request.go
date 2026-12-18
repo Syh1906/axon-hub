@@ -120,6 +120,9 @@ func (m *persistRequestMiddleware) OnOutboundLlmResponse(ctx context.Context, ll
 
 	_, err := state.UsageLogService.CreateUsageLogForAttempt(persistCtx, state.Request, state.RequestExec, usageToLog, state.budgetUnreserved)
 	if err != nil {
+		if state.video != nil {
+			return nil, fmt.Errorf("record video round usage: %w", err)
+		}
 		log.Warn(persistCtx, "Failed to create usage log from request", log.Cause(err))
 	}
 

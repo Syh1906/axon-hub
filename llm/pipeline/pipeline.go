@@ -90,6 +90,12 @@ type ResponseTimeoutProvider interface {
 // Option defines a pipeline configuration option.
 type Option func(*pipeline)
 
+// WithNextRound 在本轮用量已结算后决定是否继续。下一轮重新执行出站准入，
+// 不重复注册客户端请求，也不把中间工具调用作为最终答复。
+func WithNextRound(next func(context.Context, *httpclient.Response, *llm.Response) (bool, error)) Option {
+	return func(p *pipeline) { p.nextRound = next }
+}
+
 // WithRetry configures both cross-channel and same-channel retry behavior for the pipeline.
 // maxChannelRetries: the maximum number of times to switch to the next channel.
 // maxSameChannelRetries: the maximum number of times to retry the same channel.
@@ -200,6 +206,9 @@ func (f *Factory) Pipeline(
 
 // pipeline implements the main pipeline logic with retry capabilities.
 type pipeline struct {
+	media                   bool
+	nextRound               func(context.Context, *httpclient.Response, *llm.Response) (bool, error)
+	continuing              bool
 	cleanupOnce             sync.Once
 	Executor                Executor
 	Inbound                 transformer.Inbound
@@ -227,6 +236,13 @@ type Result struct {
 
 	// EventStream is the stream of events, if Stream is true
 	EventStream streams.Stream[*httpclient.StreamEvent]
+}
+
+func (p *pipeline) logError(err error) slog.Attr {
+	if p.media {
+		return slog.String("error_type", fmt.Sprintf("%T", err))
+	}
+	return slog.Any("error", err)
 }
 
 func (p *pipeline) applyBeforeRequestMiddlewares(ctx context.Context, request *llm.Request) (*llm.Request, error) {
@@ -353,6 +369,9 @@ func (p *pipeline) finishProcess() {
 	})
 }
 
+// DiscardPrepared 在调用方取消已准备好的请求时释放中间件资源。
+func (p *pipeline) DiscardPrepared() { p.finishProcess() }
+
 func (p *pipeline) Process(ctx context.Context, request *httpclient.Request) (*Result, error) {
 	defer p.finishProcess()
 	llmRequest, err := p.Prepare(ctx, request)
@@ -397,6 +416,7 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 		option(p)
 	}
 	p.inboundFormat = llmRequest.APIFormat
+	p.media = llmRequest.ResponsesMedia.Feature() != ""
 	originalStream := llmRequest.Stream
 
 	var lastErr error
@@ -419,7 +439,14 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 			observer.FinishDispatchAttempt(err)
 		}
 		if err == nil {
+			if p.continuing {
+				p.continuing = false
+				continue
+			}
 			return result, nil
+		}
+		if p.nextRound != nil {
+			return nil, err
 		}
 
 		if errors.Is(err, ErrBackupStartBudget) && lastErr != nil {
@@ -500,7 +527,7 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 						slog.Int("max_same_channel_retries", p.maxSameChannelRetriesFor()),
 					)
 				} else {
-					slog.WarnContext(ctx, "failed to prepare same channel retry, will try channel switch", slog.Any("error", err))
+					slog.WarnContext(ctx, "failed to prepare same channel retry, will try channel switch", p.logError(err))
 				}
 			}
 		}
@@ -519,7 +546,7 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 							slog.Int("max_channel_retries", p.maxChannelRetries),
 						)
 					} else {
-						slog.WarnContext(ctx, "failed to switch to next channel", slog.Any("error", err))
+						slog.WarnContext(ctx, "failed to switch to next channel", p.logError(err))
 					}
 				}
 			}
@@ -553,7 +580,7 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 		}
 
 		slog.WarnContext(ctx, "request process failed, retrying...",
-			slog.Any("error", lastErr),
+			p.logError(lastErr),
 			slog.Int("channel_switches", channelSwitches),
 			slog.Int("same_channel_retries", sameChannelRetries),
 		)

@@ -247,6 +247,11 @@ func (t *OutboundTransformer) TransformRequest(ctx context.Context, llmReq *llm.
 		llmReq.TransformerMetadata = map[string]any{}
 	}
 
+	search := llmReq.UseClientToolSearch()
+	var pythonAlias string
+	if search {
+		pythonAlias = clientPythonAlias(llmReq.Tools)
+	}
 	var tools []Tool
 	namespaceIndexes := make(map[string]int)
 	// Convert tools to Responses API format
@@ -264,7 +269,20 @@ func (t *OutboundTransformer) TransformRequest(ctx context.Context, llmReq *llm.
 			tool := convertCustomToTool(item)
 			tools = append(tools, tool)
 		case "function":
+			if search && lo.FromPtr(item.DeferLoading) {
+				continue
+			}
 			tool := convertFunctionToTool(item, llmReq.APIFormat == llm.APIFormatOpenAIResponse || llmReq.APIFormat == llm.APIFormatOpenAIResponseWebSocket)
+			if llmReq.APIFormat == llm.APIFormatAnthropicMessage {
+				tool.DeferLoading = nil
+			}
+			if pythonAlias != "" && tool.Name == "python" && item.Function.Namespace == "" {
+				tool.Name = pythonAlias
+			}
+			if search && tool.Name == "ToolSearch" {
+				tools = append(tools, Tool{Type: "tool_search", Execution: "client", Description: tool.Description, Parameters: tool.Parameters})
+				continue
+			}
 			// Anthropic defaults to non-strict tools, but Responses may normalize
 			// an omitted strict flag by making every property required.
 			if llmReq.APIFormat == llm.APIFormatAnthropicMessage && tool.Strict == nil {
@@ -313,6 +331,12 @@ func (t *OutboundTransformer) TransformRequest(ctx context.Context, llmReq *llm.
 		Truncation:           xmap.GetStringPtr(llmReq.TransformerMetadata, "truncation"),
 	}
 
+	if search {
+		if err := bridgeSearchHistory(&payload, llmReq, pythonAlias); err != nil {
+			return nil, fmt.Errorf("%w: ToolSearch: %w", transformer.ErrInvalidRequest, err)
+		}
+	}
+
 	// Anthropic clients expect search result links, not just an answer's citations.
 	// Ask Responses backends for their full source list whenever it is available.
 	if llmReq.APIFormat == llm.APIFormatAnthropicMessage && lo.ContainsBy(llmReq.Tools, func(tool llm.Tool) bool { return tool.Type == llm.ToolTypeWebSearch }) && !lo.Contains(payload.Include, "web_search_call.action.sources") {
@@ -350,7 +374,15 @@ func (t *OutboundTransformer) TransformRequest(ctx context.Context, llmReq *llm.
 		return nil, fmt.Errorf("failed to marshal responses api request: %w", err)
 	}
 
-	return t.NewRequestWithBody(ctx, llmReq, body)
+	request, err := t.NewRequestWithBody(ctx, llmReq, body)
+	if err == nil && search {
+		request.TransformerMetadata = maps.Clone(request.TransformerMetadata)
+		request.TransformerMetadata[clientSearchKey] = true
+		if pythonAlias != "" {
+			request.TransformerMetadata[clientPythonKey] = pythonAlias
+		}
+	}
+	return request, err
 }
 
 // NewRequestWithBody applies the same URL, credential and metadata as a converted chat
@@ -480,7 +512,7 @@ func (t *OutboundTransformer) transformStandardResponse(
 				continue
 			}
 			valid := false
-			if item.Type == "tool_search_call" {
+			if item.Type == "tool_search_call" || isVideoCall(item.Type) {
 				valid = validNativeCall(item.Raw)
 			} else {
 				call := streamToolCall{ToolCall: toolCallFromItem(&item), hasInput: item.Input != nil}
@@ -494,18 +526,40 @@ func (t *OutboundTransformer) transformStandardResponse(
 
 	msg := convertOutputToMessage(resp.Output, llmResp.TransformerMetadata)
 	toolIndex := 0
+	var search *clientSearchResponse
+	var ordered []llm.ToolCall
+	if llmResp.TransformerMetadata[clientSearchKey] == true {
+		search = newClientSearchResponse(llmResp.TransformerMetadata)
+	}
 	for i, item := range resp.Output {
 		switch {
 		case opaqueOutput(item.Type):
-			llmResp.ResponsesOutput = append(llmResp.ResponsesOutput, nativeOutputItem(i, item, ""))
+			native := nativeOutputItem(i, item, "")
+			llmResp.ResponsesOutput = append(llmResp.ResponsesOutput, native)
+			if search != nil {
+				if call, ok := search.takeCall(native); ok {
+					call.TransformerMetadata = map[string]any{"anthropic_block_index": i}
+					ordered = append(ordered, call)
+				}
+			}
 		case item.Type == "function_call" || item.Type == "custom_tool_call":
 			call := &msg.ToolCalls[toolIndex]
 			if call.Responses == nil {
 				call.Responses = &llm.ResponsesToolCall{}
 			}
 			call.Responses.Position = lo.ToPtr(i - len(llmResp.ResponsesOutput))
+			if search != nil {
+				if call.TransformerMetadata == nil {
+					call.TransformerMetadata = make(map[string]any)
+				}
+				call.TransformerMetadata["anthropic_block_index"] = i
+				ordered = append(ordered, *call)
+			}
 			toolIndex++
 		}
+	}
+	if search != nil {
+		msg.ToolCalls = ordered
 	}
 	if resp.Error != nil || resp.IncompleteDetails != nil {
 		llmResp.TransformerMetadata[responsesTerminalDetailsTransformerMetadataKey] = responsesTerminalDetails{Error: resp.Error, IncompleteDetails: resp.IncompleteDetails}
@@ -533,6 +587,9 @@ func (t *OutboundTransformer) transformStandardResponse(
 	}
 
 	llmResp.Choices = append(llmResp.Choices, choice)
+	if search != nil {
+		search.convert(llmResp, false)
+	}
 
 	// If no choices were created, create a default empty choice
 	if len(llmResp.Choices) == 0 {

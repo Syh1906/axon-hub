@@ -120,6 +120,9 @@ func restoreHTTPRouteAfterOriginLoss(ctx context.Context, s *PersistenceState, r
 	if err != nil {
 		return false, err
 	}
+	if restored.ResponsesMedia.Feature() != "" || req.ResponsesMedia.Feature() != "" {
+		return false, selectionErr
+	}
 	responses.UseCurrentTurnEffort(restored, historyItems)
 	req.Messages, req.ProviderExtensions, req.PreviousResponseID = restored.Messages, restored.ProviderExtensions, nil
 	applyRecoveredReasoning(req, restored)

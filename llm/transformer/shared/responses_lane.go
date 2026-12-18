@@ -21,9 +21,10 @@ func (b *ResponsesBudget) Replace(previous, next int) bool {
 }
 
 type ResponsesRecord struct {
-	ID       string
-	Origin   ResponsesOrigin
-	Snapshot *ResponsesSnapshot
+	ID           string
+	Origin       ResponsesOrigin
+	Snapshot     *ResponsesSnapshot
+	PendingVideo bool
 }
 
 type ResponsesLane struct {

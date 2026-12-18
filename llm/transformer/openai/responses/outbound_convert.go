@@ -157,6 +157,10 @@ func convertUserMessage(msg llm.Message) Item {
 	} else {
 		for _, p := range msg.Content.MultipleContent {
 			switch p.Type {
+			case "input_audio", "input_video_reference":
+				if len(p.ResponsesMedia) > 0 {
+					contentItems = append(contentItems, Item{Type: p.Type, Raw: p.ResponsesMedia})
+				}
 			case "text":
 				if p.Text != nil {
 					contentItems = append(contentItems, Item{
@@ -289,6 +293,9 @@ func convertAssistantMessage(msg llm.Message) []Item {
 		})
 	}
 
+	// Messages 将工具调用和文本按块交错排列，搜索历史依赖该顺序。
+	var callIndexes []int
+	mixedSearch := len(msg.Content.MultipleContent) > 0 && lo.SomeBy(msg.ToolCalls, func(tc llm.ToolCall) bool { return tc.Function.Name == "ToolSearch" })
 	// Handle client tool calls separately, including functions named web_search.
 	for _, tc := range msg.ToolCalls {
 		if tc.Function.Name == "web_search" && tc.TransformerMetadata["anthropic_type"] == "server_tool_use" {
@@ -299,6 +306,9 @@ func convertAssistantMessage(msg llm.Message) []Item {
 			item.Name = localFunctionName(item.Namespace, item.Name)
 		}
 		toolCallItems = append(toolCallItems, item)
+		if mixedSearch {
+			callIndexes = append(callIndexes, anthropicBlockIndex(tc.TransformerMetadata))
+		}
 	}
 
 	var contentItems []Item
@@ -328,6 +338,15 @@ func convertAssistantMessage(msg llm.Message) []Item {
 		})
 	} else {
 		for _, p := range msg.Content.MultipleContent {
+			if len(callIndexes) > 0 {
+				pos := anthropicBlockIndex(p.TransformerMetadata)
+				for len(callIndexes) > 0 && callIndexes[0] >= 0 && callIndexes[0] < pos {
+					flushMessage()
+					items = append(items, toolCallItems[0])
+					toolCallItems = toolCallItems[1:]
+					callIndexes = callIndexes[1:]
+				}
+			}
 			switch p.Type {
 			case "text":
 				if p.Text != nil {
@@ -365,6 +384,10 @@ func convertToolMessageWithType(msg llm.Message, pairedType string) Item {
 	} else if len(msg.Content.MultipleContent) > 0 {
 		for _, p := range msg.Content.MultipleContent {
 			switch p.Type {
+			case "input_audio":
+				if len(p.ResponsesMedia) > 0 {
+					output.Items = append(output.Items, Item{Type: p.Type, Raw: p.ResponsesMedia})
+				}
 			case "text":
 				if p.Text != nil {
 					output.Items = append(output.Items, Item{
@@ -780,6 +803,8 @@ func convertOutputToMessage(output []Item, transformerMetadata map[string]any) l
 		visibleTextRuneCount int64
 	)
 
+	preserveOrder := transformerMetadata[clientSearchKey] == true
+	var textIndex int
 	flushText := func() {
 		if textContent.Len() == 0 {
 			return
@@ -789,10 +814,17 @@ func convertOutputToMessage(output []Item, transformerMetadata map[string]any) l
 			Type: "text",
 			Text: lo.ToPtr(textContent.String()),
 		})
+		if preserveOrder {
+			contentParts[len(contentParts)-1].TransformerMetadata = map[string]any{"anthropic_block_index": textIndex}
+		}
 		textContent.Reset()
 	}
 
-	for _, outputItem := range output {
+	for i, outputItem := range output {
+		if preserveOrder {
+			flushText()
+			textIndex = i
+		}
 		switch outputItem.Type {
 		case "message":
 			if messageID == "" {
@@ -901,7 +933,7 @@ func convertOutputToMessage(output []Item, transformerMetadata map[string]any) l
 		msg.ReasoningItems = reasoningItems
 	}
 
-	if len(contentParts) == 1 && contentParts[0].Type == "text" && len(toolCalls) == 0 {
+	if !preserveOrder && len(contentParts) == 1 && contentParts[0].Type == "text" && len(toolCalls) == 0 {
 		msg.Content = llm.MessageContent{
 			Content: contentParts[0].Text,
 		}

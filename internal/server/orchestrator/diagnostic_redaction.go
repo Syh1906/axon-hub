@@ -26,7 +26,18 @@ const maxDiagnosticBodyBytes = 64 * 1024
 
 var diagnosticSecretPattern = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|authorization|cookie|secret)["']?\s*[:=]\s*["']?)[^\s"',}&]+`)
 
+// 上游可能把内联音频、帧或临时上传地址直接拼在错误说明里。
+var diagnosticMediaPattern = regexp.MustCompile(`(?i)data:(?:audio|video|image)/|(?:audio_url|image_url|upload_url|download_url)["']?\s*[:=]|https://[^\s/]+\.blob\.core\.windows\.net/`)
+
+func redactDiagnosticMedia(value string) string {
+	if diagnosticMediaPattern.MatchString(value) {
+		return "[REDACTED MEDIA]"
+	}
+	return value
+}
+
 func sanitizeDiagnosticText(value string, secret string) string {
+	value = redactDiagnosticMedia(value)
 	if secret != "" {
 		value = strings.ReplaceAll(value, secret, "[REDACTED]")
 	}
@@ -42,7 +53,7 @@ func sanitizedDiagnosticBody(body []byte, secret string) (string, bool) {
 		case map[string]any:
 			for key, child := range item {
 				switch strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(key)) {
-				case "key", "apikey", "authorization", "password", "accesstoken", "refreshtoken", "token", "secret", "cookie", "setcookie":
+				case "audiourl", "imageurl", "uploadurl", "downloadurl", "frames", "key", "apikey", "authorization", "password", "accesstoken", "refreshtoken", "token", "secret", "cookie", "setcookie":
 					item[key] = "[REDACTED]"
 				default:
 					item[key] = redact(child)

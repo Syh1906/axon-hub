@@ -23,6 +23,7 @@ type responsesCompletion struct {
 	budget       *shared.ResponsesBudget
 	retained     int
 	metadataOnly bool
+	pendingVideo bool
 }
 
 func (s *responsesCompletion) observe(event *httpclient.StreamEvent) {
@@ -37,6 +38,9 @@ func (s *responsesCompletion) observe(event *httpclient.StreamEvent) {
 		s.output = responses.HistoryOutput{}
 	}
 	kind := gjson.GetBytes(event.Data, "type").String()
+	if kind == "response.output_item.done" || kind == "response.completed" || kind == "response.done" {
+		s.pendingVideo = s.pendingVideo || responses.PendingClientVideo(event.Data)
+	}
 	if !s.overflow && !s.metadataOnly {
 		s.output.Observe(kind, event.Data, func(size int) bool {
 			if s.budget != nil {
@@ -163,7 +167,7 @@ func (c *responsesContinuation) remember(ctx context.Context, body []byte) {
 	}
 	if lane := shared.GetResponsesLane(ctx); lane != nil {
 		c.lane = lane
-		record := shared.ResponsesRecord{ID: id, Origin: origin}
+		record := shared.ResponsesRecord{ID: id, Origin: origin, PendingVideo: c.capture.pendingVideo || responses.PendingClientVideo(body)}
 		if c.retain && !c.capture.overflow && !c.capture.metadataOnly {
 			retained := c.capture.retained == 0 || c.capture.retained == len(body)
 			if c.capture.retained == len(body) {
@@ -194,7 +198,7 @@ func (c *responsesContinuation) remember(ctx context.Context, body []byte) {
 		if c.holdHTTPHistory && !c.capture.overflow && !c.capture.metadataOnly {
 			c.pendingHTTPHistory = &responsesHTTPHistory{input: requestBody, output: body}
 		} else {
-			c.store.record(ctx, requestBody, body)
+			c.store.recordCompletion(ctx, requestBody, body, c.capture.pendingVideo)
 		}
 		if c.capture.budget != nil {
 			c.capture.budget.Replace(c.capture.retained, 0)

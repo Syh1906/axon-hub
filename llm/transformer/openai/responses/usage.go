@@ -7,6 +7,8 @@ import (
 type Usage struct {
 	InputTokens       int64 `json:"input_tokens"`
 	InputTokenDetails struct {
+		AudioTokens int64  `json:"audio_tokens,omitempty"`
+		ImageTokens *int64 `json:"image_tokens,omitempty"`
 		// CacheWriteTokens is the number of input tokens written to the prompt cache.
 		CacheWriteTokens int64 `json:"cache_write_tokens"`
 		// CachedTokens is the number of input tokens retrieved from the prompt cache.
@@ -14,6 +16,7 @@ type Usage struct {
 	} `json:"input_tokens_details"`
 	OutputTokens       int64 `json:"output_tokens"`
 	OutputTokenDetails struct {
+		AudioTokens     int64 `json:"audio_tokens,omitempty"`
 		ReasoningTokens int64 `json:"reasoning_tokens"`
 	} `json:"output_tokens_details"`
 	TotalTokens int64    `json:"total_tokens"`
@@ -26,10 +29,13 @@ func (u *Usage) ToUsage() *llm.Usage {
 		CompletionTokens: u.OutputTokens,
 		TotalTokens:      u.TotalTokens,
 		PromptTokensDetails: &llm.PromptTokensDetails{
+			AudioTokens:       u.InputTokenDetails.AudioTokens,
+			ImageTokens:       u.InputTokenDetails.ImageTokens,
 			CachedTokens:      u.InputTokenDetails.CachedTokens,
 			WriteCachedTokens: u.InputTokenDetails.CacheWriteTokens,
 		},
 		CompletionTokensDetails: &llm.CompletionTokensDetails{
+			AudioTokens:     u.OutputTokenDetails.AudioTokens,
 			ReasoningTokens: u.OutputTokenDetails.ReasoningTokens,
 		},
 	}
@@ -49,11 +55,16 @@ func ConvertLLMUsageToResponsesUsage(usage *llm.Usage) *Usage {
 	}
 
 	if usage.PromptTokensDetails != nil {
+		result.InputTokenDetails.AudioTokens = usage.PromptTokensDetails.AudioTokens
+		if images := usage.PromptTokensDetails.ImageTokens; images != nil && *images != 0 {
+			result.InputTokenDetails.ImageTokens = images
+		}
 		result.InputTokenDetails.CachedTokens = usage.PromptTokensDetails.CachedTokens
 		result.InputTokenDetails.CacheWriteTokens = usage.PromptTokensDetails.WriteCachedTokens
 	}
 
 	if usage.CompletionTokensDetails != nil {
+		result.OutputTokenDetails.AudioTokens = usage.CompletionTokensDetails.AudioTokens
 		result.OutputTokenDetails.ReasoningTokens = usage.CompletionTokensDetails.ReasoningTokens
 	}
 

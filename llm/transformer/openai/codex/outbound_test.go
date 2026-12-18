@@ -8,8 +8,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/llm/httpclient"
+	"github.com/looplj/axonhub/llm/transformer/anthropic"
 	"github.com/looplj/axonhub/llm/transformer/openai"
 )
 
@@ -102,4 +104,26 @@ func TestCodexOutbound_ScrubsClientFingerprintHeaders(t *testing.T) {
 
 	assert.Equal(t, "client-value", merged.Headers.Get("X-Custom"))
 	assert.Equal(t, "codex_cli_rs", merged.Headers.Get("Originator"))
+}
+
+func TestCodexClientSearchHonorsDisabledParallel(t *testing.T) {
+	in := anthropic.NewInboundTransformer()
+	out := newTestCodexOutbound(t)
+	const initial = `{"model":"gpt-6.3-astra","max_tokens":100,"tool_choice":{"type":"auto","disable_parallel_tool_use":true},"tools":[{"name":"read","input_schema":{"type":"object"}},{"name":"ToolSearch","input_schema":{"type":"object"}},{"name":"mail","defer_loading":true,"input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"find"}`
+
+	body := initial + "]}"
+	req, err := in.TransformRequest(t.Context(), &httpclient.Request{Headers: http.Header{"Content-Type": {"application/json"}}, Body: []byte(body)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.TransformOptions.CodexToolSearch = true
+	if req.ParallelToolCalls == nil || *req.ParallelToolCalls {
+		t.Fatal("inbound parallel option missing")
+	}
+	wire, err := out.TransformRequest(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	require.Equal(t, "tool_search", gjson.GetBytes(wire.Body, "tools.1.type").Str)
+	require.Equal(t, "false", gjson.GetBytes(wire.Body, "parallel_tool_calls").Raw)
 }

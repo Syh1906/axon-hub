@@ -15,7 +15,7 @@ import (
 )
 
 func nativeOutputItem(index int, item Item, event StreamEventType) llm.ResponsesOutputItem {
-	client := item.Type == "tool_search_call" && event != StreamEventTypeOutputItemAdded &&
+	client := (item.Type == "tool_search_call" || isVideoCall(item.Type)) && event != StreamEventTypeOutputItemAdded &&
 		gjson.GetBytes(item.Raw, "execution").String() == "client" && validNativeCall(item.Raw) &&
 		(item.Status == nil || *item.Status == "completed")
 	return llm.ResponsesOutputItem{Index: index, Raw: item.Raw, Event: string(event), ClientCall: client}
@@ -64,7 +64,7 @@ func opaqueOutput(kind string) bool {
 }
 
 func nativeCall(kind string) bool {
-	return kind == "function_call" || kind == "custom_tool_call" || kind == "tool_search_call"
+	return kind == "function_call" || kind == "custom_tool_call" || kind == "tool_search_call" || isVideoCall(kind)
 }
 
 // The last snapshot owns every field it supplies, including null and empty
@@ -140,6 +140,9 @@ func completeOutputItem(kind string, added, done json.RawMessage, input *strings
 
 func validNativeCall(raw json.RawMessage) bool {
 	item := gjson.ParseBytes(raw)
+	if isVideoCall(item.Get("type").Str) {
+		return new(mediaInput).videoItem(item, true) == nil
+	}
 	if kind := item.Get("type").String(); kind == "tool_search_call" {
 		execution := item.Get("execution").String()
 		return (execution == "server" || execution == "client" && item.Get("call_id").String() != "") && item.Get("arguments").IsObject()
@@ -260,7 +263,7 @@ func (a *StreamAggregation) resolveOutput(output []Item) ([]Item, error) {
 					return nil, err
 				}
 			}
-			if !observed.done && nativeCall(observed.Type) && observed.Type != "tool_search_call" {
+			if !observed.done && (observed.Type == "function_call" || observed.Type == "custom_tool_call") {
 				if a.status == "completed" && observed.Type == "custom_tool_call" && rebuilt.Input == nil && !gjson.GetBytes(current.Raw, "input").Exists() {
 					return nil, fmt.Errorf("%w: missing Responses output[%d].input", httpclient.ErrRequestMayHaveExecuted, i)
 				}

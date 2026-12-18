@@ -69,7 +69,8 @@ func requiresResponsesContinuationRoute(req *llm.Request) bool {
 
 func selectResponsesContinuation(ctx context.Context, req *llm.Request, candidates []*ChannelModelsCandidate, provider PreviousChannelProvider) ([]*ChannelModelsCandidate, bool, error) {
 	originalPreviousID, _ := ctx.Value(responsesPreviousIDContextKey{}).(string)
-	if !requiresResponsesContinuationRoute(req) {
+	mediaParent := originalPreviousID != "" && req != nil && req.ResponsesMedia.Feature() != ""
+	if !mediaParent && !requiresResponsesContinuationRoute(req) {
 		return nil, false, nil
 	}
 	if state, _ := ctx.Value(firstContentStateKey{}).(*PersistenceState); state != nil {
@@ -86,7 +87,7 @@ func selectResponsesContinuation(ctx context.Context, req *llm.Request, candidat
 	if originalPreviousID != "" {
 		previousID = originalPreviousID
 	}
-	strict := req.PreviousResponseID != nil && *req.PreviousResponseID != ""
+	strict := mediaParent || req.PreviousResponseID != nil && *req.PreviousResponseID != ""
 	contents := responsesEncryptedContents(req)
 	var route biz.ResponsesContinuationRoute
 	var found bool
@@ -172,7 +173,7 @@ func selectResponsesContinuation(ctx context.Context, req *llm.Request, candidat
 	}
 	if len(sources) > 0 {
 		allowAlternatives := !strict
-		if strict && tierRouting && req.RawRequest != nil {
+		if strict && !mediaParent && tierRouting && req.RawRequest != nil {
 			// A complete history from this lane can be replayed on a different
 			// eligible Responses endpoint. An ID alone must stay on its origin.
 			if lane := shared.GetResponsesLane(ctx); lane != nil {

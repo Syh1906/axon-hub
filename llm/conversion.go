@@ -33,6 +33,55 @@ func CodexModelFamily(model string) string {
 
 const EncryptedFunctionArgsMetadataKey = "openai_responses_encrypted_function_args"
 
+type ResponsesMedia struct {
+	VideoTool      bool
+	LocalVideo     bool
+	Audio          bool
+	VideoExecution string
+	Files          []string
+	// 按输入顺序校验媒体块，避免请求改写时丢失或替换引用、调用和回执。
+	ItemDigests [][32]byte
+}
+
+func (m ResponsesMedia) Feature() string {
+	if m.VideoExecution != "" {
+		return "video_read"
+	}
+	if m.Audio {
+		return "input_audio"
+	}
+	return ""
+}
+
+// UseClientToolSearch 只识别有延迟声明或工具引用的客户端搜索，保留同名普通函数。
+func (req *Request) UseClientToolSearch() bool {
+	if req.APIFormat != APIFormatAnthropicMessage || !req.TransformOptions.CodexToolSearch || !responsesToolModel(req.Model) {
+		return false
+	}
+	forced := ""
+	if req.ToolChoice != nil && req.ToolChoice.NamedToolChoice != nil {
+		forced = req.ToolChoice.NamedToolChoice.Function.Name
+	}
+	found, deferred := false, false
+	for _, tool := range req.Tools {
+		if tool.Type != ToolTypeFunction {
+			continue
+		}
+		if tool.DeferLoading != nil && *tool.DeferLoading {
+			if forced == tool.Function.Name || tool.Function.Name == "ToolSearch" {
+				return false
+			}
+			deferred = true
+		} else if tool.Function.Name == "ToolSearch" && tool.Function.Namespace == "" {
+			if len(tool.Function.AllowedCallers) > 0 {
+				return false
+			}
+			found = true
+		}
+	}
+	return found && forced != "ToolSearch" && (deferred || req.TransformerMetadata["anthropic_tool_reference"] == true)
+}
+
 // ResponsesOnlyFeature identifies native data with no implemented equivalent
 // in another protocol. Known function namespaces and web-search history retain
 // their existing cross-protocol mapping.
@@ -40,9 +89,12 @@ func ResponsesOnlyFeature(req *Request) string {
 	if req == nil {
 		return ""
 	}
+	if feature := req.ResponsesMedia.Feature(); feature != "" {
+		return feature
+	}
 	toolModel := responsesToolModel(req.Model)
 	for _, tool := range req.Tools {
-		if tool.DeferLoading != nil {
+		if tool.DeferLoading != nil && req.APIFormat != APIFormatAnthropicMessage {
 			return "tools[].defer_loading"
 		}
 		if tool.Type == ToolTypeResponsesCustomTool || tool.ResponseCustomTool != nil {
@@ -208,6 +260,9 @@ func UnsupportedRequestFeature(req *Request, target APIFormat) string {
 		}
 	}
 	if target != APIFormatAnthropicMessage {
+		if req.TransformerMetadata["anthropic_tool_reference"] == true && (!isResponsesAPI(target) || !req.UseClientToolSearch()) {
+			return "tool_reference"
+		}
 		for _, key := range []string{"anthropic_thinking_block_binding", "anthropic_container"} {
 			if req.TransformerMetadata[key] != nil {
 				return key
@@ -247,7 +302,7 @@ func HasConversionRequirements(req *Request) bool {
 	if req == nil {
 		return false
 	}
-	if HasStopSequences(req) || RequiresLogprobs(req) || HasAllowedTools(req) {
+	if HasStopSequences(req) || RequiresLogprobs(req) || HasAllowedTools(req) || req.TransformerMetadata["anthropic_tool_reference"] == true {
 		return true
 	}
 	if ResponsesOnlyFeature(req) != "" {

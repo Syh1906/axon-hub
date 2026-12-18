@@ -31,6 +31,11 @@ func (r *aPIKeyProfileTemplateResolver) LinkedProfilesCount(ctx context.Context,
 	return r.apiKeyProfileTemplateService.CountLinkedProfiles(ctx, obj)
 }
 
+// CodexVideoReadEligible is the resolver for the codexVideoReadEligible field.
+func (r *channelResolver) CodexVideoReadEligible(ctx context.Context, obj *ent.Channel) (bool, error) {
+	return (&biz.Channel{Channel: obj}).CodexVideoReadEligible(), nil
+}
+
 // DefaultEndpoints is the resolver for the defaultEndpoints field.
 func (r *channelResolver) DefaultEndpoints(ctx context.Context, obj *ent.Channel) ([]*objects.ChannelEndpoint, error) {
 	if obj == nil {

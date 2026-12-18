@@ -36,13 +36,23 @@ func (t *OutboundTransformer) TransformStream(
 	req *httpclient.Request,
 	stream streams.Stream[*httpclient.StreamEvent],
 ) (streams.Stream[*llm.Response], error) {
-	return streams.MapErr(streams.NoNil(newResponsesOutboundStream(stream)), func(resp *llm.Response) (*llm.Response, error) {
+	var search *clientSearchResponse
+	if req != nil && req.TransformerMetadata[clientSearchKey] == true {
+		search = newClientSearchResponse(req.TransformerMetadata)
+	}
+	converted := newResponsesOutboundStream(stream)
+	converted.search = search
+	return streams.MapErr(streams.NoNil(converted), func(resp *llm.Response) (*llm.Response, error) {
+		if search != nil && resp != llm.DoneResponse {
+			search.convert(resp, true)
+		}
 		return mapResponseFunctionNames(resp, true), nil
 	}), nil
 }
 
 // responsesOutboundStream wraps a stream and maintains state during processing.
 type responsesOutboundStream struct {
+	search *clientSearchResponse
 	stream streams.Stream[*httpclient.StreamEvent]
 	state  *outboundStreamState
 
@@ -398,7 +408,7 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 		return err
 	}
 	if slog.Default().Enabled(context.Background(), slog.LevelDebug) {
-		slog.DebugContext(context.Background(), "received response stream event", slog.Any("event", streamEvent))
+		slog.DebugContext(context.Background(), "received response stream event", slog.String("type", string(streamEvent.Type)), slog.Int("output_index", streamEvent.OutputIndex))
 	}
 
 	// Build base response
@@ -928,6 +938,13 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 		}
 		if streamEvent.Response != nil && (finishReason == "stop" || finishReason == "tool_calls") {
 			for i, item := range streamEvent.Response.Output {
+				if item.Type == "tool_search_call" && s.search != nil {
+					if call, ok := s.search.takeCall(s.state.searchCalls[i]); ok {
+						finalCalls = append(finalCalls, call)
+						finishReason = "tool_calls"
+					}
+					continue
+				}
 				if item.Type == "message" && !s.state.textEmitted {
 					msg := convertOutputToMessage([]Item{item}, s.state.transformerMetadata)
 					if msg.Content.Content != nil {

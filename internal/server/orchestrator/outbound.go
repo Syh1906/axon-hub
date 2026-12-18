@@ -661,6 +661,8 @@ var errSkipCandidateByCircuitBreaker = errors.New("skip candidate by circuit bre
 
 // PersistentOutboundTransformer wraps an outbound transformer with shared persistence state.
 type PersistentOutboundTransformer struct {
+	media                         llm.ResponsesMedia
+	quotaCheck                    pipeline.Middleware
 	replyRules                    *replyRuleMiddleware
 	backupSourceExecutionID       int
 	preparedPassThrough           bool
@@ -843,6 +845,7 @@ func (p *PersistentOutboundTransformer) TransformRequest(ctx context.Context, ll
 	if continuationErr != nil {
 		return nil, continuationErr
 	}
+	p.media = llmRequest.ResponsesMedia
 
 	outboundFormat := p.wrapped.APIFormat()
 	if candidate.APIFormat != "" {
@@ -883,7 +886,7 @@ func (p *PersistentOutboundTransformer) TransformRequest(ctx context.Context, ll
 		llmRequest.Stream = lo.ToPtr(false)
 	}
 
-	if shouldForceStreamingForCandidate(candidate, llmRequest) {
+	if p.state.video == nil && shouldForceStreamingForCandidate(candidate, llmRequest) {
 		streamPtr := lo.ToPtr(true)
 		llmRequest.Stream = streamPtr
 		if llmRequest.StreamOptions == nil {
@@ -1400,7 +1403,7 @@ func (p *PersistentOutboundTransformer) CustomizeExecutor(executor pipeline.Exec
 		// Use the channel's own HTTP client, which is pre-configured with its proxy settings.
 		customizedExecutor = channel.HTTPClient
 	}
-	if p.state.CurrentCandidate != nil && p.state.CurrentCandidate.geminiCacheBase != "" {
+	if p.state.video != nil || p.state.CurrentCandidate != nil && p.state.CurrentCandidate.geminiCacheBase != "" {
 		if client, ok := customizedExecutor.(*httpclient.HttpClient); ok {
 			customizedExecutor = client.WithRejectRedirects()
 		}

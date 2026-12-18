@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/stretchr/testify/require"
 	"strings"
 	"testing"
@@ -19,4 +20,15 @@ func TestDiagnosticRedactionAndBoundedBody(t *testing.T) {
 	require.LessOrEqual(t, len(text), maxDiagnosticBodyBytes)
 	require.True(t, utf8.ValidString(text))
 	require.NotContains(t, sanitizeDiagnosticText("api_key=fixture-value authorization=fixture-auth", ""), "fixture-")
+}
+
+func TestResponsesMediaErrorRedaction(t *testing.T) {
+	err := &httpclient.Error{StatusCode: 400, Body: []byte(`{"error":{"code":"bad_media","message":"bad data:audio/wav;base64,c2VjcmV0","frames":[{"image_url":"data:image/png;base64,QUJD"}],"audio_url":"https://example.invalid/private","upload_url":"https://example.invalid/upload"}}`)}
+	info := ExtractErrorInfo(err)
+	require.Equal(t, "bad_media", info.Failure.Code)
+	for _, field := range []string{info.Failure.Body, ExtractErrorMessage(err)} {
+		require.NotContains(t, field, "c2VjcmV0")
+		require.NotContains(t, field, "QUJD")
+		require.NotContains(t, field, "example.invalid")
+	}
 }

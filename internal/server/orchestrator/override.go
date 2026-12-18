@@ -219,7 +219,7 @@ func applyOverrideRequestBody(outbound *PersistentOutboundTransformer) pipeline.
 			}
 		}
 
-		if log.DebugEnabled(ctx) {
+		if outbound.media.Feature() == "" && !isResponsesFormat(llm.APIFormat(request.APIFormat)) && log.DebugEnabled(ctx) {
 			log.Debug(ctx, "applied body override operations",
 				log.String("channel", channel.Name),
 				log.Int("channel_id", channel.ID),

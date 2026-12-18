@@ -222,6 +222,7 @@ type Tool struct {
 	Name         string          `json:"name"`
 	Description  string          `json:"description,omitempty"`
 	InputSchema  json.RawMessage `json:"input_schema,omitempty"`
+	DeferLoading *bool           `json:"defer_loading,omitempty"`
 	CacheControl *CacheControl   `json:"cache_control,omitempty"`
 
 	// Params for web_search_20250305 tool.
@@ -398,6 +399,7 @@ type MessageContentBlock struct {
 
 	// Tool result fields
 	ToolUseID *string `json:"tool_use_id,omitempty"`
+	ToolName  string  `json:"tool_name,omitempty"`
 	// The content of the tool result.
 	// Type can be "text", "image", or provider-native search result block types.
 	Content *MessageContent `json:"content,omitempty"`

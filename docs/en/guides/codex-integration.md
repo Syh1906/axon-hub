@@ -379,6 +379,45 @@ Channel restrictions on web search and image generation also apply to `additiona
 
 An item's `id` identifies the item itself. The `call_id` pairs the call with its result. For client-side search, return the same `call_id` and preserve the `status` and the array of tool definitions in `tool_search_output`. Server-side search can have a null `call_id`. When item events conflict with the final result or a tool call is still marked incomplete, AxonHub skips automatic history reconstruction from that data. Supply the full history to continue.
 
+### Claude Code tool search and media input
+
+Enable individual capabilities under **Channels → Transform options → Responses tools and media**. All four default to off. Changes apply to new requests. Check support on the mapped model and provider account before enabling them.
+
+| Option | Behavior |
+| --- | --- |
+| Claude Code tool search | Maps client `ToolSearch` in Messages to `tool_search` on eligible Responses models. Deferred definitions are sent when the client returns authorized `tool_reference` blocks. Forcing an unloaded function keeps ordinary function declarations. |
+| Native audio input | Forwards inline `input_audio.audio_url` data or an authorized `file_id`. The gateway neither fetches external URLs nor calls transcription. |
+| Client video reads | Use `execution: client` on both `input_video_reference` and `video_read`. The client retains the video and returns metadata, frames or audio segments with the matching `call_id`. |
+| Hosted video reads | Use `execution: server` on both. The gateway forwards an authorized upstream file reference. The provider extracts frames. |
+
+Native media requires a Responses endpoint mapped to `gpt-6.3-astra` or a dated snapshot. Register upstream files in the server's `server.responses_file_grants` list and restart to load changes. Each entry requires the numeric project, user, API key and channel IDs (`project`, `user`, `key_id`, `channel`), the execution's `upstream_ref` derived from the [endpoint and account](../../../internal/server/biz/responses_continuation_route.go), and the lowercase hexadecimal SHA-256 digest of the exact file ID (`file_sha256`). Missing or mismatched grants block dispatch. Debug request bodies retain a media summary. Continuation history follows the session storage policy.
+
+- For standard API key channels, set `key_ref` to the upstream credential reference `keyRef` from the same execution. Changing keys requires a new grant. Never enter the raw key.
+- For OAuth channels, omit `key_ref`. The gateway checks the upstream account ID and refuses dispatch if it cannot identify the account.
+- Client video results must match the parent call's type, ID and requested interval. Include both the call and its result in the current input when using compact.
+
+#### Local MP4 files with Codex OAuth
+
+This feature defaults to off and is independent of hosted video reads. Under **Channels → Settings → Codex OAuth video reads**, set the global default or suspend reads. Each direct Codex OAuth channel represents one account and can inherit, enable or disable the feature. Suspension takes precedence and blocks new uploads and subsequent rounds while allowing deletion. Local video requires direct HTTP access. WebSocket-only channels, custom proxies, alternate addresses and header overrides prevent local reads.
+
+1. Authenticate with an API key and send multipart `POST /v1/files` with `purpose=user_data` and one `file` field. The gateway accepts MP4 files with a video track up to 32 MiB. Files stay in process memory for 15 minutes and disappear on restart. Route upload, inference and deletion to the same instance.
+2. Use the same project, user and key for non-streaming `POST /v1/responses`. Include a single user message with text and a file reference, and a single server-side `video_read` tool. This path excludes WebSocket, compaction, other tools and audio tracks. Replace the example model and file ID.
+
+```json
+{
+  "model": "gpt-6.3-astra",
+  "stream": false,
+  "input": [{"role":"user","content":[
+    {"type":"input_text","text":"Summarize the visible actions."},
+    {"type":"input_video_reference","execution":"server","file_id":"file-axon-video-example"}
+  ]}],
+  "tools": [{"type":"video_read","execution":"server"}]
+}
+```
+
+3. After admission, the gateway uploads the original to ChatGPT once per external request. A request can run up to four reads and five separately billed model rounds, with at most 12 frames per read and 16 MiB of encoded frames in total. Each round uses its own pricing and usage. Earlier charges remain if a later step fails. Before extracting more frames, the gateway checks the caller's request, token and cost quotas. The final `usage` aggregates all rounds. With cost injection enabled, `usage.cost` sums the individual charges.
+4. Delete the local copy with `DELETE /v1/files/{file_id}`. Both file operations also support the `/files` prefix. The gateway attempts to end the remote read session. Local deletion or expiration does not guarantee deletion of the copy on ChatGPT.
+
 ### Cross-Thread Delivery and Tool Outputs
 
 Codex can represent a task delivered by another thread as a standalone tool output with `id`, `namespace`, `name`, and `output`. If the receiving thread did not make the corresponding tool call, the output has no `call_id`. The output item's own `id` must not substitute for a call ID.

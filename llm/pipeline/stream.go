@@ -326,7 +326,7 @@ func (p *pipeline) stream(
 		return nil, fmt.Errorf("failed to apply raw stream middlewares: %w", err)
 	}
 
-	if slog.Default().Enabled(ctx, slog.LevelDebug) {
+	if !p.media && slog.Default().Enabled(ctx, slog.LevelDebug) {
 		outboundStream = preserveStreamCapabilities(outboundStream, streams.Map(outboundStream,
 			func(event *httpclient.StreamEvent) *httpclient.StreamEvent {
 				slog.DebugContext(ctx, "Outbound stream event", slog.Any("event", event))
@@ -341,7 +341,7 @@ func (p *pipeline) stream(
 		err = firstEventGuard.finishBeforeFirstEvent(err)
 		p.applyRawErrorResponseMiddlewares(ctx, err)
 
-		slog.ErrorContext(ctx, "Failed to transform streaming request", slog.Any("error", err))
+		slog.ErrorContext(ctx, "Failed to transform streaming request", p.logError(err))
 
 		if errors.Is(err, ErrStreamFirstEventTimeout) {
 			return nil, err
@@ -366,7 +366,7 @@ func (p *pipeline) stream(
 		return nil, fmt.Errorf("failed to apply llm stream middlewares: %w", err)
 	}
 
-	if slog.Default().Enabled(ctx, slog.LevelDebug) {
+	if !p.media && slog.Default().Enabled(ctx, slog.LevelDebug) {
 		llmStream = preserveStreamCapabilities(llmStream, streams.Map(llmStream, func(event *llm.Response) *llm.Response {
 			slog.DebugContext(ctx, "LLM stream event", slog.Any("event", event))
 			return event
@@ -408,7 +408,7 @@ func (p *pipeline) stream(
 		firstEventGuard.cancelStream()
 		p.applyRawErrorResponseMiddlewares(ctx, err)
 
-		slog.ErrorContext(ctx, "Failed to transform streaming request", slog.Any("error", err))
+		slog.ErrorContext(ctx, "Failed to transform streaming request", p.logError(err))
 
 		return nil, err
 	}
@@ -424,7 +424,7 @@ func (p *pipeline) stream(
 		return nil, fmt.Errorf("failed to apply inbound raw stream middlewares: %w", err)
 	}
 
-	if slog.Default().Enabled(ctx, slog.LevelDebug) {
+	if !p.media && slog.Default().Enabled(ctx, slog.LevelDebug) {
 		inboundStream = preserveStreamCapabilities(inboundStream, streams.Map(
 			inboundStream,
 			func(event *httpclient.StreamEvent) *httpclient.StreamEvent {

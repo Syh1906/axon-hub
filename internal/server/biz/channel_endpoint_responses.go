@@ -8,7 +8,42 @@ import (
 	"github.com/looplj/axonhub/internal/ent/channel"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/llm"
+	"github.com/looplj/axonhub/llm/httpclient"
 )
+
+// CodexVideoReadEligible 仅检查渠道配置。全局停用和渠道开关由调用方按当前策略判断。
+func (c *Channel) CodexVideoReadEligible() bool {
+	if c.Channel == nil || c.Type != channel.TypeCodex || !c.Credentials.IsOAuth() {
+		return false
+	}
+	direct := func(url string) bool {
+		base := strings.TrimSuffix(strings.TrimSuffix(url, "#"), "/")
+		return base == "" || base == "https://chatgpt.com/backend-api/codex"
+	}
+	if !direct(c.BaseURL) {
+		return false
+	}
+	if cfg := c.Settings; cfg != nil {
+		if cfg.ResponsesTransportMode == objects.ResponsesTransportWSOnly || slices.Contains(cfg.DisabledEndpoints, string(llm.APIFormatOpenAIResponse)) {
+			return false
+		}
+		if cfg.Proxy != nil && cfg.Proxy.Type == httpclient.ProxyTypeURL {
+			return false
+		}
+		if len(cfg.UpstreamAddresses) > 0 || len(cfg.HeaderOverrideOperations) > 0 || len(cfg.OverrideHeaders) > 0 {
+			return false
+		}
+	}
+	if len(c.Endpoints) == 0 {
+		return true
+	}
+	for _, ep := range NormalizeEndpoints(c.Endpoints, c.BaseURL) {
+		if ep.APIFormat == string(llm.APIFormatOpenAIResponse) && (!direct(ep.BaseURL) || ep.Path != "" && ep.Path != "/responses") {
+			return false
+		}
+	}
+	return slices.ContainsFunc(c.DefaultEndpoints(), func(ep objects.ChannelEndpoint) bool { return ep.APIFormat == string(llm.APIFormatOpenAIResponse) })
+}
 
 func isResponsesEndpoint(format string) bool {
 	return format == llm.APIFormatOpenAIResponse.String() || format == llm.APIFormatOpenAIResponseWebSocket.String()

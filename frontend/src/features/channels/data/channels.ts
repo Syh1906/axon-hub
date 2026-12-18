@@ -24,6 +24,7 @@ const CHANNEL_FIELDS_FRAGMENT = `
       updatedAt
       baseURL
       websiteURL
+      codexVideoReadEligible
       name
       status
       policies {
@@ -83,6 +84,11 @@ const CHANNEL_FIELDS_FRAGMENT = `
         }
         transformOptions {
           codexPageContextCompatibility
+          codexToolSearch
+          responsesAudio
+          responsesClientVideo
+          responsesHostedVideo
+          codexVideoRead
           forceArrayInstructions
           forceArrayInputs
           replaceDeveloperRoleWithSystem
@@ -305,6 +311,7 @@ const BULK_IMPORT_CHANNELS_MUTATION = `
         type
         baseURL
         websiteURL
+        codexVideoReadEligible
         name
         status
           supportedModels
@@ -362,6 +369,11 @@ const BULK_IMPORT_CHANNELS_MUTATION = `
           quotaRoutingMode
           transformOptions {
             codexPageContextCompatibility
+            codexToolSearch
+            responsesAudio
+            responsesClientVideo
+            responsesHostedVideo
+            codexVideoRead
             forceArrayInstructions
             forceArrayInputs
             replaceDeveloperRoleWithSystem
@@ -567,6 +579,7 @@ const BULK_UPDATE_CHANNEL_ORDERING_MUTATION = `
         type
         baseURL
         websiteURL
+        codexVideoReadEligible
         name
         status
         supportedModels
@@ -623,6 +636,11 @@ const BULK_UPDATE_CHANNEL_ORDERING_MUTATION = `
           quotaRoutingMode
           transformOptions {
             codexPageContextCompatibility
+            codexToolSearch
+            responsesAudio
+            responsesClientVideo
+            responsesHostedVideo
+            codexVideoRead
             forceArrayInstructions
             forceArrayInputs
             replaceDeveloperRoleWithSystem

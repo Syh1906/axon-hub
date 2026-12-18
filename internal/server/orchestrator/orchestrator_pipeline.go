@@ -11,6 +11,7 @@ import (
 )
 
 type preparedRequestPipeline interface {
+	DiscardPrepared()
 	Prepare(context.Context, *httpclient.Request) (*llm.Request, error)
 	Process(context.Context, *httpclient.Request) (*pipeline.Result, error)
 	ProcessPrepared(context.Context, *llm.Request, ...pipeline.Option) (*pipeline.Result, error)
@@ -49,13 +50,14 @@ func (processor *ChatCompletionOrchestrator) requestPipeline(state *PersistenceS
 	middlewares = append(middlewares, state.PluginHooks.requestStage()...)
 
 	inbound, outbound := NewPersistentTransformers(state, processor.Inbound, middlewares...)
+	outbound.quotaCheck = enforceQuota(inbound, processor.QuotaService)
 	outbound.replyRules = &replyRuleMiddleware{outbound: outbound, service: processor.SystemService}
 	healthGateTracker := withHealthGate(outbound, processor.ChannelService.HealthGate(), retryPolicy.HealthGateOrDefault())
 
 	// Add inbound middlewares (executed after inbound.TransformRequest)
 	middlewares = append(middlewares,
 		registerRequest(inbound),
-		enforceQuota(inbound, processor.QuotaService),
+		outbound.quotaCheck,
 		applyAutoReasoningEffort(state.settings()),
 		checkApiKeyModelAccess(inbound),
 		applyModelMapping(inbound),
@@ -104,6 +106,7 @@ func (processor *ChatCompletionOrchestrator) requestPipeline(state *PersistenceS
 		// Adapt only the selected channel's final Responses body, including restored
 		// history and pass-through, before recording or sending the attempt.
 		applyCodexPageContextCompatibility(outbound),
+		prepareVideoRound(outbound),
 		optimizeRequestTransport(outbound),
 		applyGeminiCache(outbound),
 		checkCompactionCooldown(processor.compactionCooldown, outbound),
@@ -132,6 +135,7 @@ func (processor *ChatCompletionOrchestrator) requestPipeline(state *PersistenceS
 		withRateLimitAdmission(outbound, processor.rateLimitTracker),
 		// Rate limit tracking middleware for TPM and provider cooldown signals.
 		withRateLimitTracking(outbound, processor.rateLimitTracker),
+		uploadVideoOnce(outbound),
 
 		// Response pass-through capture middlewares must be last in the outbound list
 		// so they run first in reverse order (before any other OnOutboundRawResponse/OnOutboundRawStream handlers).

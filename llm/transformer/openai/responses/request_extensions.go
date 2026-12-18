@@ -76,7 +76,9 @@ func (req *inboundRequest) attachExtensions(chatReq *llm.Request, body []byte) e
 			return err
 		}
 	}
-	recordAdditionalTools(requestExt)
+	if err := recordAdditionalTools(requestExt); err != nil {
+		return err
+	}
 	if len(requestExt.RawTools) > 0 {
 		requestExt.ToolSignatures = buildRepresentedToolSignatures(req.Tools)
 	}
@@ -93,23 +95,31 @@ func (req *inboundRequest) attachExtensions(chatReq *llm.Request, body []byte) e
 }
 
 // 只检查实际声明的工具类型，避免把同名函数或参数中的示例当成内置工具。
-func recordAdditionalTools(ext *llm.OpenAIResponsesRequestExtensions) {
+func recordAdditionalTools(ext *llm.OpenAIResponsesRequestExtensions) error {
 	if raw := ext.RawFields["additional_tools"]; len(raw) > 0 {
-		recordToolTypes(ext, gjson.ParseBytes(raw))
+		if err := recordToolTypes(ext, gjson.ParseBytes(raw)); err != nil {
+			return err
+		}
 	}
 	for _, item := range ext.RawInputItems {
 		if item.Type == "additional_tools" {
-			recordToolTypes(ext, gjson.GetBytes(item.Raw, "tools"))
+			if err := recordToolTypes(ext, gjson.GetBytes(item.Raw, "tools")); err != nil {
+				return err
+			}
 		}
 	}
 	for _, tool := range ext.RawTools {
 		if tool.Type == "namespace" {
-			recordToolTypes(ext, gjson.GetBytes(tool.Raw, "tools"))
+			if err := recordToolTypes(ext, gjson.GetBytes(tool.Raw, "tools")); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
-func recordToolTypes(ext *llm.OpenAIResponsesRequestExtensions, tools gjson.Result) {
+func recordToolTypes(ext *llm.OpenAIResponsesRequestExtensions, tools gjson.Result) error {
+	var err error
 	tools.ForEach(func(_, tool gjson.Result) bool {
 		kind := tool.Get("type").String()
 		switch {
@@ -117,11 +127,14 @@ func recordToolTypes(ext *llm.OpenAIResponsesRequestExtensions, tools gjson.Resu
 			ext.AdditionalWebSearch = true
 		case kind == "image_generation":
 			ext.AdditionalImageGeneration = true
+		case kind == "video_read":
+			err = fmt.Errorf("%w: declare video_read in top-level tools", transformer.ErrInvalidRequest)
 		case kind == "namespace":
-			recordToolTypes(ext, tool.Get("tools"))
+			err = recordToolTypes(ext, tool.Get("tools"))
 		}
-		return true
+		return err == nil
 	})
+	return err
 }
 
 func addRawField(fields *map[string]json.RawMessage, key string, value json.RawMessage) {
@@ -254,11 +267,15 @@ func buildRawOnlyFragments(input Input, body []byte, field string) ([]llm.OpenAI
 		if isStructurallyRepresentedInputItem(item.Type) {
 			continue
 		}
-		if rawItems == nil {
-			rawItems = rawArray(body, field)
-		}
-		if i >= len(rawItems) {
-			continue
+		raw := item.Raw
+		if len(raw) == 0 {
+			if rawItems == nil {
+				rawItems = rawArray(body, field)
+			}
+			if i >= len(rawItems) {
+				continue
+			}
+			raw = json.RawMessage(rawItems[i].Raw)
 		}
 		// A structured input is not necessarily one replayed item: system
 		// messages move to instructions, and empty reasoning placeholders are omitted.
@@ -280,7 +297,7 @@ func buildRawOnlyFragments(input Input, body []byte, field string) ([]llm.OpenAI
 			CallID:        item.CallID,
 			InputIndex:    i,
 			OriginalIndex: replayIndex,
-			Raw:           json.RawMessage(rawItems[i].Raw),
+			Raw:           raw,
 		})
 		replayIndex++
 		segmentStart = i + 1

@@ -932,6 +932,8 @@ const UPDATE_MODEL_SETTINGS_MUTATION = `
 const CHANNEL_SETTINGS_QUERY = `
   query SystemChannelSettings {
     systemChannelSettings {
+      codexVideoRead
+      codexVideoReadSuspended
       probe {
         enabled
         frequency
@@ -1070,6 +1072,8 @@ export interface ChannelModelAutoSyncSetting {
 }
 
 export interface ChannelSetting {
+  codexVideoRead: boolean;
+  codexVideoReadSuspended: boolean;
   probe: ChannelProbeSetting;
   autoSync: ChannelModelAutoSyncSetting;
   testSystemPrompt: string;
@@ -1086,6 +1090,8 @@ export interface UpdateChannelModelAutoSyncSettingInput {
 }
 
 export interface UpdateSystemChannelSettingsInput {
+  codexVideoRead?: boolean;
+  codexVideoReadSuspended?: boolean;
   probe?: UpdateChannelProbeSettingInput;
   autoSync?: UpdateChannelModelAutoSyncSettingInput;
   testSystemPrompt?: string;

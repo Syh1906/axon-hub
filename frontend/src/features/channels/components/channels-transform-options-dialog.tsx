@@ -7,12 +7,15 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { Plus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { usePermissions } from '@/hooks/usePermissions';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Form, FormField, FormItem, FormLabel, FormMessage, FormControl } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { useChannelSetting } from '@/features/system/data/system';
 import { useUpdateChannel } from '../data/channels';
 import { Channel, ReasoningEffortMapping, TransformOptions } from '../data/schema';
 import { mergeChannelSettingsForUpdate } from '../utils/merge';
@@ -26,6 +29,11 @@ interface Props {
 // Form schema: reasoningEffortMapping is a list of {from, to} entries, validated for
 // uniqueness of `from` (duplicate from values would make the result order-dependent).
 const transformOptionsFormSchema = z.object({
+  codexToolSearch: z.boolean(),
+  responsesAudio: z.boolean(),
+  responsesClientVideo: z.boolean(),
+  responsesHostedVideo: z.boolean(),
+  codexVideoRead: z.enum(['inherit', 'on', 'off']),
   codexPageContextCompatibility: z.boolean().optional(),
   forceArrayInstructions: z.boolean().optional(),
   forceArrayInputs: z.boolean().optional(),
@@ -51,13 +59,31 @@ type TransformOptionsFormValues = z.infer<typeof transformOptionsFormSchema>;
 
 const EFFORT_SUGGESTIONS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
 
+const mediaOptions = ['codexToolSearch', 'responsesAudio', 'responsesClientVideo', 'responsesHostedVideo'] as const;
+
+function mediaDefaults(options?: TransformOptions | null) {
+  const codexVideoRead = options?.codexVideoRead;
+  return {
+    codexToolSearch: options?.codexToolSearch ?? false,
+    responsesAudio: options?.responsesAudio ?? false,
+    responsesClientVideo: options?.responsesClientVideo ?? false,
+    responsesHostedVideo: options?.responsesHostedVideo ?? false,
+    codexVideoRead: (codexVideoRead == null ? 'inherit' : codexVideoRead ? 'on' : 'off') as TransformOptionsFormValues['codexVideoRead'],
+  };
+}
+
 export function ChannelsTransformOptionsDialog({ open, onOpenChange, currentRow }: Props) {
   const { t } = useTranslation();
   const updateChannel = useUpdateChannel();
+  const { hasSystemScope } = usePermissions();
+  const showVideo = currentRow.type === 'codex';
+  const canRead = hasSystemScope('read_settings');
+  const global = useChannelSetting({ enabled: open && showVideo && canRead });
 
   const form = useForm<TransformOptionsFormValues>({
     resolver: zodResolver(transformOptionsFormSchema),
     defaultValues: {
+      ...mediaDefaults(currentRow.settings?.transformOptions),
       codexPageContextCompatibility: currentRow.settings?.transformOptions?.codexPageContextCompatibility ?? false,
       forceArrayInstructions: currentRow.settings?.transformOptions?.forceArrayInstructions || false,
       forceArrayInputs: currentRow.settings?.transformOptions?.forceArrayInputs || false,
@@ -73,6 +99,7 @@ export function ChannelsTransformOptionsDialog({ open, onOpenChange, currentRow 
   useEffect(() => {
     if (open) {
       form.reset({
+        ...mediaDefaults(currentRow.settings?.transformOptions),
         codexPageContextCompatibility: currentRow.settings?.transformOptions?.codexPageContextCompatibility ?? false,
         forceArrayInstructions: currentRow.settings?.transformOptions?.forceArrayInstructions || false,
         forceArrayInputs: currentRow.settings?.transformOptions?.forceArrayInputs || false,
@@ -84,6 +111,19 @@ export function ChannelsTransformOptionsDialog({ open, onOpenChange, currentRow 
   }, [open, currentRow, form]);
 
   const mappings = form.watch('reasoningEffortMapping') || [];
+  const video = form.watch('codexVideoRead');
+  const policy = canRead && global.isSuccess ? global.data : undefined;
+  const enabled = video === 'inherit' ? policy?.codexVideoRead : video === 'on';
+  const videoStatus = () => {
+    if (policy?.codexVideoReadSuspended) return t('channels.media.suspended');
+    if (!policy || currentRow.codexVideoReadEligible == null) return t('channels.media.unknown');
+    const source = t(video === 'inherit' ? 'channels.media.global' : 'channels.media.channel');
+    if (enabled && !currentRow.codexVideoReadEligible) return t('channels.media.ineligible', { source });
+    return t('channels.media.effective', {
+      state: t(enabled ? 'channels.media.on' : 'channels.media.off'),
+      source,
+    });
+  };
 
   const addMapping = () => {
     const sanitized = { from: draft.from.trim(), to: draft.to.trim() };
@@ -108,6 +148,11 @@ export function ChannelsTransformOptionsDialog({ open, onOpenChange, currentRow 
   const onSubmit = async (values: TransformOptionsFormValues) => {
     try {
       const transformOptions: TransformOptions = {
+        codexToolSearch: values.codexToolSearch,
+        responsesAudio: values.responsesAudio,
+        responsesClientVideo: values.responsesClientVideo,
+        responsesHostedVideo: values.responsesHostedVideo,
+        codexVideoRead: values.codexVideoRead === 'inherit' ? null : values.codexVideoRead === 'on',
         codexPageContextCompatibility: values.codexPageContextCompatibility,
         forceArrayInstructions: values.forceArrayInstructions,
         forceArrayInputs: values.forceArrayInputs,
@@ -143,13 +188,13 @@ export function ChannelsTransformOptionsDialog({ open, onOpenChange, currentRow 
         onOpenChange(state);
       }}
     >
-      <DialogContent className='sm:max-w-2xl'>
+      <DialogContent className='grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden sm:max-w-2xl'>
         <DialogHeader className='text-left'>
           <DialogTitle>{t('channels.dialogs.transformOptions.title')}</DialogTitle>
           <DialogDescription>{t('channels.dialogs.transformOptions.description', { name: currentRow.name })}</DialogDescription>
         </DialogHeader>
 
-        <div className='space-y-6'>
+        <div className='flex min-h-0 flex-col gap-6 overflow-y-auto px-1 pb-1'>
           <Card>
             <CardHeader>
               <CardTitle className='text-lg'>{t('channels.dialogs.transformOptions.options.title')}</CardTitle>
@@ -271,12 +316,7 @@ export function ChannelsTransformOptionsDialog({ open, onOpenChange, currentRow 
                                 onChange={(e) => setDraft({ ...draft, to: e.target.value })}
                                 className='min-w-0'
                               />
-                              <Button
-                                type='button'
-                                size='sm'
-                                onClick={addMapping}
-                                disabled={!draft.from.trim() || !draft.to.trim()}
-                              >
+                              <Button type='button' size='sm' onClick={addMapping} disabled={!draft.from.trim() || !draft.to.trim()}>
                                 <Plus size={16} />
                               </Button>
                               <datalist id='reasoning-effort-from-suggestions'>
@@ -297,10 +337,7 @@ export function ChannelsTransformOptionsDialog({ open, onOpenChange, currentRow 
                               </p>
                             ) : (
                               mappings.map((mapping, index) => (
-                                <div
-                                  key={index}
-                                  className='flex items-center justify-between rounded-lg border p-2'
-                                >
+                                <div key={index} className='flex items-center justify-between rounded-lg border p-2'>
                                   <div className='flex flex-1 items-center gap-2'>
                                     <span className='text-sm'>{mapping.from}</span>
                                     <span className='text-muted-foreground'>→</span>
@@ -325,6 +362,65 @@ export function ChannelsTransformOptionsDialog({ open, onOpenChange, currentRow 
                     )}
                   />
                 </form>
+              </Form>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle className='text-lg'>{t('channels.media.title')}</CardTitle>
+              <CardDescription>{t('channels.media.description')}</CardDescription>
+            </CardHeader>
+            <CardContent className='flex flex-col gap-5'>
+              <Form {...form}>
+                {mediaOptions.map((name) => (
+                  <FormField
+                    key={name}
+                    control={form.control}
+                    name={name}
+                    render={({ field }) => (
+                      <FormItem className='flex items-center gap-2'>
+                        <FormControl>
+                          <Checkbox className='border-foreground/25 size-5' checked={field.value} onCheckedChange={field.onChange} />
+                        </FormControl>
+                        <div className='flex flex-col gap-1'>
+                          <FormLabel className='cursor-pointer text-base'>{t(`channels.media.${name}`)}</FormLabel>
+                          <p className='text-muted-foreground text-sm'>{t(`channels.media.${name}Hint`)}</p>
+                        </div>
+                      </FormItem>
+                    )}
+                  />
+                ))}
+                {showVideo && (
+                  <FormField
+                    control={form.control}
+                    name='codexVideoRead'
+                    render={({ field }) => (
+                      <FormItem className='border-t pt-4'>
+                        <div className='flex flex-wrap items-center justify-between gap-2'>
+                          <FormLabel className='text-base'>{t('channels.media.bridge')}</FormLabel>
+                          <Select value={field.value} onValueChange={field.onChange}>
+                            <FormControl>
+                              <SelectTrigger className='w-fit'>
+                                <SelectValue />
+                              </SelectTrigger>
+                            </FormControl>
+                            <SelectContent>
+                              <SelectGroup>
+                                {['inherit', 'on', 'off'].map((option) => (
+                                  <SelectItem value={option} key={option}>
+                                    {t(`channels.media.${option}`)}
+                                  </SelectItem>
+                                ))}
+                              </SelectGroup>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <p className='text-muted-foreground text-sm'>{videoStatus()}</p>
+                        <p className='text-muted-foreground text-sm'>{t('channels.media.bridgeHint')}</p>
+                      </FormItem>
+                    )}
+                  />
+                )}
               </Form>
             </CardContent>
           </Card>

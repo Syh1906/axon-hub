@@ -191,6 +191,11 @@ func convertToLLMRequest(anthropicReq *MessageRequest) (*llm.Request, error) {
 							toolContentParts := make([]llm.MessageContentPart, 0, len(block.Content.MultipleContent))
 							for _, contentBlock := range block.Content.MultipleContent {
 								switch contentBlock.Type {
+								case "tool_reference":
+									toolContentParts = append(toolContentParts, llm.MessageContentPart{
+										Type: "tool_reference", Text: lo.ToPtr(contentBlock.ToolName),
+									})
+									chatReq.TransformerMetadata["anthropic_tool_reference"] = true
 								case "text":
 									toolContentParts = append(toolContentParts, llm.MessageContentPart{
 										Type:         "text",
@@ -257,7 +262,7 @@ func convertToLLMRequest(anthropicReq *MessageRequest) (*llm.Request, error) {
 			}
 
 			// 加密块与正文交错时，简化为字符串会丢失文本的原位置。
-			if !hasRedacted && len(contentParts) == 1 && contentParts[0].Type == "text" {
+			if !hasRedacted && len(contentParts) == 1 && contentParts[0].Type == "text" && !lo.SomeBy(chatMsg.ToolCalls, func(tc llm.ToolCall) bool { return tc.Function.Name == "ToolSearch" }) {
 				// Convert single text block to simple content format for compatibility
 				chatMsg.Content = llm.MessageContent{
 					Content: contentParts[0].Text,
@@ -784,7 +789,8 @@ func convertToolToLLM(tool Tool) (llm.Tool, bool) {
 		}, true
 	case "", "custom":
 		return llm.Tool{
-			Type: llm.ToolTypeFunction,
+			DeferLoading: tool.DeferLoading,
+			Type:         llm.ToolTypeFunction,
 			Function: llm.Function{
 				Name:           tool.Name,
 				Description:    tool.Description,

@@ -495,6 +495,10 @@ func captureRawProviderResponse(outbound *PersistentOutboundTransformer) pipelin
 // outbound transformer vetoes it via transformer.PassThroughResponsePolicy.
 func applyPassThroughResponse(outbound *PersistentOutboundTransformer) pipeline.Middleware {
 	return pipeline.OnInboundRawResponse("pass-through-response", func(ctx context.Context, response *httpclient.Response) (*httpclient.Response, error) {
+		if video := outbound.state.video; video != nil {
+			response.Body = video.final
+			return response, nil
+		}
 		if !outbound.isPassThroughEnabled() && !responsesTransportAdaptationEnabled(outbound) && !responsesIdentityPreservationEnabled(outbound) {
 			return response, nil
 		}

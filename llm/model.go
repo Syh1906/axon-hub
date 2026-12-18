@@ -314,6 +314,7 @@ type Request struct {
 	// ProviderExtensions stores provider/API-format private sidecar data.
 	// It is intentionally excluded from normal JSON output to avoid leaking raw prompts or tool outputs.
 	ProviderExtensions *ProviderExtensions `json:"-"`
+	ResponsesMedia     ResponsesMedia      `json:"-"`
 }
 
 type StreamOptions struct {
@@ -610,6 +611,8 @@ func (c *MessageContent) UnmarshalJSON(data []byte) error {
 
 // MessageContentPart represents different types of content (text, image, video, etc.)
 type MessageContentPart struct {
+	// ResponsesMedia 只在原生协议内重放，不进入 Chat 的 data/format 字段。
+	ResponsesMedia json.RawMessage `json:"-"`
 	// ID is the upstream content/item identifier when the provider exposes one.
 	ID string `json:"id,omitempty"`
 

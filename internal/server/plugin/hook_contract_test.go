@@ -12,6 +12,33 @@ import (
 	"github.com/looplj/axonhub/llm/httpclient"
 )
 
+func TestRequestHookPreservesResponsesMedia(t *testing.T) {
+	for _, change := range []string{"return req", "return {...req,model:'updated'}", "return {...req,messages:[], model:'lost'}"} {
+		t.Run(change, func(t *testing.T) {
+			m := newTestManager(t, newPluginDB(t))
+			installHook(t, m, "acme.media", true, false, "export function onRequest(ctx,req){"+change+"}")
+			ctx := contexts.EnsureContainer(pluginCtx())
+			h := testRequestHooks(t, m, ctx).Request.(*requestHookMiddleware)
+			defer h.OnProcessEnd()
+			req := hookRequest(t, "keep")
+			req.APIFormat = llm.APIFormatOpenAIResponse
+			req.ResponsesMedia = llm.ResponsesMedia{LocalVideo: true, VideoExecution: "server", VideoTool: true, Files: []string{"file-axon-video-example"}}
+			raw := json.RawMessage(`{"type":"input_video_reference","execution":"server","file_id":"file-axon-video-example"}`)
+			req.Messages[0].Content = llm.MessageContent{MultipleContent: []llm.MessageContentPart{{Type: "input_video_reference", ResponsesMedia: raw}}}
+			got, err := h.OnInboundLlmRequest(ctx, req)
+			require.NoError(t, err)
+			require.True(t, got.ResponsesMedia.LocalVideo)
+			require.Len(t, got.Messages, 1)
+			require.Equal(t, raw, got.Messages[0].Content.MultipleContent[0].ResponsesMedia)
+			if change == "return {...req,model:'updated'}" {
+				require.Equal(t, "updated", got.Model)
+			} else {
+				require.Equal(t, "gpt-4", got.Model)
+			}
+		})
+	}
+}
+
 func TestHookPatchContract(t *testing.T) {
 	before := json.RawMessage(`{"items":[1,2],"a/b":{"~key":"old"},"remove":true}`)
 	patch := json.RawMessage(`[

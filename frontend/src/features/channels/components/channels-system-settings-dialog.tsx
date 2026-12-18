@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useCallback } from 'react';
-import { Activity, Loader2, MessageSquareText, RefreshCw, RotateCcw } from 'lucide-react';
+import { Activity, Loader2, MessageSquareText, RefreshCw, RotateCcw, Video } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { usePermissions } from '@/hooks/usePermissions';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import {
@@ -16,7 +17,6 @@ import {
   SettingsSwitchRow,
 } from '@/components/settings-dialog-layout';
 import { useChannelSetting, useUpdateChannelSetting, type AutoSyncFrequency, type ProbeFrequency } from '@/features/system/data/system';
-import { usePermissions } from '@/hooks/usePermissions';
 import { useChannels } from '../context/channels-context';
 
 const MAX_PROMPT_CODE_POINTS = 4096;
@@ -38,7 +38,7 @@ const PROBE_FREQUENCY_OPTIONS: ProbeFrequency[] = ['ONE_MINUTE', 'FIVE_MINUTES',
 
 const AUTO_SYNC_FREQUENCY_OPTIONS: AutoSyncFrequency[] = ['ONE_HOUR', 'SIX_HOURS', 'ONE_DAY'];
 
-type SettingsSectionKey = 'health' | 'autoSync' | 'testPrompt';
+type SettingsSectionKey = 'health' | 'autoSync' | 'testPrompt' | 'video';
 
 export function ChannelsSystemSettingsDialog() {
   const { t } = useTranslation();
@@ -50,6 +50,8 @@ export function ChannelsSystemSettingsDialog() {
   const canWriteSettings = hasSystemScope('write_settings');
   const { data: settings, isLoading } = useChannelSetting({ enabled: isOpen && canReadSettings });
   const updateSettings = useUpdateChannelSetting();
+  const [codexVideoRead, setVideo] = React.useState(false);
+  const [codexVideoReadSuspended, setSuspended] = React.useState(false);
 
   const [probeEnabled, setProbeEnabled] = React.useState(false);
   const [probeFrequency, setProbeFrequency] = React.useState<ProbeFrequency>('ONE_MINUTE');
@@ -65,6 +67,8 @@ export function ChannelsSystemSettingsDialog() {
 
   React.useEffect(() => {
     if (!isOpen || !settings) return;
+    setVideo(settings.codexVideoRead);
+    setSuspended(settings.codexVideoReadSuspended);
     if (settings?.probe) {
       setProbeEnabled(settings.probe.enabled);
       setProbeFrequency(settings.probe.frequency);
@@ -83,6 +87,8 @@ export function ChannelsSystemSettingsDialog() {
   const handleSave = useCallback(async () => {
     if (!canWriteSettings || promptTooLong) return;
     await updateSettings.mutateAsync({
+      codexVideoRead: settings && settings.codexVideoRead !== codexVideoRead ? codexVideoRead : undefined,
+      codexVideoReadSuspended: settings && settings.codexVideoReadSuspended !== codexVideoReadSuspended ? codexVideoReadSuspended : undefined,
       probe: {
         enabled: probeEnabled,
         frequency: probeFrequency,
@@ -94,7 +100,20 @@ export function ChannelsSystemSettingsDialog() {
       testUserPrompt,
     });
     setOpen(null);
-  }, [updateSettings, probeEnabled, probeFrequency, autoSyncFrequency, testSystemPrompt, testUserPrompt, canWriteSettings, promptTooLong, setOpen]);
+  }, [
+    updateSettings,
+    probeEnabled,
+    probeFrequency,
+    autoSyncFrequency,
+    testSystemPrompt,
+    testUserPrompt,
+    canWriteSettings,
+    promptTooLong,
+    setOpen,
+    settings,
+    codexVideoRead,
+    codexVideoReadSuspended,
+  ]);
 
   const handleClose = useCallback(() => {
     setOpen(null);
@@ -107,6 +126,7 @@ export function ChannelsSystemSettingsDialog() {
     { key: 'health' as const, title: t('channels.dialogs.systemSettings.channelProbe.label'), icon: Activity },
     { key: 'autoSync' as const, title: t('channels.dialogs.systemSettings.autoSync.label'), icon: RefreshCw },
     { key: 'testPrompt' as const, title: t('channels.dialogs.systemSettings.testPrompt.label'), icon: MessageSquareText },
+    { key: 'video' as const, title: t('channels.media.bridge'), icon: Video },
   ];
 
   return (
@@ -123,6 +143,26 @@ export function ChannelsSystemSettingsDialog() {
           </div>
         ) : (
           <SettingsDialogBody items={sections} active={activeSection} onSelect={setActiveSection}>
+            {activeSection === 'video' && (
+              <SettingsSection title={t('channels.media.bridge')}>
+                <SettingsSwitchRow
+                  id='video-default'
+                  label={t('channels.media.default')}
+                  description={t('channels.media.bridgeHint')}
+                  checked={codexVideoRead}
+                  onCheckedChange={setVideo}
+                  disabled={fieldsDisabled || !settings}
+                />
+                <SettingsSwitchRow
+                  id='video-suspended'
+                  label={t('channels.media.suspend')}
+                  description={t('channels.media.suspendHint')}
+                  checked={codexVideoReadSuspended}
+                  onCheckedChange={setSuspended}
+                  disabled={fieldsDisabled || !settings}
+                />
+              </SettingsSection>
+            )}
             {activeSection === 'health' && (
               <SettingsSection title={t('channels.dialogs.systemSettings.channelProbe.label')}>
                 <SettingsSwitchRow

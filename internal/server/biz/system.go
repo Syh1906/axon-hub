@@ -474,19 +474,23 @@ type DeveloperModelSettings struct {
 }
 
 type SystemChannelSettings struct {
-	Probe            ChannelProbeSetting         `json:"probe"`
-	AutoSync         ChannelModelAutoSyncSetting `json:"auto_sync"`
-	TestSystemPrompt string                      `json:"test_system_prompt"`
-	TestUserPrompt   string                      `json:"test_user_prompt"`
+	CodexVideoRead          bool                        `json:"codex_video_read,omitempty"`
+	CodexVideoReadSuspended bool                        `json:"codex_video_read_suspended,omitempty"`
+	Probe                   ChannelProbeSetting         `json:"probe"`
+	AutoSync                ChannelModelAutoSyncSetting `json:"auto_sync"`
+	TestSystemPrompt        string                      `json:"test_system_prompt"`
+	TestUserPrompt          string                      `json:"test_user_prompt"`
 }
 
 // UpdateSystemChannelSettings is a partial update for channel system settings.
 // Omitted or null fields are left unchanged; empty or whitespace-only prompt values restore defaults.
 type UpdateSystemChannelSettings struct {
-	Probe            *ChannelProbeSetting         `json:"probe"`
-	AutoSync         *ChannelModelAutoSyncSetting `json:"auto_sync"`
-	TestSystemPrompt *string                      `json:"test_system_prompt"`
-	TestUserPrompt   *string                      `json:"test_user_prompt"`
+	CodexVideoRead          *bool                        `json:"codex_video_read,omitempty"`
+	CodexVideoReadSuspended *bool                        `json:"codex_video_read_suspended,omitempty"`
+	Probe                   *ChannelProbeSetting         `json:"probe"`
+	AutoSync                *ChannelModelAutoSyncSetting `json:"auto_sync"`
+	TestSystemPrompt        *string                      `json:"test_system_prompt"`
+	TestUserPrompt          *string                      `json:"test_user_prompt"`
 }
 
 type ChannelModelAutoSyncSetting struct {
@@ -1562,6 +1566,12 @@ func (s *SystemService) UpdateChannelSetting(ctx context.Context, input UpdateSy
 }
 
 func applySystemChannelSettingsPatch(setting *SystemChannelSettings, input UpdateSystemChannelSettings) {
+	if input.CodexVideoRead != nil {
+		setting.CodexVideoRead = *input.CodexVideoRead
+	}
+	if input.CodexVideoReadSuspended != nil {
+		setting.CodexVideoReadSuspended = *input.CodexVideoReadSuspended
+	}
 	if input.Probe != nil {
 		setting.Probe = *input.Probe
 	}

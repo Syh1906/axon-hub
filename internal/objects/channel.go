@@ -124,6 +124,12 @@ func HeaderEntriesToOverrideOperations(headers []HeaderEntry) []OverrideOperatio
 }
 
 type TransformOptions struct {
+	CodexVideoRead       *bool `json:"codexVideoRead,omitempty"`
+	CodexToolSearch      bool  `json:"codexToolSearch,omitempty"`
+	ResponsesAudio       bool  `json:"responsesAudio,omitempty"`
+	ResponsesClientVideo bool  `json:"responsesClientVideo,omitempty"`
+	ResponsesHostedVideo bool  `json:"responsesHostedVideo,omitempty"`
+
 	// CodexPageContextCompatibility adapts standalone Page snapshots for Responses
 	// providers that require call IDs on every tool output. Disabled by default.
 	CodexPageContextCompatibility bool `json:"codexPageContextCompatibility,omitempty"`

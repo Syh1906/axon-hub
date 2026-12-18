@@ -22,13 +22,14 @@ func applyTransformOptions(req *llm.Request, channelSettings *objects.ChannelSet
 
 	transformOptions := channelSettings.TransformOptions
 
-	if !transformOptions.ForceArrayInstructions &&
+	if !transformOptions.CodexToolSearch && !transformOptions.ForceArrayInstructions &&
 		!transformOptions.ForceArrayInputs &&
 		!transformOptions.ReplaceDeveloperRoleWithSystem {
 		return req
 	}
 
 	newReq := *req
+	newReq.TransformOptions.CodexToolSearch = transformOptions.CodexToolSearch
 
 	if transformOptions.ForceArrayInstructions {
 		newReq.TransformOptions.ArrayInstructions = lo.ToPtr(true)

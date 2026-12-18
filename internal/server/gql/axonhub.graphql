@@ -58,6 +58,11 @@ type ReasoningEffortMapping {
 }
 
 type TransformOptions {
+  codexVideoRead: Boolean
+  codexToolSearch: Boolean!
+  responsesAudio: Boolean!
+  responsesClientVideo: Boolean!
+  responsesHostedVideo: Boolean!
   codexPageContextCompatibility: Boolean!
   forceArrayInstructions: Boolean!
   forceArrayInputs: Boolean!
@@ -77,6 +82,11 @@ input ReasoningEffortMappingInput {
 }
 
 input TransformOptionsInput {
+  codexVideoRead: Boolean
+  codexToolSearch: Boolean
+  responsesAudio: Boolean
+  responsesClientVideo: Boolean
+  responsesHostedVideo: Boolean
   codexPageContextCompatibility: Boolean
   forceArrayInstructions: Boolean
   forceArrayInputs: Boolean
@@ -945,6 +955,9 @@ extend type Thread {
 }
 
 extend type Channel {
+  """当前渠道的凭据、地址和传输设置是否允许通过 Codex OAuth 读取本地视频。"""
+  codexVideoReadEligible: Boolean! @goField(forceResolver: true)
+
   """
   Built-in endpoints resolved dynamically from the channel type.
   The first item is the primary endpoint.

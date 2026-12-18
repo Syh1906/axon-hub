@@ -28,7 +28,8 @@ type ImageGeneration struct {
 }
 
 type Tool struct {
-	DeferLoading *bool `json:"defer_loading,omitempty"`
+	Execution    string `json:"execution,omitempty"`
+	DeferLoading *bool  `json:"defer_loading,omitempty"`
 	// Any of "function", "image_generation", "custom", "web_search", "namespace".
 	Type        string `json:"type,omitempty"`
 	Name        string `json:"name,omitempty"`

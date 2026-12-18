@@ -294,6 +294,7 @@ func convertToolsAnthropic(tools []llm.Tool, config *Config) []Tool {
 				InputSchema:    inputSchema,
 				Strict:         tool.Function.Strict,
 				AllowedCallers: tool.Function.AllowedCallers,
+				DeferLoading:   tool.DeferLoading,
 				CacheControl:   convertToAnthropicCacheControl(tool.CacheControl),
 			})
 		case llm.ToolTypeWebSearch:
@@ -923,6 +924,8 @@ func convertToAnthropicTrivialContent(content llm.MessageContent) *MessageConten
 
 		for _, part := range content.MultipleContent {
 			switch part.Type {
+			case "tool_reference":
+				blocks = append(blocks, MessageContentBlock{Type: "tool_reference", ToolName: lo.FromPtr(part.Text)})
 			case "text":
 				if part.Text != nil && *part.Text != "" {
 					blocks = append(blocks, MessageContentBlock{

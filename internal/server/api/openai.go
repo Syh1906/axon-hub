@@ -21,6 +21,7 @@ import (
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/orchestrator"
 	"github.com/looplj/axonhub/internal/server/plugin"
+	"github.com/looplj/axonhub/internal/server/videoread"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/transformer"
@@ -32,6 +33,7 @@ import (
 
 type OpenAIHandlersParams struct {
 	fx.In
+	Lifecycle fx.Lifecycle `optional:"true"`
 
 	VideoService                *biz.VideoService
 	ChannelService              *biz.ChannelService
@@ -54,6 +56,7 @@ type OpenAIHandlersParams struct {
 }
 
 type OpenAIHandlers struct {
+	videoFiles                 *videoread.Store
 	ChannelService             *biz.ChannelService
 	ModelService               *biz.ModelService
 	CodexCatalogService        *biz.CodexCatalogService
@@ -367,6 +370,11 @@ func NewOpenAIHandlers(params OpenAIHandlersParams) *OpenAIHandlers {
 		handler.sseHeartbeatFormat = sseHeartbeatOpenAI
 	}
 
+	handlers.videoFiles = videoread.NewStore()
+	handlers.ResponseCompletionHandlers.ChatCompletionOrchestrator.VideoFiles = handlers.videoFiles
+	if params.Lifecycle != nil {
+		params.Lifecycle.Append(fx.Hook{OnStop: func(context.Context) error { handlers.videoFiles.Close(); return nil }})
+	}
 	return handlers
 }
 
