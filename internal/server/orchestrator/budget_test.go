@@ -69,6 +69,7 @@ func TestBudgetPipelineRejectsBeforeTransportAndSettlesActualCost(t *testing.T) 
 	require.Equal(t, int64(60000000), *charge.Actual)
 	require.Equal(t, 1, db.UsageLog.Query().CountX(ctx))
 	require.Equal(t, 1, db.BudgetPosting.Query().CountX(ctx))
+	require.NoError(t, system.SaveReplyRules(ctx, 0, []byte(finalLimitRule)))
 	executor.requestCalled = false
 	_, err = processor.Process(ctx, buildTestRequest("gpt-4", "hello again", false))
 	require.Error(t, err)

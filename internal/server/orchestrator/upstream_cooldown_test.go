@@ -18,6 +18,100 @@ import (
 	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 )
 
+const finalLimitRule = `{"mode":"custom","rules":[{
+	"name":"上游限流时返回模型繁忙","enabled":true,"stage":"final",
+	"conditions":[{"field":"status","match":"exact","value":"429"}],
+	"actions":[{"kind":"error","status":503,"code":"server_is_overloaded","message":"当前模型繁忙，请稍后重试"}]
+}]}`
+
+func TestChannelCooldownUsesFinalReplyRule(t *testing.T) {
+	executor := &mockExecutor{err: &httpclient.Error{
+		StatusCode: http.StatusTooManyRequests,
+		Headers:    http.Header{"Retry-After": {"60"}},
+		Body:       []byte(`{"error":{"message":"usage limit reached","code":"rate_limit_reached","type":"rate_limit_error"}}`),
+	}}
+	ctx, processor, db, source := responsesOriginGateway(t, executor)
+	tracker := processor.channelLimiterManager.requestTracker
+	processor.rateLimitTracker = tracker
+	require.NoError(t, processor.SystemService.SaveReplyRules(ctx, 0, []byte(finalLimitRule)))
+	send := func() error {
+		_, err := processor.Process(ctx, &httpclient.Request{Method: http.MethodPost, Body: []byte(`{"model":"gpt-4","input":"hello","stream":true}`)})
+		require.Error(t, err)
+		return err
+	}
+	checkBusy := func(err error) {
+		t.Helper()
+		wire := processor.Inbound.TransformError(ctx, err)
+		require.Equal(t, http.StatusServiceUnavailable, wire.StatusCode)
+		require.JSONEq(t, `{"error":{"code":"server_is_overloaded","type":"upstream_error","message":"当前模型繁忙，请稍后重试"}}`, string(wire.Body))
+	}
+
+	checkBusy(send())
+	until, cooling := tracker.GetCooldownUntil(source.Channel.ID)
+	require.True(t, cooling)
+	blocked := send()
+	checkBusy(blocked)
+	require.False(t, pipeline.IsUpstreamError(blocked))
+	info := ExtractErrorInfo(blocked)
+	require.Nil(t, info.StatusCode)
+	require.Equal(t, channelCooldownCode, info.Failure.Code)
+	executions := db.RequestExecution.Query().Order(ent.Asc("id")).AllX(ctx)
+	require.Len(t, executions, 2)
+	require.Equal(t, http.StatusTooManyRequests, *executions[0].ResponseStatusCode)
+	require.Equal(t, "upstream_http", executions[0].Failure.Source)
+	require.Nil(t, executions[1].ResponseStatusCode)
+	require.Equal(t, "gateway", executions[1].Failure.Source)
+	require.Equal(t, channelCooldownCode, executions[1].Failure.Code)
+	require.Equal(t, []string{"上游限流时返回模型繁忙"}, executions[1].Selection.ReplyRules)
+
+	require.NoError(t, processor.SystemService.SaveReplyRules(ctx, source.Channel.ID, []byte(`{"mode":"off","rules":[]}`)))
+	unmodified := send()
+	require.True(t, isChannelCooldownError(unmodified))
+	require.Equal(t, http.StatusTooManyRequests, processor.Inbound.TransformError(ctx, unmodified).StatusCode)
+	require.True(t, httpclient.HasRetryAfterHeader(unmodified))
+	require.EqualValues(t, 1, executor.requestCalls.Load())
+	current, cooling := tracker.GetCooldownUntil(source.Channel.ID)
+	require.True(t, cooling)
+	require.Equal(t, until, current)
+}
+
+func TestTitleHedgeFinalLimitRule(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		calls int
+	}{
+		{"both providers rate limited", 2},
+		{"both channels cooling down", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := &mockExecutor{err: &httpclient.Error{StatusCode: http.StatusTooManyRequests, Body: []byte(`{"error":{"message":"rate limited"}}`)}}
+			ctx, processor, db, primary, backup := titleGatewayWithBackup(t, executor)
+			require.NoError(t, processor.SystemService.SaveReplyRules(ctx, 0, []byte(finalLimitRule)))
+			if tc.calls == 0 {
+				processor.rateLimitTracker = processor.channelLimiterManager.requestTracker
+				until := time.Now().Add(time.Minute)
+				processor.rateLimitTracker.SetCooldown(primary.Channel.ID, until)
+				processor.rateLimitTracker.SetCooldown(backup.Channel.ID, until)
+			}
+			_, err := processor.Process(ctx, &httpclient.Request{
+				Method:  http.MethodPost,
+				Headers: http.Header{"X-Codex-Turn-Metadata": {`{"thread_source":"thread_title"}`}},
+				Body:    []byte(`{"model":"gpt-6-luna","stream":true,"input":"Give this chat a title"}`),
+			})
+			require.Error(t, err)
+			require.NoError(t, ctx.Err())
+			require.EqualValues(t, tc.calls, executor.requestCalls.Load())
+			wire := processor.Inbound.TransformError(ctx, err)
+			require.Equal(t, http.StatusServiceUnavailable, wire.StatusCode)
+			require.Contains(t, string(wire.Body), "server_is_overloaded")
+			executions := db.RequestExecution.Query().Order(ent.Asc("id")).AllX(ctx)
+			require.Len(t, executions, 2)
+			require.Empty(t, executions[0].Selection.ReplyRules)
+			require.Equal(t, []string{"上游限流时返回模型繁忙"}, executions[1].Selection.ReplyRules)
+		})
+	}
+}
+
 func TestChannelCooldownReleasesBudgetWithoutUpstreamEffects(t *testing.T) {
 	ctx, db, ch, requests, system, usage, _ := setupBudgetRequest(t)
 	ch.Channel = db.Channel.UpdateOneID(ch.ID).SetPolicies(objects.ChannelPolicies{
@@ -78,6 +172,7 @@ func TestChannelCooldownFallsBackToAvailableCandidate(t *testing.T) {
 		SetCredentials(objects.ChannelCredentials{APIKey: "fixture-backup"}).SetSupportedModels([]string{"gpt-4"}).SetDefaultTestModel("gpt-4").SaveX(ctx)
 	executor := &mockExecutor{response: healthGateResponse()}
 	ctx, processor, _ := healthGateOrchestratorFixture(t, ctx, db, executor, first, backup)
+	require.NoError(t, processor.SystemService.SaveReplyRules(ctx, 0, []byte(finalLimitRule)))
 	policy := processor.SystemService.RetryPolicyOrDefault(ctx)
 	policy.LoadBalancerStrategy = biz.LoadBalancerStrategyAdaptive
 	require.NoError(t, processor.SystemService.SetRetryPolicy(ctx, policy))
@@ -94,6 +189,7 @@ func TestChannelCooldownFallsBackToAvailableCandidate(t *testing.T) {
 	require.Len(t, executions, 2)
 	require.Equal(t, "next_channel", executions[0].RetryDecision)
 	require.Equal(t, channelCooldownCode, executions[0].Failure.Code)
+	require.Empty(t, executions[0].Selection.ReplyRules)
 }
 
 func TestResponsesOriginCooldownSwitchesSource(t *testing.T) {

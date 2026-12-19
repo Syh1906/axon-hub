@@ -243,7 +243,7 @@ func TestReplyRuleRetrySeesEarlierMatchesOnlyInCurrentAttempt(t *testing.T) {
 	var ruled *ReplyRuleError
 	require.ErrorAs(t, failed, &ruled)
 	require.Equal(t, "stop", ruled.Name)
-	_, err = m.OnOutboundRawRequest(t.Context(), &httpclient.Request{})
+	_, err = m.prepareAttempt(t.Context(), &httpclient.Request{})
 	require.NoError(t, err)
 	m.config = cfg
 	require.Same(t, raw, m.applyError(t.Context(), replyrule.Retry, raw, nil))

@@ -54,7 +54,8 @@ type replyRuleMiddleware struct {
 }
 
 func (m *replyRuleMiddleware) Name() string { return "reply-rules" }
-func (m *replyRuleMiddleware) OnOutboundRawRequest(ctx context.Context, req *httpclient.Request) (*httpclient.Request, error) {
+
+func (m *replyRuleMiddleware) prepareAttempt(ctx context.Context, req *httpclient.Request) (*httpclient.Request, error) {
 	m.config = replyrule.Config{}
 	m.rawError = nil
 	m.streamStatus = 0
@@ -179,6 +180,10 @@ func (m *replyRuleMiddleware) errorOverride(ctx context.Context, s replyrule.Sam
 	}
 	match := m.match(ctx, s)
 	if a := match.Terminal; a != nil {
+		// The cooldown's 429 is synthetic. Keep the gateway cause for diagnostics.
+		if isChannelCooldownError(err) {
+			return replyRuleError(match.Rule, *a, 0, err)
+		}
 		if raw != nil {
 			err = raw
 		}

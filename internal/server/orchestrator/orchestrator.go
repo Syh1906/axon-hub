@@ -395,6 +395,9 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 
 	preparing = true
 	prepared, err := pipe.Prepare(ctx, request)
+	// A failed title attempt closes its own context before the request's
+	// final reply rules run. Only request cancellation should skip them.
+	finalReplyCtx := ctx
 	var result *pipeline.Result
 	if err == nil && prepared.ResponsesMedia.Feature() == "" && canHedgeTitle(ctx, state, prepared, retryPolicy) {
 		outcome := processor.raceTitle(ctx, state, prepared, pipe, outbound, healthGateTracker, retryPolicy, hedgeDelay)
@@ -487,8 +490,8 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 		if _, matched := errors.AsType[*ReplyRuleError](err); !matched {
 			err = finalErr
 		}
-		if outbound.replyRules != nil && ctx.Err() == nil && upstreamFailure {
-			err = outbound.replyRules.applyError(ctx, replyrule.Final, err, nil)
+		if outbound.replyRules != nil && finalReplyCtx.Err() == nil && (upstreamFailure || isChannelCooldownError(err)) {
+			err = outbound.replyRules.applyError(finalReplyCtx, replyrule.Final, err, nil)
 		}
 		return ChatCompletionResult{RequestID: requestID}, err
 	}

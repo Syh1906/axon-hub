@@ -28,6 +28,18 @@ The Gemini example still inspects the first visible text after leading newlines 
 
 To test a previously matched rule, enter a sample such as `{"stage":"retry","status":403,"attempt":1,"matchedRules":["Suspension notice"]}`. The **Test sample** button in the footer runs the current form or JSON draft.
 
+## Distinguish upstream rate limits from key budget errors
+
+If a client treats upstream rate limits as an exhausted local key budget, configure the gateway to return HTTP 503 after it runs out of eligible fallback channels.
+
+1. Open **System settings → Request processing → Reply rules**. Select the global scope or a channel and set the rule mode to **Custom**.
+2. Add a rule at **Before final error**. Under **Conditions and actions**, set **HTTP status** to match `429` exactly.
+3. Choose **Return protocol error**. Enter status `503`, code `server_is_overloaded` and a message such as “The model is busy. Please try again later.” Enable and save the rule.
+
+This rule covers both upstream 429 responses and the gateway's `channel_upstream_cooldown` errors while the provider asks it to wait. Request details distinguish the two sources. To match only cooldowns, select **All conditions** and add an exact match on the JSON path `error.code` for `channel_upstream_cooldown`.
+
+Local key and group budget denials still return `429 insufficient_budget`. The rule also leaves local channel requests-per-minute limits and queue rejections unchanged.
+
 ## Duplicate channel names and tags
 
 Channel names may repeat. The existing channel ID remains the stable identity; names, providers and tags are display and classification fields. Creation, duplication and bulk import preserve the requested name. Creating separate channels for multiple API keys also keeps that name without automatically numbering it. Renaming or retagging a channel does not merge its requests, costs or bindings. Tag-based routing still responds to tag changes.

@@ -132,6 +132,9 @@ func (processor *ChatCompletionOrchestrator) requestPipeline(state *PersistenceS
 		// Strict single-instance RPM admission for every outbound attempt.
 		withBudgetAdmission(outbound),
 		&httpMeterMiddleware{state: state},
+		// A cooldown can end this attempt before dispatch. Keep response inspection
+		// last in the list so it still runs before raw response capture.
+		pipeline.OnRawRequest("prepare-reply-rules", outbound.replyRules.prepareAttempt),
 		withRateLimitAdmission(outbound, processor.rateLimitTracker),
 		// Rate limit tracking middleware for TPM and provider cooldown signals.
 		withRateLimitTracking(outbound, processor.rateLimitTracker),
