@@ -1,5 +1,13 @@
 # Fork 维护台账
 
+## rc1-fork.46 上游冷却与最终错误回复规则（2026-12-19）
+
+本版沿用 `looplj/axonhub` 的 `v1.0.0-rc1` 基线。精简正式版提供 Linux amd64、arm64 镜像和 `release.json`。从 fork.45 升级无需数据库迁移或新增必填配置。
+
+上游要求冷却且没有可用备用渠道时，网关按当前渠道的[最终错误回复规则](zh/guides/channel-management.md#区分上游限流和密钥额度不足)处理 `channel_upstream_cooldown`。同步上游时保留冷却检查前的规则加载顺序和重试结束后的错误改写时机。用 `TestChannelCooldownUsesFinalReplyRule` 核对首次限流与后续拦截的客户端响应、执行来源和冷却截止时间。
+
+Codex 标题请求的各个渠道尝试结束后，最终错误规则仍以整笔请求的取消状态为准。用 `TestTitleHedgeFinalLimitRule` 检查两条渠道均返回 429 或均处于冷却期时的响应与规则命中记录。
+
 ## rc1-fork.45 额度重置、Codex 持续推理与工具和媒体输入（2026-12-18）
 
 本版沿用 `looplj/axonhub` 的 `v1.0.0-rc1` 基线。精简正式版提供 Linux amd64、arm64 镜像和 `release.json`。从 fork.44 升级无需数据库迁移或新增必填配置。
