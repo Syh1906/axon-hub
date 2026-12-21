@@ -289,7 +289,7 @@ func (e *WebSocketExecutor) DoStream(ctx context.Context, request *httpclient.Re
 	}
 	headers.Set("OpenAI-Beta", WebSocketBetaHeaderValue)
 	if lane := shared.GetResponsesLane(ctx); lane != nil {
-		headers.Set(webSocketSessionHeader, lane.ID())
+		setWebSocketLaneSession(headers, lane.ID())
 	}
 
 	var timing httpclient.WebSocketTimings
@@ -1319,6 +1319,22 @@ func applyWebSocketAuth(headers http.Header, auth *httpclient.AuthConfig) error 
 	}
 
 	return nil
+}
+
+// 部分上游会拒绝会话标识冲突的握手。只在握手副本中统一已有的别名，保留 HTTP 回退所用的请求头。
+func setWebSocketLaneSession(headers http.Header, laneID string) {
+	for key := range headers {
+		switch canonical := http.CanonicalHeaderKey(key); canonical {
+		case webSocketSessionHeader:
+			delete(headers, key)
+		case "Session-Id", "X-Session-Id":
+			if key != canonical {
+				delete(headers, key)
+			}
+			headers.Set(canonical, laneID)
+		}
+	}
+	headers.Set(webSocketSessionHeader, laneID)
 }
 
 func managedWebSocketHeaders() map[string]struct{} {

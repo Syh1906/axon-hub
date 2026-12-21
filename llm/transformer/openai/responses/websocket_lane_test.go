@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 
 	"github.com/gorilla/websocket"
@@ -15,14 +14,14 @@ import (
 
 func TestResponsesDisconnectReleasesOwnedLeases(t *testing.T) {
 	// Given
-	var upgrades atomic.Int32
+	handshakes := make(chan http.Header, 2)
 	closed := make(chan struct{}, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
 			return
 		}
-		upgrades.Add(1)
+		handshakes <- r.Header
 		defer conn.Close()
 		defer func() { closed <- struct{}{} }()
 		for {
@@ -42,23 +41,43 @@ func TestResponsesDisconnectReleasesOwnedLeases(t *testing.T) {
 	a, b := shared.NewResponsesLane("server_lane_a", budget), shared.NewResponsesLane("server_lane_b", budget)
 	t.Cleanup(a.Close)
 	t.Cleanup(b.Close)
+	clientHeaders := http.Header{
+		"Session_id":        {"same_client_id"},
+		"session_id":        {"other_id"},
+		"Session-Id":        {"same_client_id"},
+		"X-Session-Id":      {"same_client_id", "other_id"},
+		"x-session-id":      {"other_id"},
+		"X-Siwc-Session-Id": {"custom_id"},
+		"Thread-Id":         {"thread"},
+	}
+	original := clientHeaders.Clone()
 	turn := func(lane *shared.ResponsesLane, body string) {
+		t.Helper()
 		ctx := shared.WithResponsesAttempt(shared.WithResponsesLane(shared.WithResponsesWebSocket(webSocketTestContext()), lane), &shared.ResponsesAttempt{})
-		stream, err := executor.DoStream(ctx, &httpclient.Request{URL: server.URL, Headers: http.Header{"Session_id": {"same_client_id"}}, Body: []byte(body)})
+		stream, err := executor.DoStream(ctx, &httpclient.Request{URL: server.URL, Headers: clientHeaders, Body: []byte(body)})
 		require.NoError(t, err)
 		for stream.Next() {
 		}
 		require.NoError(t, stream.Err())
 		require.NoError(t, stream.Close())
+		require.Equal(t, original, clientHeaders)
 	}
-	turn(a, `{"input":[]}`)
-	turn(b, `{"input":[]}`)
+	for _, lane := range []*shared.ResponsesLane{a, b} {
+		turn(lane, `{"input":[]}`)
+		require.Len(t, handshakes, 1)
+		headers := <-handshakes
+		for _, key := range []string{"Session_id", "Session-Id", "X-Session-Id"} {
+			require.Equal(t, []string{lane.ID()}, headers.Values(key), key)
+		}
+		require.Equal(t, "thread", headers.Get("Thread-Id"))
+		require.Equal(t, "custom_id", headers.Get("X-Siwc-Session-Id"))
+	}
 	// When
 	a.Close()
 	<-closed
 	turn(b, `{"previous_response_id":"provider_id","input":[{"role":"user","content":"survivor"}]}`)
 	// Then
-	require.Equal(t, int32(2), upgrades.Load())
+	require.Empty(t, handshakes)
 	executor.mu.Lock()
 	require.Len(t, executor.pool, 1)
 	executor.mu.Unlock()

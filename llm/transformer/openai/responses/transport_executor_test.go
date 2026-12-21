@@ -41,6 +41,66 @@ func TestHandshakeBadRequestFallbackScope(t *testing.T) {
 	}
 }
 
+func TestResponsesSessionHeadersOnHTTPFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		clientWS bool
+	}{
+		{"websocket-client", true},
+		{"http-client", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var upgrades, posts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Empty(t, r.Header.Values("Session-Id"))
+				if websocket.IsWebSocketUpgrade(r) {
+					upgrades.Add(1)
+					if tc.clientWS {
+						assert.Equal(t, []string{"lane"}, r.Header.Values("Session_id"))
+						assert.Equal(t, []string{"lane"}, r.Header.Values("X-Session-Id"))
+					} else {
+						assert.Empty(t, r.Header.Values("Session_id"))
+						assert.Equal(t, []string{"client"}, r.Header.Values("X-Session-Id"))
+					}
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				posts.Add(1)
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Empty(t, r.Header.Values("Session_id"))
+				assert.Equal(t, []string{"client"}, r.Header.Values("X-Session-Id"))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":"resp_ok","status":"completed","output":[]}`))
+			}))
+			defer srv.Close()
+			client := httpclient.NewHttpClientWithClient(srv.Client())
+			defer client.CloseIdleConnections()
+			ws := NewWebSocketExecutor(client)
+			defer ws.Close()
+
+			ctx := t.Context()
+			if tc.clientWS {
+				lane := shared.NewResponsesLane("lane", shared.NewResponsesBudget(1<<20))
+				defer lane.Close()
+				ctx = shared.WithResponsesLane(shared.WithResponsesWebSocket(ctx), lane)
+			}
+			_, err := NewTransportExecutor(client, ws, false).Do(ctx, &httpclient.Request{
+				Method:  http.MethodPost,
+				URL:     srv.URL,
+				Headers: http.Header{"X-Session-Id": {"client"}},
+				Body:    []byte(`{"input":"hello"}`),
+				ResponsesWebSocket: &httpclient.ResponsesWebSocketPolicy{
+					VerifiedHTTP: !tc.clientWS,
+					HTTPURL:      srv.URL,
+				},
+			})
+			require.NoError(t, err)
+			require.EqualValues(t, 1, upgrades.Load())
+			require.EqualValues(t, 1, posts.Load())
+		})
+	}
+}
+
 func TestTransportFollowsClientAndCapability(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		for _, clientWS := range []bool{false, true} {
