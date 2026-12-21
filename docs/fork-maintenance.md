@@ -1,6 +1,8 @@
 # Fork 维护台账
 
-## Responses 同会话并发与推理进度（待发布）
+## rc1-fork.47 Responses 同会话并发与推理进度（2026-12-21）
+
+本版沿用 `looplj/axonhub` 的 `v1.0.0-rc1` 基线。精简正式版提供 Linux amd64、arm64 镜像和 `release.json`。从 fork.46 升级无需数据库迁移或新增必填配置。
 
 HTTP 客户端并发提交完整历史时，后台压缩和完成检查可能占住同一条上游 WebSocket。支持独立请求的端点可使用两条额外连接，显式续接按连接代次和响应编号定位。同步上游时用 `TestWebSocketColdSessionSharesHandshakes`、`TestWebSocketParallelFullHistory` 和 `TestWebSocketBusySessionKeepsSerialBoundaries` 核对握手次数、并发上限、等待取消和原连接续接。
 
