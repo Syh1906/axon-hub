@@ -26,6 +26,9 @@ type controlTestRun struct{ stopped atomic.Bool }
 
 func (run *controlTestRun) CanInterrupt() bool { return !run.stopped.Load() }
 func (run *controlTestRun) Interrupt() bool    { return run.stopped.CompareAndSwap(false, true) }
+func (run *controlTestRun) LiveStreamTiming() *objects.RequestStreamTiming {
+	return &objects.RequestStreamTiming{FirstEvent: "axonhub.reasoning.started", FirstEventMs: new(int64(2100)), Attempts: 1}
+}
 
 func TestRequestControlsProjectPermissions(t *testing.T) {
 	db := enttest.NewEntClient(t, "sqlite3", "file:request_controls_graphql?mode=memory&_fk=0")
@@ -35,7 +38,7 @@ func TestRequestControlsProjectPermissions(t *testing.T) {
 	other := db.Project.Create().SetName("other").SaveX(setup)
 	tr := db.Trace.Create().SetProjectID(project.ID).SetTraceID("conversation").SaveX(setup)
 	row := db.Request.Create().SetProjectID(project.ID).SetTraceID(tr.ID).SetRoutingThreadID(0).SetModelID("model").
-		SetStatus("processing").SetRequestBody(objects.JSONRawMessage(`{}`)).SaveX(setup)
+		SetStatus("processing").SetStream(true).SetRequestBody(objects.JSONRawMessage(`{}`)).SaveX(setup)
 	service := biz.NewRequestService(db, xcache.Config{Mode: xcache.ModeMemory}, nil, nil, nil, nil, nil)
 	run := &controlTestRun{}
 	defer service.TrackActiveRequest(row.ID, run)()
@@ -60,6 +63,15 @@ func TestRequestControlsProjectPermissions(t *testing.T) {
 	ctx, err := authz.WithPrincipal(contexts.WithUser(t.Context(), viewer), authz.Principal{Type: authz.PrincipalTypeUser, UserID: &viewer.ID})
 	require.NoError(t, err)
 	writer := contexts.WithProjectID(contexts.ForkRequest(ctx), project.ID)
+	live := "{ requestLogs(first:1) { edges { node { stream status streamTiming { firstEvent firstEventMs contentWriteMs } } } } }"
+	preview := query(writer, live)
+	require.NotContains(t, preview, "errors")
+	require.Equal(t, map[string]any{"data": map[string]any{"requestLogs": map[string]any{"edges": []any{map[string]any{
+		"node": map[string]any{"stream": true, "status": "processing", "streamTiming": map[string]any{
+			"firstEvent": "axonhub.reasoning.started", "firstEventMs": float64(2100), "contentWriteMs": nil,
+		}},
+	}}}}}, preview)
+	require.Nil(t, db.Request.GetX(setup, row.ID).StreamTiming)
 	target := fmt.Sprintf(`"gid://axonhub/Request/%d"`, row.ID)
 	interrupt := "mutation { interruptRequest(requestID:" + target + ") }"
 	terminate := "mutation { terminateRequestSession(requestID:" + target + ", bindingVersion:\"\") }"

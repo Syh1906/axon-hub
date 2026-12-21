@@ -29,10 +29,34 @@ func (e *WebSocketExecutor) acquireContinuation(ctx context.Context, request *ht
 	if bypass != "" {
 		return nil, shared.ResponsesRecoveryError()
 	}
+	var generation uint64
+	if attempt := shared.GetResponsesAttempt(ctx); attempt != nil {
+		generation = attempt.Origin().Generation
+	}
+	var candidates [1 + webSocketParallelSlots]*pooledWebSocketConn
 	e.mu.Lock()
-	pc := e.pool[key]
+	for i := range candidates {
+		key.Slot = i
+		candidates[i] = e.pool[key]
+	}
 	closed := e.closed
 	e.mu.Unlock()
+	// 有来源记录时只认原连接。未记录代次的调用方按已完成的响应编号匹配。
+	var pc *pooledWebSocketConn
+	for _, candidate := range candidates {
+		if candidate == nil {
+			continue
+		}
+		if generation != 0 {
+			if candidate.generation == generation {
+				pc = candidate
+				break
+			}
+		} else if _, previous := candidate.previousTurn(); previous == id {
+			pc = candidate
+			break
+		}
+	}
 	if closed || pc == nil {
 		return nil, shared.ResponsesRecoveryError()
 	}

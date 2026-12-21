@@ -33,6 +33,9 @@ import (
 // a previous response ID starts an independent turn on this connection.
 const IndependentRequestsHeader = "X-Axonhub-Ws-Independent-Requests"
 
+// 仅在双方同意时用控制帧报告推理开始，业务帧仍由 Responses 协议处理。
+const WebSocketProgressHeader = "X-Axonhub-Ws-Progress"
+
 const WebSocketBetaHeaderValue = "responses_websockets=2026-02-06"
 
 const (
@@ -51,6 +54,7 @@ const (
 	defaultWebSocketIdleTTL       = 50 * time.Minute
 	defaultWebSocketMaxLifetime   = 50 * time.Minute
 	defaultWebSocketMaxPoolSize   = 128
+	webSocketParallelSlots        = 2
 	defaultWebSocketMaxRetainedIn = 16 << 20
 	minWebSocketCleanupDelay      = 10 * time.Millisecond
 )
@@ -64,6 +68,7 @@ type WebSocketExecutor struct {
 
 	mu               sync.Mutex
 	pool             map[webSocketPoolKey]*pooledWebSocketConn
+	opening          map[webSocketPoolKey]chan struct{}
 	cleanupScheduled bool
 	cleanupTimer     *time.Timer
 	closed           bool
@@ -91,6 +96,7 @@ func NewWebSocketExecutor(inner pipeline.Executor) *WebSocketExecutor {
 		inner:            inner,
 		dialer:           dialer,
 		pool:             map[webSocketPoolKey]*pooledWebSocketConn{},
+		opening:          map[webSocketPoolKey]chan struct{}{},
 		idleTTL:          defaultWebSocketIdleTTL,
 		maxLifetime:      defaultWebSocketMaxLifetime,
 		maxPoolSize:      defaultWebSocketMaxPoolSize,
@@ -339,6 +345,7 @@ func (e *WebSocketExecutor) DoStream(ctx context.Context, request *httpclient.Re
 func (e *WebSocketExecutor) acquireAndWrite(ctx context.Context, request *httpclient.Request, wsURL string, headers http.Header, payload webSocketCreatePayload, timing *httpclient.WebSocketTimings) (*webSocketLease, error) {
 	lease, err := e.acquirePreparedLease(ctx, request, wsURL, headers, payload, timing)
 	if err == nil {
+		lease.trace = request.TransportTrace
 		if pc := lease.pooled; pc != nil {
 			if pc.firstHeaders != nil {
 				request.ObserveResponseHeaders(ctx, pc.firstHeaders)
@@ -408,6 +415,7 @@ func (e *WebSocketExecutor) Close() error {
 }
 
 type webSocketPoolKey struct {
+	Slot       int
 	ChannelID  int
 	Model      string
 	URL        string
@@ -450,6 +458,7 @@ type pooledWebSocketConn struct {
 }
 
 type webSocketLease struct {
+	trace         *httpclient.TransportTrace
 	conn          *websocket.Conn
 	owner         *WebSocketExecutor
 	pooled        *pooledWebSocketConn
@@ -477,7 +486,7 @@ func (e *WebSocketExecutor) acquirePreparedLease(ctx context.Context, request *h
 		if previous != "" {
 			lease, err = e.acquireContinuation(ctx, request, wsURL, headers, previous)
 		} else {
-			lease, err = e.acquire(ctx, request, wsURL, headers)
+			lease, err = e.acquire(ctx, request, wsURL, headers, payload)
 		}
 		timing.CheckoutMs += time.Since(started).Milliseconds()
 		if err != nil {
@@ -545,7 +554,7 @@ func (e *WebSocketExecutor) acquirePreparedLease(ctx context.Context, request *h
 	return lease, nil
 }
 
-func (e *WebSocketExecutor) acquire(ctx context.Context, request *httpclient.Request, wsURL string, headers http.Header) (*webSocketLease, error) {
+func (e *WebSocketExecutor) acquire(ctx context.Context, request *httpclient.Request, wsURL string, headers http.Header, payload webSocketCreatePayload) (*webSocketLease, error) {
 	key, bypass := e.poolKey(ctx, request, wsURL, headers)
 	if bypass != "" {
 		conn, handshake, err := e.dial(ctx, request, wsURL, headers)
@@ -556,42 +565,115 @@ func (e *WebSocketExecutor) acquire(ctx context.Context, request *httpclient.Req
 		return &webSocketLease{conn: conn, poolBypass: bypass}, nil
 	}
 
+	input, conversation := payload["input"], payload["conversation"]
+	httpResponses := shared.IsResponsesAPI(ctx) && !shared.IsResponsesWebSocket(ctx)
+	independent := httpResponses && (len(conversation) == 0 || bytes.Equal(conversation, []byte("null"))) &&
+		len(input) > 0 && (input[0] == '[' || input[0] == '"')
 	for {
-		pc, err := e.getOrDialPooled(ctx, request, key, wsURL, headers)
+		pc, err := e.checkout(ctx, request, headers, key, httpResponses, independent)
 		if err != nil {
 			return nil, err
 		}
+		closed, expired, used := pc.leaseState(time.Now(), e.maxLifetime)
+		if closed || expired {
+			e.releasePooled(pc, true, false)
+			continue
+		}
+		return &webSocketLease{conn: pc.conn, owner: e, pooled: pc, reused: used, generation: pc.generation}, nil
+	}
+}
 
-		select {
-		case pc.inFlight <- struct{}{}:
-			closed, expired, used := pc.leaseState(time.Now(), e.maxLifetime)
-			if closed || expired {
-				<-pc.inFlight
-				e.evict(pc)
+var errWebSocketPoolFull = errors.New("websocket session pool is full")
+
+// 主连接空闲时优先复用。只有支持独立输入的对端才能为 HTTP 请求使用额外连接。
+func (e *WebSocketExecutor) checkout(ctx context.Context, request *httpclient.Request, headers http.Header, key webSocketPoolKey, httpResponses, independent bool) (*pooledWebSocketConn, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		e.mu.Lock()
+		if e.closed {
+			e.mu.Unlock()
+			return nil, fmt.Errorf("websocket executor is closed")
+		}
+		e.cleanupExpiredLocked(time.Now())
+		var sockets [1 + webSocketParallelSlots]*pooledWebSocketConn
+		var slots [len(sockets)]chan struct{}
+		var opening [len(sockets)]chan struct{}
+		dialSlot := -1
+		for i := range sockets {
+			if i > 0 && (!independent || sockets[0] == nil || !sockets[0].independentRequests) {
+				break
+			}
+			key.Slot = i
+			pc := e.pool[key]
+			if pc == nil {
+				opening[i] = e.opening[key]
+				if opening[i] == nil && dialSlot < 0 {
+					dialSlot = i
+				}
 				continue
 			}
-			return &webSocketLease{conn: pc.conn, owner: e, pooled: pc, reused: used, generation: pc.generation}, nil
+			select {
+			case pc.inFlight <- struct{}{}:
+				e.mu.Unlock()
+				return pc, nil
+			default:
+				sockets[i], slots[i] = pc, pc.inFlight
+			}
+		}
+		if dialSlot == 0 || dialSlot > 0 && (e.maxPoolSize <= 0 || len(e.pool)+len(e.opening) < e.maxPoolSize) {
+			key.Slot = dialSlot
+			if httpResponses {
+				e.opening[key] = make(chan struct{})
+			}
+			e.mu.Unlock()
+			pc, err := e.dialPooled(ctx, request, key, headers)
+			if httpResponses {
+				e.mu.Lock()
+				close(e.opening[key])
+				delete(e.opening, key)
+				e.mu.Unlock()
+			}
+			if err != nil {
+				if dialSlot > 0 && errors.Is(err, errWebSocketPoolFull) {
+					continue
+				}
+				return nil, err
+			}
+			select {
+			case pc.inFlight <- struct{}{}:
+				return pc, nil
+			default:
+				continue
+			}
+		}
+		e.mu.Unlock()
+
+		// 等待握手的请求也能使用刚释放的连接，不必等指定分支的握手完成。
+		select {
+		case slots[0] <- struct{}{}:
+			return sockets[0], nil
+		case slots[1] <- struct{}{}:
+			return sockets[1], nil
+		case slots[2] <- struct{}{}:
+			return sockets[2], nil
+		case <-opening[0]:
+		case <-opening[1]:
+		case <-opening[2]:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
 }
 
-func (e *WebSocketExecutor) getOrDialPooled(ctx context.Context, request *httpclient.Request, key webSocketPoolKey, wsURL string, headers http.Header) (*pooledWebSocketConn, error) {
+func (e *WebSocketExecutor) dialPooled(ctx context.Context, request *httpclient.Request, key webSocketPoolKey, headers http.Header) (*pooledWebSocketConn, error) {
 	now := time.Now()
-	e.mu.Lock()
-	if e.closed {
-		e.mu.Unlock()
-		return nil, fmt.Errorf("websocket executor is closed")
-	}
-	e.cleanupExpiredLocked(now)
-	if pc := e.pool[key]; pc != nil && !pc.isClosed() {
-		e.mu.Unlock()
-		return pc, nil
-	}
-	e.mu.Unlock()
 
-	conn, handshake, err := e.dial(ctx, request, wsURL, headers)
+	if request.TransportTrace != nil {
+		headers.Set(WebSocketProgressHeader, "1")
+	}
+	conn, handshake, err := e.dial(ctx, request, key.URL, headers)
 	if err != nil {
 		return nil, err
 	}
@@ -599,7 +681,7 @@ func (e *WebSocketExecutor) getOrDialPooled(ctx context.Context, request *httpcl
 	pc := &pooledWebSocketConn{
 		firstHeaders:        handshake,
 		billingTierAck:      handshake.Get(httpclient.BillingTierAckHeader) == "1",
-		independentRequests: supportsIndependentRequests(wsURL, handshake),
+		independentRequests: supportsIndependentRequests(key.URL, handshake),
 		key:                 key,
 		conn:                conn,
 		inFlight:            make(chan struct{}, 1),
@@ -607,6 +689,9 @@ func (e *WebSocketExecutor) getOrDialPooled(ctx context.Context, request *httpcl
 		lastUsedAt:          now,
 		readerDone:          make(chan struct{}),
 		readerExited:        make(chan struct{}),
+	}
+	if headers.Get(WebSocketProgressHeader) == "1" && handshake.Get(WebSocketProgressHeader) == "1" {
+		conn.SetPongHandler(pc.observeProgress)
 	}
 
 	e.mu.Lock()
@@ -620,14 +705,10 @@ func (e *WebSocketExecutor) getOrDialPooled(ctx context.Context, request *httpcl
 		_ = conn.Close()
 		return existing, nil
 	}
-	// maxPoolSize is a hard cap on tracked pooled sessions (idle + in-flight).
-	// If every tracked session is currently in-flight, this returns capacity
-	// backpressure instead of opening unbounded overflow WebSockets. Same-session
-	// concurrency does not hit this branch; it waits on that session's inFlight slot.
-	if e.maxPoolSize > 0 && len(e.pool) >= e.maxPoolSize && !e.evictOldestIdleLocked() {
+	if e.maxPoolSize > 0 && len(e.pool) >= e.maxPoolSize && (key.Slot != 0 || !e.evictOldestIdleLocked()) {
 		e.mu.Unlock()
 		_ = conn.Close()
-		return nil, fmt.Errorf("websocket session pool is full")
+		return nil, errWebSocketPoolFull
 	}
 	e.pool[key] = pc
 	pc.generation = webSocketGeneration.Add(1)
@@ -760,6 +841,7 @@ var webSocketPoolIdentityExcludedHeaders = canonicalHeaderSet(
 	"Cache-Control",
 	"Connection",
 	IndependentRequestsHeader,
+	WebSocketProgressHeader,
 
 	// Per-request observability headers must not shard the session pool.
 	"Baggage",
@@ -1105,6 +1187,10 @@ func prepareWebSocketPayloadForLease(payload webSocketCreatePayload, lease *webS
 	if lease.native {
 		return "native_request", nil
 	}
+	if lease.pooled.key.Slot != 0 {
+		// 并发分支可能属于不同任务，不用旧分支的前缀推断续接编号。
+		return lease.independentRequest("parallel_full_input")
+	}
 
 	// A provider-managed conversation supplies history outside the input array.
 	// It cannot serve as the basis for an inferred previous_response_id.
@@ -1238,6 +1324,7 @@ func applyWebSocketAuth(headers http.Header, auth *httpclient.AuthConfig) error 
 func managedWebSocketHeaders() map[string]struct{} {
 	return map[string]struct{}{
 		IndependentRequestsHeader: {},
+		WebSocketProgressHeader:   {},
 		"Content-Length":          {},
 		"Content-Type":            {},
 		"Host":                    {},

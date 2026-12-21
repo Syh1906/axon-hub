@@ -10,6 +10,32 @@ import (
 	"github.com/looplj/axonhub/internal/pkg/xcontext"
 )
 
+// 首段回复规则可能在流对象创建前等待读取正文，先登记本次转发的时钟。
+func (s *streamLifecycle) trackProgress(clock *contexts.AttemptClock, start time.Time) {
+	s.mu.Lock()
+	s.progressClock, s.progressStart = clock, start
+	s.mu.Unlock()
+}
+
+// LiveStreamTiming 只读取当前执行的计时，重试切换执行后不沿用先前的进度。
+func (s *streamLifecycle) LiveStreamTiming() *objects.RequestStreamTiming {
+	if winner := s.controlWinner.Load(); winner != nil {
+		return winner.LiveStreamTiming()
+	}
+	s.mu.Lock()
+	clock, start := s.progressClock, s.progressStart
+	s.mu.Unlock()
+	if clock == nil || start.IsZero() {
+		return nil
+	}
+	event := clock.OutputProgress(true)
+	if event == nil {
+		return nil
+	}
+	ms := event.At.Sub(start).Milliseconds()
+	return &objects.RequestStreamTiming{FirstEvent: event.Type, FirstEventMs: &ms, Attempts: clock.Number}
+}
+
 func (s *PersistenceState) observeRequestDelivery(ctx context.Context) {
 	clock := contexts.GetRequestClock(ctx)
 	if clock == nil || s.Request == nil || !s.Request.Stream || s.RequestExec == nil || s.Perf == nil {

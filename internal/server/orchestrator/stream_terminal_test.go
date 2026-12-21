@@ -16,6 +16,31 @@ import (
 	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 )
 
+func TestLiveStreamTimingFollowsActiveAttempt(t *testing.T) {
+	start := time.Now().Add(-time.Second)
+	_, clock := contexts.WithRequestClock(t.Context(), start)
+	owner := new(streamLifecycle)
+	trace := new(httpclient.TransportTrace)
+	owner.trackProgress(clock.AddAttempt(1, 2, trace), start)
+	require.Nil(t, owner.LiveStreamTiming())
+	trace.SetPeerReasoning(true)
+	timing := owner.LiveStreamTiming()
+	require.NotNil(t, timing)
+	require.Equal(t, httpclient.WebSocketReasoningSignal, timing.FirstEvent)
+	require.GreaterOrEqual(t, *timing.FirstEventMs, int64(1000))
+	require.Nil(t, timing.ContentWriteMs)
+	require.Nil(t, timing.AnswerWriteMs)
+
+	owner.closeAttempt()
+	require.Nil(t, owner.LiveStreamTiming())
+	second := clock.AddAttempt(2, 2, nil)
+	owner.trackProgress(second, time.Now())
+	require.Nil(t, owner.LiveStreamTiming())
+	second.ObserveOutputProgress(llm.APIFormatOpenAIResponse, &httpclient.StreamEvent{Data: []byte(`{"type":"response.output_text.delta","delta":"ok"}`)})
+	require.Equal(t, 2, owner.LiveStreamTiming().Attempts)
+	require.Equal(t, "response.output_text.delta", owner.LiveStreamTiming().FirstEvent)
+}
+
 func TestResponsesAttemptClockObservesRawEventsBeforeTransformation(t *testing.T) {
 	ctx, clock := contexts.WithRequestClock(t.Context(), time.Now())
 	state := &PersistenceState{attemptClock: clock.AddAttempt(1, 2, nil)}

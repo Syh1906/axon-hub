@@ -11,6 +11,21 @@ import (
 	"github.com/looplj/axonhub/llm/httpclient"
 )
 
+func TestUnconfirmedPeerReasoningDoesNotCommitAttempt(t *testing.T) {
+	_, clock := WithRequestClock(t.Context(), time.Now())
+	trace := new(httpclient.TransportTrace)
+	first := clock.AddAttempt(1, 2, trace)
+	trace.SetPeerReasoning(true)
+	require.NotNil(t, first.OutputProgress(true))
+	next := clock.AddAttempt(2, 2, new(httpclient.TransportTrace))
+	require.Nil(t, next.OutputProgress(true))
+	require.Nil(t, clock.Snapshot().Attempts[0].Semantic)
+	require.Nil(t, clock.Snapshot().FirstWriteContent)
+	next.Trace.SetPeerReasoning(true)
+	next.ObserveOutputProgress(llm.APIFormatOpenAIResponseWebSocket, &httpclient.StreamEvent{Data: []byte(`{"type":"response.output_text.delta","delta":"ok"}`)})
+	require.Equal(t, "response.output_text.delta", clock.Snapshot().Attempts[1].Semantic.Type)
+}
+
 func TestSemanticProgressIsIndependentOfDeliveredContent(t *testing.T) {
 	for _, format := range []llm.APIFormat{llm.APIFormatOpenAIResponse, llm.APIFormatOpenAIResponseWebSocket} {
 		_, clock := WithRequestClock(t.Context(), time.Now())

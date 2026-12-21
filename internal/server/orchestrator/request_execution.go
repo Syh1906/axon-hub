@@ -220,6 +220,9 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawRequest(ctx context.Con
 	attachExecutionTransport(state, request)
 	clock := contexts.GetRequestClock(ctx)
 	state.attemptClock = clock.AddAttempt(requestExec.ID, requestExec.ChannelID, request.TransportTrace)
+	if owner := streamLifecycleFromContext(ctx); owner != nil && state.Perf != nil && state.Perf.Stream {
+		owner.trackProgress(state.attemptClock, state.Perf.StartTime)
+	}
 	state.observeProtocolWork(clock, request)
 	state.observeFirstContentChoice(ctx, requestExec)
 	state.FailureStage = "execution"

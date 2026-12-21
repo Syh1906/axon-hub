@@ -17,11 +17,96 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 
+	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/server/orchestrator"
+	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/streams"
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 	"github.com/looplj/axonhub/llm/transformer/shared"
 )
+
+func TestResponsesWebSocketPeerReasoningBeforeContent(t *testing.T) {
+	release := make(chan struct{})
+	reasoning := &httpclient.StreamEvent{Data: []byte(`{"type":"response.output_item.added","item":{"type":"reasoning"}}`)}
+	server := newResponsesWebSocketTestServer(t, func(ctx context.Context, req *httpclient.Request) (orchestrator.ChatCompletionResult, error) {
+		if req.Headers.Get(responses.WebSocketProgressHeader) != "" {
+			t.Error("progress negotiation leaked to the provider")
+		}
+		attempt := contexts.GetRequestClock(ctx).AddAttempt(1, 2, nil)
+		attempt.ObserveOutputProgress(llm.APIFormatOpenAIResponse, reasoning)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return orchestrator.ChatCompletionResult{}, ctx.Err()
+		}
+		return orchestrator.ChatCompletionResult{ChatCompletionStream: streams.SliceStream([]*httpclient.StreamEvent{
+			reasoning,
+			{Data: []byte(`{"type":"response.reasoning_summary_text.delta","delta":"ready"}`)},
+			{Data: []byte(`{"type":"response.completed","response":{"id":"r","status":"completed","output":[]}}`)},
+		})}, nil
+	}, nil, 5*time.Second)
+
+	ctx, cancel := context.WithTimeout(shared.WithSessionID(shared.WithSessionScope(t.Context(), "scope"), "session"), 5*time.Second)
+	defer cancel()
+	executor := responses.NewWebSocketExecutor(nil)
+	defer executor.Close()
+	trace := new(httpclient.TransportTrace)
+	_, clock := contexts.WithRequestClock(ctx, time.Now())
+	attempt := clock.AddAttempt(3, 4, trace)
+	stream, err := executor.DoStream(ctx, &httpclient.Request{
+		URL: server.URL + "/v1/responses", TransportTrace: trace, Body: []byte(`{"model":"m","input":"hello"}`),
+	})
+	require.NoError(t, err)
+	defer stream.Close()
+	require.Eventually(t, func() bool { return attempt.OutputProgress(true) != nil }, 3*time.Second, 5*time.Millisecond)
+	hint := attempt.OutputProgress(true)
+	require.Equal(t, httpclient.WebSocketReasoningSignal, hint.Type)
+	require.Nil(t, clock.Snapshot().Attempts[0].Semantic)
+	require.True(t, attempt.ProtocolFirstOutput().IsZero())
+	close(release)
+	var events []string
+	for stream.Next() {
+		ev := stream.Current()
+		events = append(events, ev.Type)
+		attempt.ObserveOutputProgress(llm.APIFormatOpenAIResponseWebSocket, ev)
+		attempt.ObserveResponsesEvent(ev)
+	}
+	require.NoError(t, stream.Err())
+	require.Equal(t, []string{"response.output_item.added", "response.reasoning_summary_text.delta", "response.completed"}, events)
+	final := clock.Snapshot().Attempts[0]
+	require.Equal(t, hint.At, final.Semantic.At)
+	require.True(t, final.FirstDelta.At.After(hint.At))
+	require.True(t, attempt.ProtocolFirstOutput().After(hint.At))
+}
+
+func TestResponsesWebSocketProgressRequiresNegotiatedDefaultStream(t *testing.T) {
+	server := newResponsesWebSocketTestServer(t, func(ctx context.Context, req *httpclient.Request) (orchestrator.ChatCompletionResult, error) {
+		attempt := contexts.GetRequestClock(ctx).AddAttempt(1, 2, nil)
+		attempt.ObserveOutputProgress(llm.APIFormatOpenAIResponse, &httpclient.StreamEvent{
+			Data: []byte(`{"type":"response.output_item.added","item":{"type":"reasoning"}}`),
+		})
+		return orchestrator.ChatCompletionResult{ChatCompletionStream: streams.SliceStream([]*httpclient.StreamEvent{
+			{Data: []byte(`{"type":"response.completed","response":{"id":"r","status":"completed","output":[]}}`)},
+		})}, nil
+	}, nil)
+	for _, tc := range []struct {
+		header http.Header
+		input  string
+	}{
+		{nil, `{"type":"response.create","model":"m","input":"hello"}`},
+		{http.Header{responses.WebSocketProgressHeader: {"1"}}, `{"type":"response.create","model":"m","stream_id":"other","input":"hello"}`},
+	} {
+		conn := dialResponsesWebSocket(t, server.URL, tc.header)
+		conn.SetPongHandler(func(string) error { return errors.New("unexpected progress frame") })
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+		require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(tc.input)))
+		_, payload, err := conn.ReadMessage()
+		_ = conn.Close()
+		require.NoError(t, err)
+		require.Equal(t, "response.completed", gjson.GetBytes(payload, "type").String())
+	}
+}
 
 func TestResponsesWebSocketProcessesSequentialResponseCreateEvents(t *testing.T) {
 	requests := make(chan *httpclient.Request, 2)

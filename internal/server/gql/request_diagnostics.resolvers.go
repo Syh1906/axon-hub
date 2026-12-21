@@ -36,6 +36,7 @@ func (r *queryResolver) RequestContinuations(ctx context.Context, requestID obje
 	if err == nil && page != nil {
 		records := make([]*ent.Request, 0, len(page.Edges))
 		for _, edge := range page.Edges {
+			r.requestService.PopulateLiveStreamTiming(edge.Node)
 			records = append(records, edge.Node)
 		}
 		if err := cacheRequestChannels(ctx, r.client, records); err != nil {
@@ -108,6 +109,7 @@ func (r *queryResolver) RequestLogs(ctx context.Context, after *entgql.Cursor[in
 	if err == nil && page != nil {
 		requests := make([]*ent.Request, 0, len(page.Edges))
 		for _, edge := range page.Edges {
+			r.requestService.PopulateLiveStreamTiming(edge.Node)
 			requests = append(requests, edge.Node)
 		}
 		if err := cacheRequestChannels(ctx, r.client, requests); err != nil {

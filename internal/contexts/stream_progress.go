@@ -9,6 +9,8 @@ import (
 	"github.com/looplj/axonhub/llm/httpclient"
 )
 
+const reasoningStarted = "response.output_item.added.reasoning"
+
 // Protocols without a native event classifier still expose normalized output.
 // Keep Responses on its strict protocol rules even for unknown/terminal frames.
 func (a *AttemptClock) ObserveNormalizedOutput(format llm.APIFormat) {
@@ -23,10 +25,27 @@ func (a *AttemptClock) ObserveNormalizedOutput(format llm.APIFormat) {
 }
 
 func (a *AttemptClock) recordOutputProgress(event *TimedStreamEvent, emptyTextStart bool) {
-	a.semantic.CompareAndSwap(nil, event)
+	first := a.semantic.CompareAndSwap(nil, event)
 	if !emptyTextStart {
 		a.protocolOutput.CompareAndSwap(nil, event)
 	}
+	if first && event.Type == reasoningStarted && a.notifyReasoning != nil {
+		a.notifyReasoning(true)
+	}
+}
+
+// 处理中可展示对端的临时提示。最终计时只采纳实际响应流确认的推理事件。
+func (a *AttemptClock) OutputProgress(live bool) *TimedStreamEvent {
+	event := a.semantic.Load()
+	at := a.Trace.PeerReasoningAt()
+	if at == nil {
+		return event
+	}
+	confirmed := event != nil && event.Type == reasoningStarted && at.Before(event.At)
+	if confirmed || live && event == nil {
+		return &TimedStreamEvent{Type: httpclient.WebSocketReasoningSignal, At: *at}
+	}
+	return event
 }
 
 // ProtocolFirstOutput skips empty message containers for protocol comparisons.

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 
@@ -20,7 +21,9 @@ import (
 	"github.com/looplj/axonhub/internal/pkg/xcache"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/orchestrator"
+	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
+	"github.com/looplj/axonhub/llm/streams"
 )
 
 func fixtureChannelTester(ctx context.Context, client *ent.Client, api *OpenAIHandlers, projectID int) (context.Context, objects.GUID, *orchestrator.TestChannelOrchestrator) {
@@ -28,6 +31,54 @@ func fixtureChannelTester(ctx context.Context, client *ent.Client, api *OpenAIHa
 	ctx = contexts.WithSource(contexts.WithProjectID(contexts.WithUser(ctx, client.User.Query().OnlyX(ctx)), projectID), request.SourceTest)
 	p := api.ChatCompletionHandlers.ChatCompletionOrchestrator
 	return ctx, objects.GUID{Type: "Channel", ID: client.Channel.Query().OnlyIDX(ctx)}, orchestrator.NewTestChannelOrchestrator(p.ChannelService, p.RequestService, p.SystemService, p.UsageLogService, p.PromptProtecter.(*biz.PromptProtectionRuleService), httpclient.NewHttpClient(), orchestrator.ChannelTestTimeout(5*time.Second))
+}
+
+func TestWebSocketPeerRetryDuringFirstReplyInspection(t *testing.T) {
+	observe := make(chan func() bool, 1)
+	upstream := newResponsesWebSocketTestServer(t, func(ctx context.Context, req *httpclient.Request) (orchestrator.ChatCompletionResult, error) {
+		hasProgress := <-observe
+		clock := contexts.GetRequestClock(ctx)
+		first := clock.AddAttempt(1, 2, nil)
+		reasoning := &httpclient.StreamEvent{Data: []byte(`{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs","summary":[]}}`)}
+		first.ObserveOutputProgress(llm.APIFormatOpenAIResponse, reasoning)
+		// 首段规则仍在等待第一个业务帧，此时应能看到对端的临时进度。
+		assert.Eventually(t, hasProgress, 2*time.Second, 5*time.Millisecond)
+		// 对端在同一条 WS 请求内重试。第二次由其他协议转换出推理项，没有提前通知。
+		clock.AddAttempt(2, 3, nil)
+		assert.Eventually(t, func() bool { return !hasProgress() }, 2*time.Second, 5*time.Millisecond)
+		return orchestrator.ChatCompletionResult{ChatCompletionStream: streams.SliceStream([]*httpclient.StreamEvent{
+			reasoning,
+			{Data: []byte(`{"type":"response.reasoning_summary_text.delta","delta":"ok","output_index":0,"summary_index":0,"item_id":"rs"}`)},
+			{Data: []byte(`{"type":"response.completed","response":{"id":"r","object":"response","model":"synthetic-model","status":"completed","output":[]}}`)},
+		})}, nil
+	}, nil, 6*time.Second)
+	db, handlers, project := newResponsesIntegrationFixture(t, upstream.URL, func(c *ent.ChannelCreate) {
+		c.SetEndpoints([]objects.ChannelEndpoint{{APIFormat: "openai/responses-ws"}})
+		c.SetSettings(&objects.ChannelSettings{ResponsesTransportMode: objects.ResponsesTransportWSOnly})
+	})
+	gateway := responsesIntegrationGateway(t, db, handlers, project)
+	orch := handlers.ResponseCompletionHandlers.ChatCompletionOrchestrator
+	ctx := authz.WithTestBypass(ent.NewContext(t.Context(), db))
+	rules := `{"mode":"custom","rules":[{"name":"first","enabled":true,"stage":"first","prefixes":["blocked"],"conditions":[{"field":"text","match":"contains","value":"blocked"}],"actions":[{"kind":"log"}]}]}`
+	require.NoError(t, orch.SystemService.SaveReplyRules(ctx, 0, []byte(rules)))
+	observe <- func() bool {
+		row, err := db.Request.Query().Only(ctx)
+		if err != nil {
+			t.Errorf("read request: %v", err)
+			return false
+		}
+		orch.RequestService.PopulateLiveStreamTiming(row)
+		return row.StreamTiming != nil && row.StreamTiming.FirstEvent == httpclient.WebSocketReasoningSignal
+	}
+	status, body := responsesIntegrationPost(t, gateway, "/v1/responses", `{"model":"synthetic-model","stream":true,"input":"hello"}`)
+	require.Equal(t, http.StatusOK, status, string(body))
+	require.Contains(t, string(body), "response.completed")
+	require.NotContains(t, string(body), httpclient.WebSocketReasoningSignal)
+	require.NotContains(t, string(body), httpclient.WebSocketReasoningReset)
+	row := db.Request.Query().OnlyX(ctx)
+	require.NotNil(t, row.StreamTiming)
+	require.Equal(t, "response.output_item.added.reasoning", row.StreamTiming.FirstEvent)
+	require.NotNil(t, row.StreamTiming.ContentWriteMs)
 }
 
 func TestResponsesTransportModeForHTTPClient(t *testing.T) {

@@ -64,6 +64,9 @@ func serveResponsesWebSocket(
 
 	responseHeaders := c.Writer.Header().Clone()
 	responseHeaders.Set(responses.IndependentRequestsHeader, "1")
+	if c.Request.Header.Get(responses.WebSocketProgressHeader) == "1" {
+		responseHeaders.Set(responses.WebSocketProgressHeader, "1")
+	}
 	if c.Request.Header.Get(httpclient.AcceptBillingTierHeader) == "1" {
 		responseHeaders.Set(httpclient.BillingTierAckHeader, "1")
 	}
@@ -337,6 +340,18 @@ func (d *responsesWebSocketDispatcher) processMessage(lane *responsesWebSocketLa
 	}
 
 	requestCtx, clock := contexts.WithRequestClock(shared.WithResponsesLane(d.ctx, lane.owner), bodyRead)
+	// 控制帧没有 stream_id，仅用于协商过的默认流，不传响应编号、正文或工具参数。
+	if streamID == "" && d.rawRequest.Header.Get(responses.WebSocketProgressHeader) == "1" {
+		clock.OnReasoningChange(func(active bool) {
+			signal := httpclient.WebSocketReasoningSignal
+			if !active {
+				signal = httpclient.WebSocketReasoningReset
+			}
+			if err := d.conn.WriteControl(websocket.PongMessage, []byte(signal), time.Now().Add(responsesWebSocketPingWriteTimeout)); err != nil {
+				log.Debug(d.ctx, "发送推理进度失败", log.Cause(err))
+			}
+		})
+	}
 	var cancel context.CancelFunc
 	if d.requestTimeout > 0 {
 		requestCtx, cancel = context.WithTimeout(requestCtx, d.requestTimeout)
@@ -700,6 +715,7 @@ func responseWebSocketRequestHeaders(headers http.Header) http.Header {
 		}
 	}
 	result.Del(responses.IndependentRequestsHeader)
+	result.Del(responses.WebSocketProgressHeader)
 	result.Del("Content-Encoding")
 	result.Del("Content-Length")
 	result.Set("Content-Type", "application/json")

@@ -52,6 +52,8 @@ type streamLifecycle struct {
 	unregister      func()
 	controlFinished atomic.Bool
 	controlWinner   atomic.Pointer[streamLifecycle]
+	progressClock   *contexts.AttemptClock
+	progressStart   time.Time
 
 	acknowledged bool
 	deliveryErr  error
@@ -217,6 +219,7 @@ func (s *streamLifecycle) closeAttempt() {
 	s.mu.Lock()
 	attempt := s.attempt
 	s.attempt = nil
+	s.progressClock = nil
 	s.mu.Unlock()
 	if attempt != nil {
 		_ = attempt.Close()

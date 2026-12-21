@@ -14,6 +14,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/ent/trace"
 	"github.com/looplj/axonhub/internal/log"
+	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/llm"
 )
 
@@ -33,6 +34,17 @@ type RequestControls struct {
 type ActiveRequest interface {
 	CanInterrupt() bool
 	Interrupt() bool
+	LiveStreamTiming() *objects.RequestStreamTiming
+}
+
+// PopulateLiveStreamTiming 仅补充已通过权限检查的请求列表，不写入数据库。
+func (s *RequestService) PopulateLiveStreamTiming(req *ent.Request) {
+	if !req.Stream || req.StreamTiming != nil || (req.Status != request.StatusProcessing && req.Status != request.StatusPending) {
+		return
+	}
+	if run, ok := s.activeRequest(req.ID); ok {
+		req.StreamTiming = run.LiveStreamTiming()
+	}
 }
 
 func (s *RequestService) TrackActiveRequest(id int, run ActiveRequest) func() {

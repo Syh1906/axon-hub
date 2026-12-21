@@ -5,6 +5,8 @@ import (
 	"io"
 	"log/slog"
 	"net"
+
+	"github.com/looplj/axonhub/llm/httpclient"
 )
 
 // NextReader services ping, pong and close frames even between turns. A data
@@ -13,6 +15,17 @@ import (
 type pooledWebSocketFrame struct {
 	reader   io.Reader
 	consumed chan struct{}
+}
+
+func (pc *pooledWebSocketConn) observeProgress(data string) error {
+	if data == httpclient.WebSocketReasoningSignal || data == httpclient.WebSocketReasoningReset {
+		pc.mu.Lock()
+		if lease := pc.readerLease; lease != nil && lease.trace != nil {
+			lease.trace.SetPeerReasoning(data == httpclient.WebSocketReasoningSignal)
+		}
+		pc.mu.Unlock()
+	}
+	return nil
 }
 
 func (e *WebSocketExecutor) readPooledSocket(pc *pooledWebSocketConn) {

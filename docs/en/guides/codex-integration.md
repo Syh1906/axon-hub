@@ -345,6 +345,14 @@ The read-only admin GraphQL query `previewModelCodexCatalog(id, clientVersion)` 
 
 ### WebSocket Capability and HTTP Fallback
 
+Concurrent HTTP requests for the same session share the initial WebSocket handshake. When the primary socket is busy and the endpoint supports independent requests, requests with full input can use up to two additional WebSockets. Both count toward the pool limit. The transport log records `parallel_full_input` as the reason. If all eligible sockets are busy, the request waits for an available socket or cancellation.
+
+Requests with `previous_response_id` continue only on the socket that owns that response. Provider-managed conversations and requests on the same native WS stream remain sequential.
+
+When both AxonHub gateways negotiate `X-Axonhub-Ws-Progress: 1` during the WS handshake, the default stream can report the start of reasoning in a Pong control frame. Refresh the request list on the serving instance to see provisional progress. The peer withdraws the previous signal when it retries. When the final stream confirms reasoning, the first event is recorded as `axonhub.reasoning.started`. Hover over the first-token time to see when the gateway delivered the first content and the first answer text.
+
+The signal contains no response ID, text or tool arguments. It does not affect retries, billing or content delivery timing. Clients that do not negotiate progress receive the original Responses events.
+
 The channel's **Supports WebSocket** checkbox declares capability without forcing client transport or changing the base URL. The client provider's `supports_websockets` setting and client version control whether it uses WS. For ordinary Responses requests, an HTTP client can use an upstream WebSocket. The channel’s [upstream transport setting](channel-management.md) controls selection. Automatic can reuse a verified route. Prefer WebSocket can try an unverified route and allows eligible HTTP fallback. WebSocket only requires WS even when the client uses HTTP.
 
 Before `response.create` is sent, connection failures and handshake statuses `404/405/426/501/502/503/504` (or a JSON `200`) can fall back to the same channel's HTTP endpoint. A handshake 400 with an empty body or plain `Bad Request` can also fall back when a dual-transport channel has a configured HTTP endpoint. Authentication, rate-limit, and ordinary parameter errors do not trigger protocol fallback. Subsequent independent turns use fresh evidence for the selected endpoint, credential and model.

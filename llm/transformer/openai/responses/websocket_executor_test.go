@@ -1821,6 +1821,207 @@ func TestIndependentRequestCapabilityIsScopedToEndpoint(t *testing.T) {
 	}
 }
 
+func TestWebSocketColdSessionSharesHandshakes(t *testing.T) {
+	const clients = 6
+	ctx, cancel := context.WithTimeout(shared.WithResponsesAPI(shared.WithSessionID(webSocketTestContext(), "cold")), 5*time.Second)
+	var upgrades, writes atomic.Int32
+	received := make(chan struct{}, clients)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 让同批请求都赶上第一次握手，三个业务请求都到达后才返回终帧。
+		if upgrades.Add(1) == 1 {
+			time.Sleep(100 * time.Millisecond)
+		}
+		conn, err := new(websocket.Upgrader).Upgrade(w, r, http.Header{IndependentRequestsHeader: {"1"}})
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+			n := writes.Add(1)
+			received <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return
+			}
+			reply := fmt.Sprintf(`{"type":"response.completed","response":{"id":"r%d","status":"completed","output":[]}}`, n)
+			if conn.WriteMessage(websocket.TextMessage, []byte(reply)) != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	defer cancel()
+	executor := NewWebSocketExecutor(nil)
+	defer executor.Close()
+	results := make(chan error, clients)
+	for i := range clients {
+		go func() {
+			defer func() {
+				if p := recover(); p != nil {
+					results <- fmt.Errorf("request %d panicked: %v", i, p)
+				}
+			}()
+			body := fmt.Sprintf(`{"model":"m","input":"request-%d"}`, i)
+			_, err := executor.Do(ctx, &httpclient.Request{URL: server.URL, Body: []byte(body)})
+			results <- err
+		}()
+	}
+	for range 3 {
+		select {
+		case <-received:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	close(release)
+	for range clients {
+		require.NoError(t, <-results)
+	}
+	require.EqualValues(t, 3, upgrades.Load())
+	require.EqualValues(t, clients, writes.Load())
+}
+
+func TestWebSocketCheckoutSkipsPendingHandshake(t *testing.T) {
+	executor := NewWebSocketExecutor(nil)
+	executor.idleTTL, executor.maxLifetime = 0, 0
+	primary := &pooledWebSocketConn{independentRequests: true, inFlight: make(chan struct{}, 1)}
+	primary.inFlight <- struct{}{}
+	executor.pool[primary.key] = primary
+	executor.opening[webSocketPoolKey{Slot: 1}] = make(chan struct{})
+	free := &pooledWebSocketConn{key: webSocketPoolKey{Slot: 2}, inFlight: make(chan struct{}, 1)}
+	executor.pool[free.key] = free
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	pc, err := executor.checkout(ctx, &httpclient.Request{}, http.Header{}, primary.key, true, true)
+	require.NoError(t, err)
+	require.Same(t, free, pc)
+}
+
+func TestWebSocketParallelFullHistory(t *testing.T) {
+	var upgrades, writes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := upgrades.Add(1)
+		conn, err := new(websocket.Upgrader).Upgrade(w, r, http.Header{IndependentRequestsHeader: {"1"}})
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			_, raw, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			writes.Add(1)
+			if id := gjson.GetBytes(raw, "previous_response_id").String(); id != "" {
+				assert.Equal(t, fmt.Sprintf("r%d", n), id)
+			}
+			if conn.WriteJSON(map[string]any{"type": "response.completed", "response": map[string]any{
+				"id": fmt.Sprintf("r%d", n), "status": "completed", "output": []any{},
+			}}) != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	executor := NewWebSocketExecutor(nil)
+	defer executor.Close()
+	ctx, cancel := context.WithTimeout(shared.WithResponsesAPI(shared.WithSessionID(webSocketTestContext(), "shared")), 3*time.Second)
+	defer cancel()
+	req := func(fields string) *httpclient.Request {
+		body := `{"model":"m",` + fields + `"input":[{"role":"user","content":"test"}]}`
+		return &httpclient.Request{URL: server.URL, Body: []byte(body)}
+	}
+	// 不消费终帧，模拟前一轮仍在生成。
+	first, err := executor.DoStream(ctx, req(""))
+	require.NoError(t, err)
+	defer first.Close()
+	branch := new(shared.ResponsesAttempt)
+	branchCtx := shared.WithResponsesAttempt(ctx, branch)
+	second, err := executor.DoStream(branchCtx, req(""))
+	require.NoError(t, err)
+	defer second.Close()
+	third, err := executor.DoStream(ctx, req(""))
+	require.NoError(t, err)
+	defer third.Close()
+	require.EqualValues(t, 3, upgrades.Load())
+	wait, stop := context.WithTimeout(ctx, 40*time.Millisecond)
+	_, err = executor.DoStream(wait, req(""))
+	stop()
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	_, err = executor.DoStream(ctx, req(`"previous_response_id":"unknown",`))
+	require.ErrorIs(t, err, shared.ErrResponsesContinuationUnavailable)
+	require.True(t, second.Next())
+	require.Equal(t, "r2", gjson.GetBytes(second.Current().Data, "response.id").String())
+	wait, stop = context.WithTimeout(ctx, 40*time.Millisecond)
+	_, err = executor.DoStream(wait, req(`"conversation":"managed",`))
+	stop()
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	// 第一条连接仍忙，显式续接必须回到第二条连接。
+	require.NotZero(t, branch.Origin().Generation)
+	next, err := executor.Do(branchCtx, req(`"previous_response_id":"r2",`))
+	require.NoError(t, err)
+	require.Equal(t, "r2", gjson.GetBytes(next.Body, "id").String())
+	_, err = executor.Do(ctx, req(`"previous_response_id":"r2",`))
+	require.NoError(t, err)
+	require.True(t, first.Next())
+	require.True(t, third.Next())
+	require.EqualValues(t, 3, upgrades.Load())
+	require.EqualValues(t, 5, writes.Load())
+}
+
+func TestWebSocketBusySessionKeepsSerialBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		independent, native bool
+		maxPool             int
+	}{
+		{"conservative peer", false, false, 3},
+		{"native lane", true, true, 3},
+		{"pool full", true, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var upgrades atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				upgrades.Add(1)
+				h := http.Header{}
+				if tc.independent {
+					h.Set(IndependentRequestsHeader, "1")
+				}
+				conn, err := new(websocket.Upgrader).Upgrade(w, r, h)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				_, _, _ = conn.ReadMessage()
+				_, _, _ = conn.ReadMessage()
+			}))
+			defer server.Close()
+			executor := NewWebSocketExecutor(nil)
+			executor.maxPoolSize = tc.maxPool
+			defer executor.Close()
+			ctx := shared.WithResponsesAPI(shared.WithSessionID(webSocketTestContext(), "same"))
+			if tc.native {
+				ctx = shared.WithResponsesWebSocket(ctx)
+			}
+			req := &httpclient.Request{URL: server.URL, Body: []byte(`{"model":"m","input":"test"}`)}
+			stream, err := executor.DoStream(ctx, req)
+			require.NoError(t, err)
+			defer stream.Close()
+			wait, stop := context.WithTimeout(ctx, 50*time.Millisecond)
+			defer stop()
+			_, err = executor.DoStream(wait, req)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.EqualValues(t, 1, upgrades.Load())
+		})
+	}
+}
+
 func TestConcurrentHistoryRewritesOnConservativePeer(t *testing.T) {
 	var handshakes, writes atomic.Int32
 	dialStarted, resumeDial := make(chan struct{}), make(chan struct{})

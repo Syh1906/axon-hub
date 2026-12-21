@@ -1,5 +1,11 @@
 # Fork 维护台账
 
+## Responses 同会话并发与推理进度（待发布）
+
+HTTP 客户端并发提交完整历史时，后台压缩和完成检查可能占住同一条上游 WebSocket。支持独立请求的端点可使用两条额外连接，显式续接按连接代次和响应编号定位。同步上游时用 `TestWebSocketColdSessionSharesHandshakes`、`TestWebSocketParallelFullHistory` 和 `TestWebSocketBusySessionKeepsSerialBoundaries` 核对握手次数、并发上限、等待取消和原连接续接。
+
+两台 AxonHub 协商后可在正文前报告推理开始。同步上游时保留控制帧与业务帧的隔离，用 `TestResponsesWebSocketPeerReasoningBeforeContent`、`TestWebSocketPeerRetryDuringFirstReplyInspection` 和 `TestUnconfirmedPeerReasoningDoesNotCommitAttempt` 核对首段检查期间的进度、重试时撤销提示和最终计时。参见 [WebSocket 与 HTTP 回退](zh/guides/codex-integration.md#websocket-与-http-回退)。
+
 ## rc1-fork.46 上游冷却与最终错误回复规则（2026-12-19）
 
 本版沿用 `looplj/axonhub` 的 `v1.0.0-rc1` 基线。精简正式版提供 Linux amd64、arm64 镜像和 `release.json`。从 fork.45 升级无需数据库迁移或新增必填配置。

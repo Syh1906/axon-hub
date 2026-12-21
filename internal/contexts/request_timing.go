@@ -22,12 +22,15 @@ type RequestClock struct {
 	firstWrite, delivered atomic.Pointer[time.Time]
 	mu                    sync.Mutex
 	attempts              []*AttemptClock
+	notifyReasoning       func(bool)
 	onFinish              []func(RequestTiming, bool)
 }
 
 type AttemptClock struct {
 	ID                     int
 	ChannelID              int
+	Number                 int
+	notifyReasoning        func(bool)
 	Trace                  *httpclient.TransportTrace
 	firstContent, settled  atomic.Pointer[time.Time]
 	firstEvent, firstDelta atomic.Pointer[TimedStreamEvent]
@@ -83,14 +86,30 @@ func GetRequestClock(ctx context.Context) *RequestClock {
 	return clock
 }
 
+// OnReasoningChange 在分派请求前注册，切换尝试时撤销前一次发出的推理提示。
+func (c *RequestClock) OnReasoningChange(notify func(bool)) {
+	c.notifyReasoning = notify
+}
+
 func (c *RequestClock) AddAttempt(id, channel int, trace *httpclient.TransportTrace) *AttemptClock {
 	if c == nil {
 		return nil
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	a := &AttemptClock{ID: id, ChannelID: channel, Trace: trace, prepared: time.Now()}
+	reset := false
+	if c.notifyReasoning != nil && len(c.attempts) > 0 {
+		last := c.attempts[len(c.attempts)-1].semantic.Load()
+		reset = last != nil && last.Type == reasoningStarted
+	}
+	a := &AttemptClock{
+		ID: id, ChannelID: channel, Trace: trace, prepared: time.Now(),
+		Number: len(c.attempts) + 1, notifyReasoning: c.notifyReasoning,
+	}
 	c.attempts = append(c.attempts, a)
+	c.mu.Unlock()
+	if reset {
+		a.notifyReasoning(false)
+	}
 	return a
 }
 
@@ -176,7 +195,7 @@ func (c *RequestClock) Snapshot() RequestTiming {
 			ExecutionID: a.ID, ChannelID: a.ChannelID, Uploaded: upload, Headers: headers,
 			FirstContent: a.firstContent.Load(), Settled: a.settled.Load(),
 			FirstEvent: a.firstEvent.Load(), FirstDelta: a.firstDelta.Load(),
-			Semantic: a.semantic.Load(),
+			Semantic: a.OutputProgress(false),
 			Prepared: a.prepared, Dispatched: a.dispatched.Load(),
 		})
 	}

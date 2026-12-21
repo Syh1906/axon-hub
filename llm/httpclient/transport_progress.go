@@ -15,6 +15,11 @@ import (
 type TransportPhase string
 
 const (
+	WebSocketReasoningSignal = "axonhub.reasoning.started"
+	WebSocketReasoningReset  = "axonhub.reasoning.reset"
+)
+
+const (
 	TransportEncoding   TransportPhase = "encoding"
 	TransportStarted    TransportPhase = "started"
 	TransportConnected  TransportPhase = "connected"
@@ -26,6 +31,7 @@ const (
 
 // TransportTrace is local to one attempt. net/http invokes some hooks concurrently.
 type TransportTrace struct {
+	peerReasoning      atomic.Pointer[time.Time]
 	expectRemaining    atomic.Pointer[atomic.Int64]
 	streamStart        *streamStartTrace
 	mu                 sync.Mutex
@@ -46,6 +52,23 @@ type TransportTrace struct {
 	rejectProtocol     func()
 	finishProtocol     func(time.Time)
 	webSocket          *WebSocketTimings
+}
+
+// 对端重试时仍在使用同一条连接，收到撤销提示后不能沿用前一次的时间。
+func (t *TransportTrace) SetPeerReasoning(active bool) {
+	if !active {
+		t.peerReasoning.Store(nil)
+		return
+	}
+	at := time.Now()
+	t.peerReasoning.Store(&at)
+}
+
+func (t *TransportTrace) PeerReasoningAt() *time.Time {
+	if t == nil {
+		return nil
+	}
+	return t.peerReasoning.Load()
 }
 
 // WebSocketTimings describes the upstream response.create message. Checkout
