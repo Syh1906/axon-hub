@@ -1,3 +1,9 @@
+## [v1.0.0-rc1-fork.48] - 2026-12-22
+
+- 修复客户端和上游都使用 [Responses WebSocket](docs/zh/guides/codex-integration.md#websocket-与-http-回退) 时，部分上游因会话标识冲突返回 `invalid_request` 的问题。握手中已有的 `Session-Id` 和 `X-Session-Id` 现在与当前流的 `Session_id` 一致。
+- 不同流仍可独立续聊。HTTP 客户端转接 WebSocket 和握手失败回退 HTTP 时，保留原出站请求的会话头。
+- 从 fork.47 升级无需数据库迁移或新增必填配置。
+
 ## [v1.0.0-rc1-fork.47] - 2026-12-21
 
 - 减少同一会话中后台压缩、完成检查与正常对话相互等待的情况。并发 HTTP 请求共享首次 WebSocket 握手。上游支持独立请求时，完整输入最多可使用两条额外连接。显式续聊仍使用原连接。

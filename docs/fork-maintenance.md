@@ -1,6 +1,8 @@
 # Fork 维护台账
 
-## Responses WebSocket 会话头一致性（待发布）
+## rc1-fork.48 Responses WebSocket 会话头一致性（2026-12-22）
+
+本版沿用 `looplj/axonhub` 的 `v1.0.0-rc1` 基线。精简正式版提供 Linux amd64、arm64 镜像和 `release.json`。从 fork.47 升级无需数据库迁移或新增必填配置。
 
 客户端和上游都使用 WebSocket 时，网关只在上游握手中统一同一条流的会话标识。同步上游时用 `TestResponsesDisconnectReleasesOwnedLeases` 核对每条流的会话头只有一个值、不同流的 ID 互相独立，关闭一条流后另一条仍可续接。用 `TestResponsesSessionHeadersOnHTTPFallback` 核对 HTTP 客户端转接 WebSocket 和握手失败回退 HTTP 时的会话头。参见 [WebSocket 与 HTTP 回退](zh/guides/codex-integration.md#websocket-与-http-回退)。
 
