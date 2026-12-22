@@ -22,6 +22,7 @@ import (
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/pkg/xcache"
 	"github.com/looplj/axonhub/internal/server/biz"
+	"github.com/looplj/axonhub/llm"
 	openaitypes "github.com/looplj/axonhub/llm/transformer/openai"
 )
 
@@ -440,6 +441,64 @@ func TestOpenAIHandlers_ListModels_UsesExtendedFieldsWhenConfiguredAsDefault(t *
 	require.NotNil(t, got.Data[0].Modalities)
 	require.Equal(t, []string{"text", "image"}, got.Data[0].Modalities.Input)
 	require.Equal(t, []string{"text"}, got.Data[0].Modalities.Output)
+}
+
+func TestOpenAIHandlers_ListModels_GeminiImage(t *testing.T) {
+	client, channelSvc, systemSvc, router, ctx := setupOpenAIRetrieveTest(t)
+	require.NoError(t, systemSvc.SetModelSettings(ctx, biz.SystemModelSettings{
+		DefaultModelAPIIncludeAll:  true,
+		HideUnroutableModelsInList: true,
+	}))
+
+	const id = "gemini-nano-banana-3"
+	ch := client.Channel.Create().
+		SetType(channel.TypeGemini).
+		SetName("Gemini Image").
+		SetBaseURL("https://gemini.example").
+		SetCredentials(objects.ChannelCredentials{APIKey: "fixture"}).
+		SetTags([]string{"image"}).
+		SetSupportedModels([]string{id}).
+		SetDefaultTestModel(id).
+		SetEndpoints([]objects.ChannelEndpoint{{APIFormat: llm.APIFormatOpenAIChatCompletion.String()}}).
+		SetStatus(channel.StatusEnabled).
+		SaveX(ctx)
+	channelSvc.SetEnabledChannelsForTest([]*biz.Channel{{Channel: ch}})
+	client.Model.Create().
+		SetDeveloper("google").
+		SetModelID(id).
+		SetName(id).
+		SetType(model.TypeImageGeneration).
+		SetGroup("gemini").
+		SetIcon("google").
+		SetModelCard(&objects.ModelCard{}).
+		SetSettings(&objects.ModelSettings{Associations: []*objects.ModelAssociation{{
+			Type:         "channel_model",
+			ChannelModel: &objects.ChannelModelAssociation{ChannelID: ch.ID, ModelID: id},
+		}}}).
+		SetStatus(model.StatusEnabled).
+		SaveX(ctx)
+
+	list := func(profile objects.APIKeyProfile) []OpenAIModel {
+		t.Helper()
+		key := &ent.APIKey{Profiles: &objects.APIKeyProfiles{
+			ActiveProfile: profile.Name,
+			Profiles:      []objects.APIKeyProfile{profile},
+		}}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequestWithContext(contexts.WithAPIKey(ctx, key), http.MethodGet, "/v1/models", nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		var got struct {
+			Data []OpenAIModel `json:"data"`
+		}
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&got))
+		return got.Data
+	}
+
+	models := list(objects.APIKeyProfile{Name: "all"})
+	require.Len(t, models, 1)
+	require.Equal(t, id, models[0].ID)
+	require.Equal(t, "image_generation", models[0].Type)
+	require.Empty(t, list(objects.APIKeyProfile{Name: "chat-only", ChannelTags: []string{"chat"}}))
 }
 
 func TestOpenAIHandlers_ListModels_ExtendedModeRespectsAPIKeyProfile(t *testing.T) {

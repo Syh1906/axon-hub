@@ -39,6 +39,24 @@ func TestSelectAPIFormat(t *testing.T) {
 	require.Equal(t, llm.APIFormatGeminiContents.String(), SelectAPIFormat(geminiEndpoints, &llm.Request{RequestType: llm.RequestTypeImage}))
 }
 
+func TestSelectAPIFormat_GeminiImage(t *testing.T) {
+	req := &llm.Request{RequestType: llm.RequestTypeImage, APIFormat: llm.APIFormatOpenAIImageGeneration}
+	gemini := &biz.Channel{Channel: &ent.Channel{Type: channel.TypeGemini}}
+	require.Equal(t, llm.APIFormatGeminiContents.String(), SelectAPIFormat(gemini.ResolveEndpoints(), req))
+
+	router := &biz.Channel{Channel: &ent.Channel{
+		Type:      channel.TypeOpenrouter,
+		Endpoints: []objects.ChannelEndpoint{{APIFormat: llm.APIFormatGeminiContents.String()}},
+	}}
+	require.Equal(t, llm.APIFormatOpenAIChatCompletion.String(), SelectAPIFormat(router.ResolveEndpoints(), req))
+
+	gemini.Endpoints = []objects.ChannelEndpoint{{APIFormat: llm.APIFormatOpenAIImageGeneration.String()}}
+	require.Equal(t, llm.APIFormatOpenAIImageGeneration.String(), SelectAPIFormat(gemini.ResolveEndpoints(), req))
+	req.APIFormat = llm.APIFormatOpenAIImageEdit
+	req.Image = &llm.ImageRequest{Prompt: "edit", Images: [][]byte{[]byte("source")}, Mask: []byte("mask")}
+	require.Equal(t, llm.APIFormatOpenAIImageGeneration.String(), SelectAPIFormat(gemini.ResolveEndpoints(), req))
+}
+
 func TestSelectAPIFormat_PrefersMatchingFormat(t *testing.T) {
 	endpoints := []objects.ChannelEndpoint{
 		{APIFormat: "openai/responses"},

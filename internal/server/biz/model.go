@@ -842,7 +842,7 @@ func (svc *ModelService) queryConfiguredModelFacades(ctx context.Context, profil
 				}
 			}
 			if len(connections) != 0 && lo.Contains(PublicModelIDs(matched), targetID) &&
-				(!systemSettings.HideUnroutableModelsInList || hasCapableEndpointForModel(matched, connections)) {
+				(!systemSettings.HideUnroutableModelsInList || hasCapableEndpointForModel(ctx, matched, targetID, connections)) {
 				result = append(result, ModelFacade{
 					ID: requestID, TargetID: targetID, DisplayName: requestID, CreatedAt: matched.CreatedAt, Connections: connections,
 					associations: associations, discoveryChannels: channels,

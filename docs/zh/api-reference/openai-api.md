@@ -639,13 +639,14 @@ AxonHub 提供增强的 `/v1/models` 端点，可列出可用模型并选择性�
 | `supported_reasoning_levels` | 字符串数组 | 当前密钥可用的 Chat 和 Responses 路线经渠道映射后均能传递的已配置档位。有路线使用无法传递档位的 Ollama Chat 出口时省略 |
 | `pricing` | 对象 | 定价信息（input, output, cache_read, cache_write） |
 | `icon` | 字符串 | 模型图标 URL |
-| `type` | 字符串 | 模型类型（chat, embedding, image, rerank, moderation, tts, stt） |
+| `type` | 字符串 | 模型类型（`chat`、`embedding`、`image_generation`、`rerank`、`video_generation`） |
 
 ### 默认模型列表
 
 `GET /v1/models` 省略 `include` 或传空值时，默认返回基础字段和已知的模型发现字段。OMP 的 `openai-models-list` 可直接读取这些字段。
 
 - 开启「/v1/models 默认返回完整模型信息」后，默认列表等同于 `?include=all`。指定字段名时仅附加所选字段。
+- 开启「列表中隐藏不可路由模型」后，生图模型需要在当前密钥可用的渠道上有兼容接口才会显示。若渠道没有专用图片接口，且该模型的首选接口是 Gemini `generateContent`，模型仍会列出。
 - `GET /v1/models/{model}` 默认只返回基础字段。需要扩展信息时传 `?include=all` 或字段名。
 
 ```json
@@ -735,7 +736,7 @@ AxonHub 提供增强的 `/v1/models` 端点，可列出可用模型并选择性�
   - `currency` - 始终为 "USD"
   - `items` - 使用文字／图片分项价时提供完整价格条目，包含 `itemCode` 和 `pricing`。无法表达单一输入价或缓存价时，`input`／`cache_read` 为 `null`，不是零价。详见[分项计费](../guides/cost-tracking.md#文字与图片输入分项计费)。
 - `icon` - 模型图标图像的 URL
-- `type` - 模型类别（chat, embedding, image, rerank, moderation, tts, stt）
+- `type` - 注册的模型类型。筛选生图模型时使用 `image_generation`。
 
 ### 示例
 

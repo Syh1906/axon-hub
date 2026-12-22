@@ -682,13 +682,14 @@ AxonHub provides an enhanced `/v1/models` endpoint that lists available models w
 | `supported_reasoning_levels` | string array | Configured effort levels that all eligible Chat and Responses routes can forward after channel mapping. Omitted if a selected outbound uses Ollama Chat, which cannot forward effort levels |
 | `pricing` | object | Pricing information (input, output, cache_read, cache_write) |
 | `icon` | string | Model icon URL |
-| `type` | string | Model type (chat, embedding, image, rerank, moderation, tts, stt) |
+| `type` | string | Model type (`chat`, `embedding`, `image_generation`, `rerank`, `video_generation`) |
 
 ### Default model list
 
 With `include` omitted or empty, `GET /v1/models` defaults to basic fields and known discovery fields. OMP's `openai-models-list` can read them directly.
 
 - Enabling full model information makes the default list equivalent to `?include=all`. An explicit field list selects only those extensions.
+- With **Hide Unroutable Models in Lists** enabled, an image model needs a compatible endpoint on a channel available to the current API key. If the channel has no dedicated image endpoint, the model still appears when Gemini `generateContent` is its first eligible endpoint.
 - `GET /v1/models/{model}` defaults to basic fields. Use `?include=all` or select specific fields for details.
 
 ```json
@@ -778,7 +779,7 @@ When using `?include=all` or selective fields, the response includes extended me
   - `currency` - Always "USD"
   - `items` - Complete `itemCode` and `pricing` entries when text/image modality rates are configured. `input` or `cache_read` is `null` when no single aggregate rate applies; this does not mean free usage. See [modality pricing](../guides/cost-tracking.md#separate-text-and-image-input-pricing).
 - `icon` - URL to model icon image
-- `type` - Model category (chat, embedding, image, rerank, moderation, tts, stt)
+- `type` - Registered model type. Use `image_generation` to filter for image models.
 
 ### Examples
 
