@@ -1,5 +1,11 @@
 # Fork 维护台账
 
+## rc1-fork.49 Gemini 生图模型列表（2026-12-22）
+
+本版沿用 `looplj/axonhub` 的 `v1.0.0-rc1` 基线。精简正式版提供 Linux amd64、arm64 镜像和 `release.json`。从 fork.48 升级无需数据库迁移或新增必填配置。
+
+[模型列表修复](https://github.com/Syh1906/axon-hub/commit/66b70ca876464982140390f260c9cf36d82d203e)保留原有请求选路。本地模拟上游验证了 OpenAI 和 Gemini 列表及单模型查询。允许访问生图渠道的密钥可见 Nano Banana 2.1 和 3，受限密钥看不到这两个模型。混合渠道的图片编辑请求保留原路径和蒙版。同步检查见[模型入口校验与渠道分发](#模型入口校验与渠道分发)。
+
 ## rc1-fork.48 Responses WebSocket 会话头一致性（2026-12-22）
 
 本版沿用 `looplj/axonhub` 的 `v1.0.0-rc1` 基线。精简正式版提供 Linux amd64、arm64 镜像和 `release.json`。从 fork.47 升级无需数据库迁移或新增必填配置。
@@ -1045,7 +1051,7 @@ fork 改动，由用户决定。
 
 ### 模型入口校验与渠道分发
 
-- Gemini 生图模型发现（待发布）。开启「列表中隐藏不可路由模型」时，缺少专用图片接口的渠道仍可通过首选的 `gemini/contents` 接口提供生图模型。同步上游时核对[密钥的可见范围](../internal/server/api/openai_retrieve_test.go)、[停用接口与模型指定协议](../internal/server/biz/model_routability_test.go)和[混合渠道的原有生图、编辑请求去向](../internal/server/orchestrator/select_endpoints_test.go)。
+- Gemini 生图模型发现（fork.49）。开启「列表中隐藏不可路由模型」时，缺少专用图片接口的渠道仍可通过首选的 `gemini/contents` 接口提供生图模型。同步上游时核对[密钥的可见范围](../internal/server/api/openai_retrieve_test.go)、[停用接口与模型指定协议](../internal/server/biz/model_routability_test.go)和[混合渠道的原有生图、编辑请求去向](../internal/server/orchestrator/select_endpoints_test.go)。
 
 - 豆包 Seedance 标准视频任务：创建结果未确认时禁止重放，按供应商终态处理项目记录与预算，按限时 URL 下载成品。同步上游时检查同渠道及跨渠道重试、创建已发出后的总时限、迟到查询覆盖终态、取消与删除的竞态、409、用量和错误显示策略。[Issue #10](https://github.com/Syh1906/axon-hub/issues/10) ｜ [调用说明](zh/api-reference/openai-api.md#豆包-seedance-视频任务) ｜ [接口回归](../internal/server/seedance_video_test.go)
 

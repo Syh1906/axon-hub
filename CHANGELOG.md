@@ -1,3 +1,9 @@
+## [v1.0.0-rc1-fork.49] - 2026-12-22
+
+- 修复开启「列表中隐藏不可路由模型」后，[OpenAI 模型列表](docs/zh/api-reference/openai-api.md#默认模型列表)及 Gemini 模型列表漏掉通过 `generateContent` 生图的模型（如 Nano Banana）的问题。
+- 生图模型的可见性按密钥可用的渠道、启用的接口和模型指定的协议判断。生图和编辑请求的选路保持不变。
+- 从 fork.48 升级无需数据库迁移或新增必填配置。
+
 ## [v1.0.0-rc1-fork.48] - 2026-12-22
 
 - 修复客户端和上游都使用 [Responses WebSocket](docs/zh/guides/codex-integration.md#websocket-与-http-回退) 时，部分上游因会话标识冲突返回 `invalid_request` 的问题。握手中已有的 `Session-Id` 和 `X-Session-Id` 现在与当前流的 `Session_id` 一致。

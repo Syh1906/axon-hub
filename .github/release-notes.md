@@ -1,6 +1,6 @@
-# v1.0.0-rc1-fork.48
+# v1.0.0-rc1-fork.49
 
-- 修复客户端和上游都使用 Responses WebSocket 时，部分上游因会话标识冲突返回 `invalid_request` 的问题。握手中已有的 `Session-Id` 和 `X-Session-Id` 现在与当前流的 `Session_id` 一致，重复值和大小写不同的同名请求头会合并为一个值。
-- 不同流仍使用独立的会话标识。HTTP 客户端转接 WebSocket 和握手失败回退 HTTP 时，网关保留原出站请求的会话头。
+- 修复开启「列表中隐藏不可路由模型」后，OpenAI 和 Gemini 模型列表漏掉部分 Gemini 生图模型的问题。通过 `generateContent` 生图的已注册模型可正常列出，包括 Nano Banana 2.1 和 3。
+- 列表按当前密钥可用的渠道、已启用的接口和模型指定的协议判断。无需关闭过滤或额外配置 OpenAI 图片接口。已有生图和编辑请求仍走原来的接口。
 
-本地已验证 WebSocket 握手、多流隔离、断开后的续接和 HTTP 回退。精简正式版提供 Linux amd64、arm64 镜像和固定摘要清单 `release.json`。从 fork.47 升级无需数据库迁移或新增必填配置。回退至 fork.47 后，严格校验会话标识的上游可能再次拒绝握手。
+精简正式版提供 Linux amd64、arm64 镜像和固定摘要清单 `release.json`。从 fork.48 升级无需数据库迁移或新增必填配置。升级后请在客户端刷新模型列表。回退至 fork.48 后，相关生图模型可能再次从列表中消失。
