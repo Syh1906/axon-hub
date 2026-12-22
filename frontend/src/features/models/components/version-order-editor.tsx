@@ -24,6 +24,8 @@ export function VersionOrderEditor({ checked, onChange }: { checked?: boolean; o
           <p>{text('capture')}</p>
           <code className='bg-muted block overflow-x-auto rounded p-2'>{'^gpt-(?<version>[0-9]+(?:[.][0-9]+)*)-sol$'}</code>
           <p>{text('family')}</p>
+          <p>{text('suffix')}</p>
+          <code className='bg-muted block overflow-x-auto rounded p-2'>{String.raw`^deepseek-v(?<version>\d+\.\d+)-flash-(?<versionSuffix>\d{4})$`}</code>
           <p>{text('catalog')}</p>
           <p>{text('retry')}</p>
         </div>

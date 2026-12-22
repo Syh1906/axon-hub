@@ -258,11 +258,25 @@ Within one model association dialog, Add in bulk searches channels, tags and mod
 
 ## Prefer newer versions in regex associations
 
-All three regex association types support **Prefer newer versions**, disabled by default. Capture numeric versions with a named `version` group, for example `^gpt-(?<version>[0-9]+(?:[.][0-9]+)*)-sol$`. The suffix selects the family. Numeric comparison puts `6.10` before `6.9`; `6.1` and `6.1.0` tie and use the full ID for deterministic ordering. Matching still uses channel request IDs, including configured aliases and prefixes; forwarding uses the mapped upstream ID.
+All three regex association types support **Prefer newer versions**, disabled by default. Capture numeric versions with a named `version` group, for example `^gpt-(?<version>[0-9]+(?:[.][0-9]+)*)-sol$`. This matches only IDs ending in `-sol`. Versions sort by numeric segment in descending order. For example, `6.10` ranks ahead of `6.9`, and `6.1` ties with `6.1.0`.
+
+Use the optional `versionSuffix` group to break ties within a version. For example, the following rule prefers the largest four-digit suffix within each DeepSeek Flash version.
+
+```regex
+^deepseek-v(?<version>\d+\.\d+)-flash-(?<versionSuffix>\d{4})$
+```
+
+For example, `deepseek-v4.2-flash-0101` ranks first, followed by `deepseek-v4.1-flash-1214` and then `deepseek-v4.1-flash-0101`. Suffixes sort numerically in descending order, ignoring leading zeros and calendar boundaries.
+
+- Without `versionSuffix`, equal versions keep their original ascending order by full ID. An unnamed group such as `(\d{4})` only matches the digits. Equal numeric suffixes also sort by full ID in ascending order.
+- To include IDs without a suffix, replace `-(?<versionSuffix>\d{4})` with `(?:-(?<versionSuffix>\d{4}))?`. Within a version, IDs with no suffix follow all numeric suffixes, including `0000`.
+- Enabling ordering requires a `version` group. If an ID lacks a valid numeric version or `versionSuffix` captures an empty string or a value containing non-digits, preview lists the ID under its channel. Only this rule excludes that ID at runtime. Other valid candidates remain eligible.
+
+Matching uses channel request IDs, including configured aliases and prefixes. Forwarding uses the mapped upstream ID.
 
 Ordering applies within one rule and one channel. Older versions remain candidates. Channel/rule priorities, permissions, health filtering, continuation bindings, and retry policy still apply. This does not guarantee retrying an older version or preferring newer models across channels.
 
-New versions must first enter the supported model list. Enabling ordering requires the named group. Preview reports matched IDs without numeric versions as local warnings, preserving valid candidates and allowing save; those IDs are excluded from that rule at runtime. Version-ordered regex rules with no current matches may be saved, including in the bulk editor. Single and bulk association editors support this option. The preview's first-in-rule marker is not a prediction of the final request route.
+New versions must first enter the supported model list. Both single and bulk editors allow saving version-ordered rules before any IDs match. The preview's first-in-rule marker identifies the first candidate within that rule only.
 
 ## Choose the billing model for an association
 

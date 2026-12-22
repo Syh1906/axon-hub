@@ -1,11 +1,40 @@
 package orchestrator
 
 import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/objects"
-	"github.com/stretchr/testify/require"
-	"testing"
+	"github.com/looplj/axonhub/internal/server/biz"
 )
+
+func TestVersionSuffixPatternInvalidatesAssociationCache(t *testing.T) {
+	ctx, client := setupTest(t)
+	channels := newTestChannelServiceForChannels(client)
+	const older, newer = "deepseek-v4.1-flash-1213", "deepseek-v4.1-flash-1214"
+	channels.SetEnabledChannelsForTest([]*biz.Channel{{Channel: &ent.Channel{
+		ID: 1, Tags: []string{"DeepSeek"}, SupportedModels: []string{older, newer},
+	}}})
+	selector := NewDefaultSelector(channels, newTestModelService(client), newTestSystemService(client))
+	model := &ent.Model{ModelID: "deepseek-flash", MatchType: objects.ModelMatchExact}
+	for _, tc := range []struct{ pattern, first, second string }{
+		{`^deepseek-v(?<version>\d+\.\d+)-flash-(\d{4})$`, older, newer},
+		{`^deepseek-v(?<version>\d+\.\d+)-flash-(?<versionSuffix>\d{4})$`, newer, older},
+	} {
+		rule := &objects.ModelAssociation{
+			Type: "channel_tags_regex", PreferLatestVersion: true,
+			ChannelTagsRegex: &objects.ChannelTagsRegexAssociation{ChannelTags: []string{"DeepSeek"}, Pattern: tc.pattern},
+		}
+		got, err := selector.resolveAssociations(ctx, model, []*objects.ModelAssociation{rule})
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Len(t, got[0].models, 2)
+		require.Equal(t, tc.first, got[0].models[0].ActualModel)
+		require.Equal(t, tc.second, got[0].models[1].ActualModel)
+	}
+}
 
 func TestRegexModelStaticAssociationCache(t *testing.T) {
 	ctx, client := setupTest(t)

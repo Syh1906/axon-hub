@@ -7,6 +7,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestFindCaptures(t *testing.T) {
+	const pattern = `v(?<version>[0-9]+)(?:-(?<versionSuffix>[0-9]*))?`
+	groups := FindCaptures(pattern, "v4-0101")
+	version, ok := groups.Get("version")
+	require.True(t, ok)
+	require.Equal(t, "4", version)
+	suffix, ok := groups.Get("versionSuffix")
+	require.True(t, ok)
+	require.Equal(t, "0101", suffix)
+
+	empty, ok := NamedCapture(pattern, "v4-", "versionSuffix")
+	require.True(t, ok)
+	require.Empty(t, empty)
+	_, ok = NamedCapture(pattern, "v4", "versionSuffix")
+	require.False(t, ok)
+	_, ok = NamedCapture(pattern, "prefix-v4-0101", "version")
+	require.False(t, ok)
+}
+
 func TestMatchString(t *testing.T) {
 	tests := []struct {
 		name     string

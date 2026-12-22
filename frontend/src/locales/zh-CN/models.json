@@ -378,11 +378,12 @@
   "models.dialogs.association.versionOrder.summary": "只调整当前规则内的模型顺序，渠道优先级保持不变。",
   "models.dialogs.association.versionOrder.help": "使用说明",
   "models.dialogs.association.versionOrder.capture": "用 (?<version>...) 标出版本数字，按数字从大到小排序。",
-  "models.dialogs.association.versionOrder.family": "末尾 -sol 限定模型家族；6.10 排在 6.9 前。",
-  "models.dialogs.association.versionOrder.catalog": "新版本需先加入渠道支持列表；未识别版本的 ID 不参与此规则。",
+  "models.dialogs.association.versionOrder.family": "上例只匹配以 -sol 结尾的型号，6.10 排在 6.9 前。",
+  "models.dialogs.association.versionOrder.suffix": "版本相同时，可用 (?<versionSuffix>...) 按后缀数字降序排列。下例中 1214 排在 0101 前，跨年也按数字比较。",
+  "models.dialogs.association.versionOrder.catalog": "如果正则允许省略后缀，无后缀的型号排在同版本的最后。新型号需先加入渠道支持列表。",
   "models.dialogs.association.versionOrder.retry": "后备模型是否会被尝试，取决于现有重试设置。",
   "models.dialogs.association.versionOrder.priority": "优先级",
   "models.dialogs.association.versionOrder.first": "本规则首选",
   "models.dialogs.association.versionOrder.fallback": "后备",
-  "models.dialogs.association.versionOrder.excluded": "以下 ID 未识别到数字版本，已从本规则排除：{{ids}}"
+  "models.dialogs.association.versionOrder.excluded": "因版本号或数字后缀格式无效，本规则已排除 {{ids}}。"
 }

@@ -10,61 +10,91 @@ import (
 	"github.com/looplj/axonhub/internal/pkg/xregexp"
 )
 
+func associationVersionPattern(assoc *objects.ModelAssociation) string {
+	switch assoc.Type {
+	case "regex":
+		if assoc.Regex != nil {
+			return assoc.Regex.Pattern
+		}
+	case "channel_regex":
+		if assoc.ChannelRegex != nil {
+			return assoc.ChannelRegex.Pattern
+		}
+	case "channel_tags_regex":
+		if assoc.ChannelTagsRegex != nil {
+			return assoc.ChannelTagsRegex.Pattern
+		}
+	}
+	return ""
+}
+
 func validateAssociationVersionOrder(assoc *objects.ModelAssociation) error {
 	if assoc == nil || !assoc.PreferLatestVersion {
 		return nil
 	}
-	pattern := ""
-	switch assoc.Type {
-	case "regex":
-		if assoc.Regex != nil {
-			pattern = assoc.Regex.Pattern
-		}
-	case "channel_regex":
-		if assoc.ChannelRegex != nil {
-			pattern = assoc.ChannelRegex.Pattern
-		}
-	case "channel_tags_regex":
-		if assoc.ChannelTagsRegex != nil {
-			pattern = assoc.ChannelTagsRegex.Pattern
-		}
-	}
-	if !xregexp.HasNamedGroup(pattern, "version") {
+	if !xregexp.HasNamedGroup(associationVersionPattern(assoc), "version") {
 		return fmt.Errorf("version ordering requires a regex association with a named version group (?<version>...)")
 	}
 	return nil
 }
 
-// Normalize decimal segments once, without integer overflow or floating point rounding.
+// Keep one zero so a numeric suffix of zero sorts ahead of an absent suffix.
+func normalizeVersionNumber(value string) string {
+	for _, digit := range value {
+		if digit < '0' || digit > '9' {
+			return ""
+		}
+	}
+	for len(value) > 1 && value[0] == '0' {
+		value = value[1:]
+	}
+	return value
+}
+
 func numericModelVersion(value string) []string {
 	parts := strings.Split(value, ".")
 	for i, part := range parts {
-		if part == "" {
+		parts[i] = normalizeVersionNumber(part)
+		if parts[i] == "" {
 			return nil
 		}
-		for _, digit := range part {
-			if digit < '0' || digit > '9' {
-				return nil
-			}
-		}
-		parts[i] = strings.TrimLeft(part, "0")
 	}
 	return parts
 }
 
+func captureModelVersion(pattern, id string) (version []string, suffix string) {
+	captures := xregexp.FindCaptures(pattern, id)
+	rawVersion, ok := captures.Get("version")
+	if !ok {
+		return nil, ""
+	}
+	if rawSuffix, captured := captures.Get("versionSuffix"); captured {
+		suffix = normalizeVersionNumber(rawSuffix)
+		if suffix == "" {
+			return nil, ""
+		}
+	}
+	return numericModelVersion(rawVersion), suffix
+}
+
+// Compare normalized decimal strings without converting them to fixed-width integers.
+func compareVersionNumbers(a, b string) int {
+	if c := cmp.Compare(len(a), len(b)); c != 0 {
+		return c
+	}
+	return strings.Compare(a, b)
+}
+
 func compareModelVersions(a, b []string) int {
 	for i := 0; i < max(len(a), len(b)); i++ {
-		x, y := "", ""
+		x, y := "0", "0"
 		if i < len(a) {
 			x = a[i]
 		}
 		if i < len(b) {
 			y = b[i]
 		}
-		if c := cmp.Compare(len(x), len(y)); c != 0 {
-			return c
-		}
-		if c := strings.Compare(x, y); c != 0 {
+		if c := compareVersionNumbers(x, y); c != 0 {
 			return c
 		}
 	}
@@ -84,20 +114,20 @@ func matchVersionedEntries(assoc *objects.ModelAssociation, pattern string, entr
 	type ranked struct {
 		entry   ChannelModelEntry
 		version []string
+		suffix  string
 	}
 	matches := make([]ranked, 0)
 	for id, entry := range entries {
-		version, matched := xregexp.NamedCapture(pattern, id, "version")
-		if !matched {
-			continue
-		}
-		parts := numericModelVersion(version)
-		if parts != nil && tracker.Add(channelID, id) {
-			matches = append(matches, ranked{entry, parts})
+		version, suffix := captureModelVersion(pattern, id)
+		if version != nil && tracker.Add(channelID, id) {
+			matches = append(matches, ranked{entry, version, suffix})
 		}
 	}
 	slices.SortFunc(matches, func(a, b ranked) int {
 		if order := compareModelVersions(a.version, b.version); order != 0 {
+			return -order
+		}
+		if order := compareVersionNumbers(a.suffix, b.suffix); order != 0 {
 			return -order
 		}
 		if order := strings.Compare(a.entry.RequestModel, b.entry.RequestModel); order != 0 {
@@ -120,20 +150,11 @@ func appendVersionPreviewWarnings(result []*ModelChannelConnection, associations
 		}
 		copy := *assoc
 		copy.PreferLatestVersion = false
+		pattern := associationVersionPattern(assoc)
 		for _, connection := range matchSingleAssociation(&copy, channels, NewDuplicateKeyTracker(), "") {
-			pattern := ""
-			switch assoc.Type {
-			case "regex":
-				pattern = assoc.Regex.Pattern
-			case "channel_regex":
-				pattern = assoc.ChannelRegex.Pattern
-			case "channel_tags_regex":
-				pattern = assoc.ChannelTagsRegex.Pattern
-			}
 			var excluded []string
 			for _, entry := range connection.Models {
-				version, ok := xregexp.NamedCapture(pattern, entry.RequestModel, "version")
-				if !ok || numericModelVersion(version) == nil {
+				if version, _ := captureModelVersion(pattern, entry.RequestModel); version == nil {
 					excluded = append(excluded, entry.RequestModel)
 				}
 			}

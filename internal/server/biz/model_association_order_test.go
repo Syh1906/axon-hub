@@ -2,10 +2,12 @@ package biz
 
 import (
 	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/objects"
-	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func TestAssociationVersionOrder(t *testing.T) {
@@ -33,6 +35,75 @@ func TestAssociationVersionOrder(t *testing.T) {
 	}
 	require.Error(t, validateAssociationVersionOrder(&objects.ModelAssociation{Type: "regex", PreferLatestVersion: true, Regex: &objects.RegexAssociation{Pattern: "gpt-.*"}}))
 	require.NoError(t, validateAssociationVersionOrder(&objects.ModelAssociation{Type: "regex", Regex: &objects.RegexAssociation{Pattern: "gpt-.*"}}))
+}
+
+func TestAssociationVersionSuffixOrder(t *testing.T) {
+	const pattern = `^deepseek-v(?<version>\d+\.\d+)-flash-(?<versionSuffix>\d{4})$`
+	ch := &Channel{Channel: &ent.Channel{
+		ID: 1, Tags: []string{"DeepSeek"},
+		SupportedModels: []string{
+			"deepseek-v4.1-flash-0101", "deepseek-v4.1-flash-1213", "deepseek-v4.2-flash-0101",
+			"deepseek-v4.1-flash-1214", "deepseek-v4.1-pro-1214", "deepseek-v4.1-flash-123",
+		},
+	}}
+	for _, rule := range []*objects.ModelAssociation{
+		{Type: "regex", Regex: &objects.RegexAssociation{Pattern: pattern}},
+		{Type: "channel_regex", ChannelRegex: &objects.ChannelRegexAssociation{ChannelID: 1, Pattern: pattern}},
+		{Type: "channel_tags_regex", ChannelTagsRegex: &objects.ChannelTagsRegexAssociation{ChannelTags: []string{"DeepSeek"}, Pattern: pattern}},
+	} {
+		t.Run(rule.Type, func(t *testing.T) {
+			rule.PreferLatestVersion = true
+			require.NoError(t, validateAssociationVersionOrder(rule))
+			matches := MatchAssociations([]*objects.ModelAssociation{rule}, []*Channel{ch})
+			require.Len(t, matches, 1)
+			require.Len(t, matches[0].Connections, 1)
+			require.Equal(t, []string{
+				"deepseek-v4.2-flash-0101", "deepseek-v4.1-flash-1214",
+				"deepseek-v4.1-flash-1213", "deepseek-v4.1-flash-0101",
+			}, requestModelIDs(matches[0].Connections[0].Models))
+		})
+	}
+}
+
+func TestVersionSuffixNumericTiesAndWarnings(t *testing.T) {
+	assoc := &objects.ModelAssociation{Type: "regex", PreferLatestVersion: true,
+		Regex: &objects.RegexAssociation{Pattern: `^m-(?<version>[0-9.]+)(?:-(?<versionSuffix>.*))?$`}}
+	rules := []*objects.ModelAssociation{assoc}
+	channels := []*Channel{{Channel: &ent.Channel{ID: 1, SupportedModels: []string{
+		"m-1-9", "m-1-10", "m-1.0-11", "m-1-0009", "m-1-0", "m-1",
+		"m-1-99999999999999999999999", "m-1-latest", "m-1-2.5", "m-1-", "m-1--3",
+	}}}}
+	preview := appendVersionPreviewWarnings(MatchConnections(rules, channels), rules, channels)
+	require.Len(t, preview, 1)
+	require.Equal(t, []string{
+		"m-1-99999999999999999999999", "m-1.0-11", "m-1-10", "m-1-0009", "m-1-9", "m-1-0", "m-1",
+	}, requestModelIDs(preview[0].Models))
+	require.Equal(t, []string{"m-1-", "m-1--3", "m-1-2.5", "m-1-latest"}, preview[0].UnrankedModelIDs)
+
+	assoc.PreferLatestVersion = false
+	plain := MatchConnections(rules, channels)
+	require.Len(t, plain, 1)
+	require.ElementsMatch(t, channels[0].SupportedModels, requestModelIDs(plain[0].Models))
+}
+
+func TestVersionOrderIgnoresUnnamedSuffix(t *testing.T) {
+	rule := &objects.ModelAssociation{Type: "regex", PreferLatestVersion: true,
+		Regex: &objects.RegexAssociation{Pattern: `^m-(?<version>\d+)-(\d+)$`}}
+	ch := &Channel{Channel: &ent.Channel{ID: 1, SupportedModels: []string{"m-1-1214", "m-1-1213"}}}
+	got := MatchConnections([]*objects.ModelAssociation{rule}, []*Channel{ch})
+	require.Len(t, got, 1)
+	require.Equal(t, []string{"m-1-1213", "m-1-1214"}, requestModelIDs(got[0].Models))
+
+	rule.Regex.Pattern = `^m-(?<versionSuffix>\d+)$`
+	require.Error(t, validateAssociationVersionOrder(rule))
+}
+
+func requestModelIDs(entries []ChannelModelEntry) []string {
+	ids := make([]string, len(entries))
+	for i, entry := range entries {
+		ids[i] = entry.RequestModel
+	}
+	return ids
 }
 
 func BenchmarkAssociationVersionOrder(b *testing.B) {

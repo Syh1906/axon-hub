@@ -1,5 +1,10 @@
 # Fork 维护台账
 
+## rc1-fork.51 正则关联的数字后缀排序（2026-12-23）
+
+- 开启「版本较新优先」后，三种正则关联在同一渠道、同一规则内先比较 `version`，再比较可选的 `versionSuffix`。未命名的后缀保持原有顺序。配置仍保存在正则表达式中，无需迁移或新增 GraphQL 字段。[配置示例](zh/guides/model-management.md#正则关联中的版本较新优先)
+- 同步上游时核对 `internal/pkg/xregexp/match.go` 的命名组读取和 `internal/server/biz/model_association_order.go` 的排序。检查预览与选路是否一致、缺少可选后缀与捕获空串是否分开处理，以及只改分组名后关联缓存是否失效。
+
 ## rc1-fork.50 交易回执、顺序重试与协议目录（2026-12-22）
 
 - 升级时由 Ent 为 `requests` 增加可空的 `correlation_id`，为 `usage_logs` 增加可空的 `execution_id`。历史行保留空值。同步上游时核对 `requests_by_api_key_correlation_id` 唯一索引和用量日志的执行编号写入。

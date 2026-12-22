@@ -378,11 +378,12 @@
   "models.dialogs.association.versionOrder.summary": "Orders models within this rule without changing channel priorities.",
   "models.dialogs.association.versionOrder.help": "Usage",
   "models.dialogs.association.versionOrder.capture": "Mark the numeric version with (?<version>...) to sort newest first.",
-  "models.dialogs.association.versionOrder.family": "The -sol suffix limits the family; 6.10 ranks ahead of 6.9.",
-  "models.dialogs.association.versionOrder.catalog": "New versions must appear in the channel model list. IDs without numeric versions are excluded.",
+  "models.dialogs.association.versionOrder.family": "This example matches only IDs ending in -sol and ranks 6.10 ahead of 6.9.",
+  "models.dialogs.association.versionOrder.suffix": "For equal versions, use (?<versionSuffix>...) to sort suffixes from largest to smallest. In the example below, 1214 comes before 0101 even across calendar years.",
+  "models.dialogs.association.versionOrder.catalog": "Add new IDs to the channel model list first. Within a version, IDs missing an optional suffix follow those with numeric suffixes.",
   "models.dialogs.association.versionOrder.retry": "Trying fallback models depends on the existing retry policy.",
   "models.dialogs.association.versionOrder.priority": "Priority",
   "models.dialogs.association.versionOrder.first": "First in this rule",
   "models.dialogs.association.versionOrder.fallback": "Fallback",
-  "models.dialogs.association.versionOrder.excluded": "Excluded from this rule because no numeric version was captured: {{ids}}"
+  "models.dialogs.association.versionOrder.excluded": "This rule excludes {{ids}} because the version or captured suffix is invalid."
 }

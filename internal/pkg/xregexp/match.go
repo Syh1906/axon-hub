@@ -148,21 +148,37 @@ func splitInlineModifier(pattern string) (string, string) {
 	return modifier, body
 }
 
-// NamedCapture uses the same compiled, anchored expression as MatchString.
-func NamedCapture(pattern, value, name string) (string, bool) {
+// Captures lets callers read multiple groups from the same anchored match.
+type Captures struct {
+	match *regexp2.Match
+}
+
+func FindCaptures(pattern, value string) Captures {
 	cached := getOrCreatePattern(pattern)
 	if cached.regex == nil || cached.compileErr {
-		return "", false
+		return Captures{}
 	}
 	match, err := cached.regex.FindStringMatch(value)
-	if err != nil || match == nil {
+	if err != nil {
+		return Captures{}
+	}
+	return Captures{match: match}
+}
+
+// Get distinguishes a captured empty string from a group that did not participate.
+func (c Captures) Get(name string) (string, bool) {
+	if c.match == nil {
 		return "", false
 	}
-	group := match.GroupByName(name)
+	group := c.match.GroupByName(name)
 	if group == nil || len(group.Captures) == 0 {
 		return "", false
 	}
 	return group.String(), true
+}
+
+func NamedCapture(pattern, value, name string) (string, bool) {
+	return FindCaptures(pattern, value).Get(name)
 }
 
 func HasNamedGroup(pattern, name string) bool {
