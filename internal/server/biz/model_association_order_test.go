@@ -66,8 +66,10 @@ func TestAssociationVersionSuffixOrder(t *testing.T) {
 }
 
 func TestVersionSuffixNumericTiesAndWarnings(t *testing.T) {
-	assoc := &objects.ModelAssociation{Type: "regex", PreferLatestVersion: true,
-		Regex: &objects.RegexAssociation{Pattern: `^m-(?<version>[0-9.]+)(?:-(?<versionSuffix>.*))?$`}}
+	assoc := &objects.ModelAssociation{
+		Type: "regex", PreferLatestVersion: true,
+		Regex: &objects.RegexAssociation{Pattern: `^m-(?<version>[0-9.]+)(?:-(?<versionSuffix>.*))?$`},
+	}
 	rules := []*objects.ModelAssociation{assoc}
 	channels := []*Channel{{Channel: &ent.Channel{ID: 1, SupportedModels: []string{
 		"m-1-9", "m-1-10", "m-1.0-11", "m-1-0009", "m-1-0", "m-1",
@@ -87,8 +89,10 @@ func TestVersionSuffixNumericTiesAndWarnings(t *testing.T) {
 }
 
 func TestVersionOrderIgnoresUnnamedSuffix(t *testing.T) {
-	rule := &objects.ModelAssociation{Type: "regex", PreferLatestVersion: true,
-		Regex: &objects.RegexAssociation{Pattern: `^m-(?<version>\d+)-(\d+)$`}}
+	rule := &objects.ModelAssociation{
+		Type: "regex", PreferLatestVersion: true,
+		Regex: &objects.RegexAssociation{Pattern: `^m-(?<version>\d+)-(\d+)$`},
+	}
 	ch := &Channel{Channel: &ent.Channel{ID: 1, SupportedModels: []string{"m-1-1214", "m-1-1213"}}}
 	got := MatchConnections([]*objects.ModelAssociation{rule}, []*Channel{ch})
 	require.Len(t, got, 1)
