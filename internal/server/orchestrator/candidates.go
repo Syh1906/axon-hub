@@ -733,6 +733,7 @@ type LoadBalancedSelector struct {
 	apiKey                  *ent.APIKey
 	effectiveRoutingPolicy  *EffectiveRoutingPolicy
 	quotaGate               *QuotaRoutingGate
+	preferNative            bool
 }
 
 // WithLoadBalancedSelector creates a selector that applies load balancing to sort candidates.
@@ -1020,12 +1021,19 @@ func (s *LoadBalancedSelector) sortCandidates(
 
 	// Group candidates by priority first (lower priority value = higher priority)
 	type groupKey struct {
-		tier     tierPreference
-		priority int
+		tier         tierPreference
+		priority     int
+		protocolRank int
 	}
 	priorityGroups := make(map[groupKey][]*ChannelModelsCandidate)
 	for _, c := range candidates {
-		key := groupKey{c.tierPreference, c.Priority}
+		key := groupKey{tier: c.tierPreference, priority: c.Priority}
+		if s.preferNative && c.APIFormat != string(req.APIFormat) {
+			key.protocolRank = 2
+			if other := compatibleResponsesAPIFormat(req.APIFormat); other != "" && c.APIFormat == other {
+				key.protocolRank = 1
+			}
+		}
 		priorityGroups[key] = append(priorityGroups[key], c)
 	}
 
@@ -1037,7 +1045,10 @@ func (s *LoadBalancedSelector) sortCandidates(
 		if a.tier != b.tier {
 			return cmp.Compare(a.tier, b.tier)
 		}
-		return cmp.Compare(a.priority, b.priority)
+		if a.priority != b.priority {
+			return cmp.Compare(a.priority, b.priority)
+		}
+		return cmp.Compare(a.protocolRank, b.protocolRank)
 	})
 
 	// For each priority group, apply load balancing to sort candidates within the group

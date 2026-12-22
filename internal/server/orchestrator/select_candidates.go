@@ -95,6 +95,7 @@ func selectCandidates(inbound *PersistentInboundTransformer, quotaProvider Provi
 				gate,
 			)
 			balanced.policy = inbound.state.RetryPolicyProvider
+			balanced.preferNative = inbound.state.hasBillingTransaction()
 			selector = balanced
 		} else {
 			selector = WithQuotaRoutingSelector(selector, gate)

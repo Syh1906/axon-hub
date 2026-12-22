@@ -271,6 +271,9 @@ var libManagedHeaders = map[string]bool{
 	"Host":              true,
 }
 
+// BillingTransactionIDHeader identifies a single transaction between a caller and this gateway.
+const BillingTransactionIDHeader = "X-Billing-Transaction-Id"
+
 var blockedHeaders = map[string]bool{
 	"Content-Type": true,
 	// Accept is owned by the outbound transformer (e.g. TTS requires */* for binary
@@ -317,10 +320,11 @@ var blockedHeaders = map[string]bool{
 
 	// AxonHub customized headers that should not be forwarded to upstream to avoid recognition.
 	// NOTE: user customized trace/thread headers will be sent to upstream.
-	AcceptBillingTierHeader: true, // Each gateway negotiates its own billing policy.
-	"Ah-Session-Id":         true,
-	"Ah-Trace-Id":           true,
-	"Ah-Thread-Id":          true,
+	AcceptBillingTierHeader:    true, // Each gateway negotiates its own billing policy.
+	BillingTransactionIDHeader: true,
+	"Ah-Session-Id":            true,
+	"Ah-Trace-Id":              true,
+	"Ah-Thread-Id":             true,
 
 	// X-Initiator is used by specific channels (e.g. Copilot) for billing control.
 	// Block from auto-merge so it is only forwarded by the channel that explicitly needs it.
@@ -450,7 +454,7 @@ func FinalizeAuthHeaders(req *Request) (*Request, error) {
 // Blocked, sensitive, and library-managed headers are not merged.
 func MergeHTTPHeaders(dest, src http.Header) http.Header {
 	for k, v := range src {
-		if IsSensitiveHeader(k) || libManagedHeaders[k] || isBlockedHeader(k) {
+		if IsSensitiveHeader(k) || libManagedHeaders[k] || isBlockedHeader(http.CanonicalHeaderKey(k)) {
 			continue
 		}
 

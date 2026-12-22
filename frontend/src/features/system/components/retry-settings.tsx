@@ -45,6 +45,7 @@ export function RetrySettings() {
     traceStickyMode: 'PREFER_PREVIOUS_CHANNEL',
     healthGate: { ...DEFAULT_HEALTH_GATE_POLICY },
     emptyResponseDetection: false,
+    hedgeEnabled: false,
     upstreamErrorPolicy: {
       mode: 'passthrough',
       customMessage: '',
@@ -70,6 +71,7 @@ export function RetrySettings() {
         traceStickyMode: retryPolicy.traceStickyMode,
         healthGate: retryPolicy.healthGate ?? { ...DEFAULT_HEALTH_GATE_POLICY },
         emptyResponseDetection: retryPolicy.emptyResponseDetection,
+        hedgeEnabled: retryPolicy.hedgeEnabled ?? false,
         upstreamErrorPolicy: {
           mode: retryPolicy.upstreamErrorPolicy?.mode || 'passthrough',
           customMessage: retryPolicy.upstreamErrorPolicy?.customMessage || '',
@@ -420,6 +422,21 @@ export function RetrySettings() {
                   id='empty-response-detection'
                   checked={formData.emptyResponseDetection || false}
                   onCheckedChange={(checked) => handleInputChange('emptyResponseDetection', checked)}
+                />
+              </div>
+
+              {/* Concurrent Hedge Requests */}
+              <div className='flex items-center justify-between'>
+                <div className='space-y-0.5'>
+                  <Label htmlFor='hedge-enabled' className='text-base'>
+                    {t('system.retry.hedgeEnabled.label')}
+                  </Label>
+                  <div className='text-muted-foreground text-sm'>{t('system.retry.hedgeEnabled.description')}</div>
+                </div>
+                <Switch
+                  id='hedge-enabled'
+                  checked={formData.hedgeEnabled || false}
+                  onCheckedChange={(checked) => handleInputChange('hedgeEnabled', checked)}
                 />
               </div>
 

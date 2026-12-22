@@ -823,6 +823,7 @@ var schemaGraph = func() *sqlgraph.Schema {
 			request.FieldCreatedAt:                  {Type: field.TypeTime, Column: request.FieldCreatedAt},
 			request.FieldUpdatedAt:                  {Type: field.TypeTime, Column: request.FieldUpdatedAt},
 			request.FieldRestoreRef:                 {Type: field.TypeString, Column: request.FieldRestoreRef},
+			request.FieldCorrelationID:              {Type: field.TypeString, Column: request.FieldCorrelationID},
 			request.FieldAPIKeyID:                   {Type: field.TypeInt, Column: request.FieldAPIKeyID},
 			request.FieldUserID:                     {Type: field.TypeInt, Column: request.FieldUserID},
 			request.FieldBillingGroupRef:            {Type: field.TypeInt, Column: request.FieldBillingGroupRef},
@@ -1102,6 +1103,7 @@ var schemaGraph = func() *sqlgraph.Schema {
 			usagelog.FieldUpdatedAt:                          {Type: field.TypeTime, Column: usagelog.FieldUpdatedAt},
 			usagelog.FieldRestoreRef:                         {Type: field.TypeString, Column: usagelog.FieldRestoreRef},
 			usagelog.FieldRequestID:                          {Type: field.TypeInt, Column: usagelog.FieldRequestID},
+			usagelog.FieldExecutionID:                        {Type: field.TypeInt, Column: usagelog.FieldExecutionID},
 			usagelog.FieldAPIKeyID:                           {Type: field.TypeInt, Column: usagelog.FieldAPIKeyID},
 			usagelog.FieldProjectID:                          {Type: field.TypeInt, Column: usagelog.FieldProjectID},
 			usagelog.FieldChannelID:                          {Type: field.TypeInt, Column: usagelog.FieldChannelID},
@@ -5740,6 +5742,11 @@ func (f *RequestFilter) WhereRestoreRef(p entql.StringP) {
 	f.Where(p.Field(request.FieldRestoreRef))
 }
 
+// WhereCorrelationID applies the entql string predicate on the correlation_id field.
+func (f *RequestFilter) WhereCorrelationID(p entql.StringP) {
+	f.Where(p.Field(request.FieldCorrelationID))
+}
+
 // WhereAPIKeyID applies the entql int predicate on the api_key_id field.
 func (f *RequestFilter) WhereAPIKeyID(p entql.IntP) {
 	f.Where(p.Field(request.FieldAPIKeyID))
@@ -7160,6 +7167,11 @@ func (f *UsageLogFilter) WhereRestoreRef(p entql.StringP) {
 // WhereRequestID applies the entql int predicate on the request_id field.
 func (f *UsageLogFilter) WhereRequestID(p entql.IntP) {
 	f.Where(p.Field(usagelog.FieldRequestID))
+}
+
+// WhereExecutionID applies the entql int predicate on the execution_id field.
+func (f *UsageLogFilter) WhereExecutionID(p entql.IntP) {
+	f.Where(p.Field(usagelog.FieldExecutionID))
 }
 
 // WhereAPIKeyID applies the entql int predicate on the api_key_id field.

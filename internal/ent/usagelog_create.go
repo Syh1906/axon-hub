@@ -74,6 +74,20 @@ func (_c *UsageLogCreate) SetRequestID(v int) *UsageLogCreate {
 	return _c
 }
 
+// SetExecutionID sets the "execution_id" field.
+func (_c *UsageLogCreate) SetExecutionID(v int) *UsageLogCreate {
+	_c.mutation.SetExecutionID(v)
+	return _c
+}
+
+// SetNillableExecutionID sets the "execution_id" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableExecutionID(v *int) *UsageLogCreate {
+	if v != nil {
+		_c.SetExecutionID(*v)
+	}
+	return _c
+}
+
 // SetAPIKeyID sets the "api_key_id" field.
 func (_c *UsageLogCreate) SetAPIKeyID(v int) *UsageLogCreate {
 	_c.mutation.SetAPIKeyID(v)
@@ -738,6 +752,10 @@ func (_c *UsageLogCreate) createSpec() (*UsageLog, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.RestoreRef(); ok {
 		_spec.SetField(usagelog.FieldRestoreRef, field.TypeString, value)
 		_node.RestoreRef = &value
+	}
+	if value, ok := _c.mutation.ExecutionID(); ok {
+		_spec.SetField(usagelog.FieldExecutionID, field.TypeInt, value)
+		_node.ExecutionID = &value
 	}
 	if value, ok := _c.mutation.APIKeyID(); ok {
 		_spec.SetField(usagelog.FieldAPIKeyID, field.TypeInt, value)
@@ -1573,6 +1591,9 @@ func (u *UsageLogUpsertOne) UpdateNewValues() *UsageLogUpsertOne {
 		}
 		if _, exists := u.create.mutation.RequestID(); exists {
 			s.SetIgnore(usagelog.FieldRequestID)
+		}
+		if _, exists := u.create.mutation.ExecutionID(); exists {
+			s.SetIgnore(usagelog.FieldExecutionID)
 		}
 		if _, exists := u.create.mutation.APIKeyID(); exists {
 			s.SetIgnore(usagelog.FieldAPIKeyID)
@@ -2493,6 +2514,9 @@ func (u *UsageLogUpsertBulk) UpdateNewValues() *UsageLogUpsertBulk {
 			}
 			if _, exists := b.mutation.RequestID(); exists {
 				s.SetIgnore(usagelog.FieldRequestID)
+			}
+			if _, exists := b.mutation.ExecutionID(); exists {
+				s.SetIgnore(usagelog.FieldExecutionID)
 			}
 			if _, exists := b.mutation.APIKeyID(); exists {
 				s.SetIgnore(usagelog.FieldAPIKeyID)

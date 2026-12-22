@@ -119,6 +119,7 @@ func titleGatewayWithBackup(t *testing.T, executor pipeline.Executor) (context.C
 	processor.ChannelService.SetEnabledChannelsForTest([]*biz.Channel{first.Channel, backup.Channel})
 	policy := processor.SystemService.RetryPolicyOrDefault(ctx)
 	policy.MaxSingleChannelRetries, policy.MaxChannelRetries, policy.RetryDelayMs = 0, 1, 0
+	policy.HedgeEnabled = true
 	policy.TraceStickyMode = biz.TraceStickyDisabled
 	require.NoError(t, processor.SystemService.SetRetryPolicy(ctx, policy))
 	return ctx, processor, client, first, backup
@@ -517,4 +518,71 @@ func TestTitleHedgePluginOverload(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTitleHedgeDefaultDisabledPreservesSequentialFailover(t *testing.T) {
+	t.Run("default policy disables concurrent hedge on slow primary", func(t *testing.T) {
+		executor := &titleTestExecutor{
+			delays: map[string]time.Duration{
+				"mapped-primary":           80 * time.Millisecond,
+				"entirely-different-model": time.Millisecond,
+			},
+		}
+		ctx, processor, _, first, _ := titleGatewayWithBackup(t, executor)
+		policy := processor.SystemService.RetryPolicyOrDefault(ctx)
+		policy.HedgeEnabled = false
+		require.NoError(t, processor.SystemService.SetRetryPolicy(ctx, policy))
+
+		result, err := processor.processWithTitleHedgeDelay(ctx, &httpclient.Request{
+			Method:  http.MethodPost,
+			Headers: http.Header{"X-Codex-Turn-Metadata": {`{"thread_source":"thread_title"}`}},
+			Body:    []byte(`{"model":"gpt-6-luna","stream":true,"input":"Give this chat a title"}`),
+		}, 15*time.Millisecond)
+		require.NoError(t, err)
+		for result.ChatCompletionStream.Next() {
+			_ = result.ChatCompletionStream.Current()
+		}
+		require.NoError(t, result.ChatCompletionStream.Err())
+		require.NoError(t, result.ChatCompletionStream.Close())
+		require.Equal(t, first.Channel.ID, result.Route.ChannelID)
+		executor.mu.Lock()
+		defer executor.mu.Unlock()
+		require.Equal(t, []string{"mapped-primary"}, executor.models, "concurrent backup must not start when HedgeEnabled is false")
+		require.Equal(t, 1, executor.maxActive)
+	})
+
+	t.Run("disabled hedge still allows sequential failover before output", func(t *testing.T) {
+		executor := &titleTestExecutor{
+			delays: map[string]time.Duration{
+				"mapped-primary":           time.Millisecond,
+				"entirely-different-model": time.Millisecond,
+			},
+			startErrors: map[string]error{
+				"mapped-primary": &httpclient.Error{StatusCode: http.StatusServiceUnavailable, Body: []byte(`{"error":{"message":"unavailable"}}`)},
+			},
+		}
+		ctx, processor, _, _, backup := titleGatewayWithBackup(t, executor)
+		policy := processor.SystemService.RetryPolicyOrDefault(ctx)
+		policy.HedgeEnabled = false
+		policy.Enabled = true
+		policy.MaxChannelRetries = 1
+		require.NoError(t, processor.SystemService.SetRetryPolicy(ctx, policy))
+
+		result, err := processor.processWithTitleHedgeDelay(ctx, &httpclient.Request{
+			Method:  http.MethodPost,
+			Headers: http.Header{"X-Codex-Turn-Metadata": {`{"thread_source":"thread_title"}`}},
+			Body:    []byte(`{"model":"gpt-6-luna","stream":true,"input":"Give this chat a title"}`),
+		}, 15*time.Millisecond)
+		require.NoError(t, err)
+		for result.ChatCompletionStream.Next() {
+			_ = result.ChatCompletionStream.Current()
+		}
+		require.NoError(t, result.ChatCompletionStream.Err())
+		require.NoError(t, result.ChatCompletionStream.Close())
+		require.Equal(t, backup.Channel.ID, result.Route.ChannelID)
+		executor.mu.Lock()
+		defer executor.mu.Unlock()
+		require.Equal(t, []string{"mapped-primary", "entirely-different-model"}, executor.models)
+		require.Equal(t, 1, executor.maxActive, "failover must remain sequential, never concurrent")
+	})
 }

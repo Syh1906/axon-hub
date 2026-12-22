@@ -59,7 +59,7 @@ func (m *httpAttemptMeter) startHTTP(ctx context.Context, owner *streamLifecycle
 		events: make(chan *httpclient.StreamEvent),
 	}
 	s.mayDrain = func() bool {
-		if requestWasInterrupted(ctx) {
+		if m.correlated || requestWasInterrupted(ctx) {
 			return false
 		}
 		if m.settled.Load() || !req.TransportTrace.UploadedBody() || owner.DeliveryAcknowledged() || owner.shutdown != nil && owner.shutdown.Err() != nil {

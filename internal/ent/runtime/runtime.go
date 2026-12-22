@@ -1315,40 +1315,44 @@ func init() {
 	requestDescRestoreRef := requestFields[0].Descriptor()
 	// request.RestoreRefValidator is a validator for the "restore_ref" field. It is called by the builders before save.
 	request.RestoreRefValidator = requestDescRestoreRef.Validators[0].(func(string) error)
+	// requestDescCorrelationID is the schema descriptor for correlation_id field.
+	requestDescCorrelationID := requestFields[1].Descriptor()
+	// request.CorrelationIDValidator is a validator for the "correlation_id" field. It is called by the builders before save.
+	request.CorrelationIDValidator = requestDescCorrelationID.Validators[0].(func(string) error)
 	// requestDescProjectID is the schema descriptor for project_id field.
-	requestDescProjectID := requestFields[4].Descriptor()
+	requestDescProjectID := requestFields[5].Descriptor()
 	// request.DefaultProjectID holds the default value on creation for the project_id field.
 	request.DefaultProjectID = requestDescProjectID.Default.(int)
 	// requestDescClientSessionID is the schema descriptor for client_session_id field.
-	requestDescClientSessionID := requestFields[7].Descriptor()
+	requestDescClientSessionID := requestFields[8].Descriptor()
 	// request.ClientSessionIDValidator is a validator for the "client_session_id" field. It is called by the builders before save.
 	request.ClientSessionIDValidator = requestDescClientSessionID.Validators[0].(func(string) error)
 	// requestDescContinuationKey is the schema descriptor for continuation_key field.
-	requestDescContinuationKey := requestFields[8].Descriptor()
+	requestDescContinuationKey := requestFields[9].Descriptor()
 	// request.ContinuationKeyValidator is a validator for the "continuation_key" field. It is called by the builders before save.
 	request.ContinuationKeyValidator = requestDescContinuationKey.Validators[0].(func(string) error)
 	// requestDescFormat is the schema descriptor for format field.
-	requestDescFormat := requestFields[13].Descriptor()
+	requestDescFormat := requestFields[14].Descriptor()
 	// request.DefaultFormat holds the default value on creation for the format field.
 	request.DefaultFormat = requestDescFormat.Default.(string)
 	// requestDescExternalID is the schema descriptor for external_id field.
-	requestDescExternalID := requestFields[22].Descriptor()
+	requestDescExternalID := requestFields[23].Descriptor()
 	// request.ExternalIDValidator is a validator for the "external_id" field. It is called by the builders before save.
 	request.ExternalIDValidator = requestDescExternalID.Validators[0].(func(string) error)
 	// requestDescStream is the schema descriptor for stream field.
-	requestDescStream := requestFields[26].Descriptor()
+	requestDescStream := requestFields[27].Descriptor()
 	// request.DefaultStream holds the default value on creation for the stream field.
 	request.DefaultStream = requestDescStream.Default.(bool)
 	// requestDescClientIP is the schema descriptor for client_ip field.
-	requestDescClientIP := requestFields[27].Descriptor()
+	requestDescClientIP := requestFields[28].Descriptor()
 	// request.DefaultClientIP holds the default value on creation for the client_ip field.
 	request.DefaultClientIP = requestDescClientIP.Default.(string)
 	// requestDescUserAgent is the schema descriptor for user_agent field.
-	requestDescUserAgent := requestFields[28].Descriptor()
+	requestDescUserAgent := requestFields[29].Descriptor()
 	// request.DefaultUserAgent holds the default value on creation for the user_agent field.
 	request.DefaultUserAgent = requestDescUserAgent.Default.(string)
 	// requestDescContentSaved is the schema descriptor for content_saved field.
-	requestDescContentSaved := requestFields[33].Descriptor()
+	requestDescContentSaved := requestFields[34].Descriptor()
 	// request.DefaultContentSaved holds the default value on creation for the content_saved field.
 	request.DefaultContentSaved = requestDescContentSaved.Default.(bool)
 	requestexecutionMixin := schema.RequestExecution{}.Mixin()
@@ -1748,75 +1752,75 @@ func init() {
 	// usagelog.RestoreRefValidator is a validator for the "restore_ref" field. It is called by the builders before save.
 	usagelog.RestoreRefValidator = usagelogDescRestoreRef.Validators[0].(func(string) error)
 	// usagelogDescProjectID is the schema descriptor for project_id field.
-	usagelogDescProjectID := usagelogFields[3].Descriptor()
+	usagelogDescProjectID := usagelogFields[4].Descriptor()
 	// usagelog.DefaultProjectID holds the default value on creation for the project_id field.
 	usagelog.DefaultProjectID = usagelogDescProjectID.Default.(int)
 	// usagelogDescPromptTokens is the schema descriptor for prompt_tokens field.
-	usagelogDescPromptTokens := usagelogFields[6].Descriptor()
+	usagelogDescPromptTokens := usagelogFields[7].Descriptor()
 	// usagelog.DefaultPromptTokens holds the default value on creation for the prompt_tokens field.
 	usagelog.DefaultPromptTokens = usagelogDescPromptTokens.Default.(int64)
 	// usagelogDescCompletionTokens is the schema descriptor for completion_tokens field.
-	usagelogDescCompletionTokens := usagelogFields[7].Descriptor()
+	usagelogDescCompletionTokens := usagelogFields[8].Descriptor()
 	// usagelog.DefaultCompletionTokens holds the default value on creation for the completion_tokens field.
 	usagelog.DefaultCompletionTokens = usagelogDescCompletionTokens.Default.(int64)
 	// usagelogDescTotalTokens is the schema descriptor for total_tokens field.
-	usagelogDescTotalTokens := usagelogFields[8].Descriptor()
+	usagelogDescTotalTokens := usagelogFields[9].Descriptor()
 	// usagelog.DefaultTotalTokens holds the default value on creation for the total_tokens field.
 	usagelog.DefaultTotalTokens = usagelogDescTotalTokens.Default.(int64)
 	// usagelogDescPromptAudioTokens is the schema descriptor for prompt_audio_tokens field.
-	usagelogDescPromptAudioTokens := usagelogFields[13].Descriptor()
+	usagelogDescPromptAudioTokens := usagelogFields[14].Descriptor()
 	// usagelog.DefaultPromptAudioTokens holds the default value on creation for the prompt_audio_tokens field.
 	usagelog.DefaultPromptAudioTokens = usagelogDescPromptAudioTokens.Default.(int64)
 	// usagelogDescPromptCachedTokens is the schema descriptor for prompt_cached_tokens field.
-	usagelogDescPromptCachedTokens := usagelogFields[14].Descriptor()
+	usagelogDescPromptCachedTokens := usagelogFields[15].Descriptor()
 	// usagelog.DefaultPromptCachedTokens holds the default value on creation for the prompt_cached_tokens field.
 	usagelog.DefaultPromptCachedTokens = usagelogDescPromptCachedTokens.Default.(int64)
 	// usagelogDescPromptWriteCachedTokens is the schema descriptor for prompt_write_cached_tokens field.
-	usagelogDescPromptWriteCachedTokens := usagelogFields[15].Descriptor()
+	usagelogDescPromptWriteCachedTokens := usagelogFields[16].Descriptor()
 	// usagelog.DefaultPromptWriteCachedTokens holds the default value on creation for the prompt_write_cached_tokens field.
 	usagelog.DefaultPromptWriteCachedTokens = usagelogDescPromptWriteCachedTokens.Default.(int64)
 	// usagelogDescPromptWriteCachedTokens5m is the schema descriptor for prompt_write_cached_tokens_5m field.
-	usagelogDescPromptWriteCachedTokens5m := usagelogFields[16].Descriptor()
+	usagelogDescPromptWriteCachedTokens5m := usagelogFields[17].Descriptor()
 	// usagelog.DefaultPromptWriteCachedTokens5m holds the default value on creation for the prompt_write_cached_tokens_5m field.
 	usagelog.DefaultPromptWriteCachedTokens5m = usagelogDescPromptWriteCachedTokens5m.Default.(int64)
 	// usagelogDescPromptWriteCachedTokens1h is the schema descriptor for prompt_write_cached_tokens_1h field.
-	usagelogDescPromptWriteCachedTokens1h := usagelogFields[17].Descriptor()
+	usagelogDescPromptWriteCachedTokens1h := usagelogFields[18].Descriptor()
 	// usagelog.DefaultPromptWriteCachedTokens1h holds the default value on creation for the prompt_write_cached_tokens_1h field.
 	usagelog.DefaultPromptWriteCachedTokens1h = usagelogDescPromptWriteCachedTokens1h.Default.(int64)
 	// usagelogDescCompletionAudioTokens is the schema descriptor for completion_audio_tokens field.
-	usagelogDescCompletionAudioTokens := usagelogFields[18].Descriptor()
+	usagelogDescCompletionAudioTokens := usagelogFields[19].Descriptor()
 	// usagelog.DefaultCompletionAudioTokens holds the default value on creation for the completion_audio_tokens field.
 	usagelog.DefaultCompletionAudioTokens = usagelogDescCompletionAudioTokens.Default.(int64)
 	// usagelogDescCompletionReasoningTokens is the schema descriptor for completion_reasoning_tokens field.
-	usagelogDescCompletionReasoningTokens := usagelogFields[19].Descriptor()
+	usagelogDescCompletionReasoningTokens := usagelogFields[20].Descriptor()
 	// usagelog.DefaultCompletionReasoningTokens holds the default value on creation for the completion_reasoning_tokens field.
 	usagelog.DefaultCompletionReasoningTokens = usagelogDescCompletionReasoningTokens.Default.(int64)
 	// usagelogDescCompletionAcceptedPredictionTokens is the schema descriptor for completion_accepted_prediction_tokens field.
-	usagelogDescCompletionAcceptedPredictionTokens := usagelogFields[20].Descriptor()
+	usagelogDescCompletionAcceptedPredictionTokens := usagelogFields[21].Descriptor()
 	// usagelog.DefaultCompletionAcceptedPredictionTokens holds the default value on creation for the completion_accepted_prediction_tokens field.
 	usagelog.DefaultCompletionAcceptedPredictionTokens = usagelogDescCompletionAcceptedPredictionTokens.Default.(int64)
 	// usagelogDescCompletionRejectedPredictionTokens is the schema descriptor for completion_rejected_prediction_tokens field.
-	usagelogDescCompletionRejectedPredictionTokens := usagelogFields[21].Descriptor()
+	usagelogDescCompletionRejectedPredictionTokens := usagelogFields[22].Descriptor()
 	// usagelog.DefaultCompletionRejectedPredictionTokens holds the default value on creation for the completion_rejected_prediction_tokens field.
 	usagelog.DefaultCompletionRejectedPredictionTokens = usagelogDescCompletionRejectedPredictionTokens.Default.(int64)
 	// usagelogDescFormat is the schema descriptor for format field.
-	usagelogDescFormat := usagelogFields[23].Descriptor()
+	usagelogDescFormat := usagelogFields[24].Descriptor()
 	// usagelog.DefaultFormat holds the default value on creation for the format field.
 	usagelog.DefaultFormat = usagelogDescFormat.Default.(string)
 	// usagelogDescStatisticsStandardReady is the schema descriptor for statistics_standard_ready field.
-	usagelogDescStatisticsStandardReady := usagelogFields[25].Descriptor()
+	usagelogDescStatisticsStandardReady := usagelogFields[26].Descriptor()
 	// usagelog.DefaultStatisticsStandardReady holds the default value on creation for the statistics_standard_ready field.
 	usagelog.DefaultStatisticsStandardReady = usagelogDescStatisticsStandardReady.Default.(bool)
 	// usagelogDescStatisticsVersion is the schema descriptor for statistics_version field.
-	usagelogDescStatisticsVersion := usagelogFields[26].Descriptor()
+	usagelogDescStatisticsVersion := usagelogFields[27].Descriptor()
 	// usagelog.DefaultStatisticsVersion holds the default value on creation for the statistics_version field.
 	usagelog.DefaultStatisticsVersion = usagelogDescStatisticsVersion.Default.(int64)
 	// usagelogDescBillingEstimated is the schema descriptor for billing_estimated field.
-	usagelogDescBillingEstimated := usagelogFields[30].Descriptor()
+	usagelogDescBillingEstimated := usagelogFields[31].Descriptor()
 	// usagelog.DefaultBillingEstimated holds the default value on creation for the billing_estimated field.
 	usagelog.DefaultBillingEstimated = usagelogDescBillingEstimated.Default.(bool)
 	// usagelogDescCostItems is the schema descriptor for cost_items field.
-	usagelogDescCostItems := usagelogFields[33].Descriptor()
+	usagelogDescCostItems := usagelogFields[34].Descriptor()
 	// usagelog.DefaultCostItems holds the default value on creation for the cost_items field.
 	usagelog.DefaultCostItems = usagelogDescCostItems.Default.([]objects.CostItem)
 	userMixin := schema.User{}.Mixin()

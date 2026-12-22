@@ -50,6 +50,7 @@ func TestResponsesReadErrorRetryPreservesOriginAndDeliveryBoundary(t *testing.T)
 		name         string
 		withOutput   bool
 		unsafeSend   bool
+		correlated   bool
 		alwaysFailed bool
 		retries      int
 		wantAttempts int
@@ -58,6 +59,7 @@ func TestResponsesReadErrorRetryPreservesOriginAndDeliveryBoundary(t *testing.T)
 		{name: "retry before output", retries: 1, wantAttempts: 2, wantSuccess: true},
 		{name: "output already delivered", withOutput: true, retries: 1, wantAttempts: 1},
 		{name: "send outcome unknown", unsafeSend: true, retries: 1, wantAttempts: 1},
+		{name: "billing transaction interrupted before output", correlated: true, retries: 1, wantAttempts: 1},
 		{name: "no retry budget", retries: 0, wantAttempts: 1},
 		{name: "retry budget exhausted", alwaysFailed: true, retries: 1, wantAttempts: 2},
 	} {
@@ -78,7 +80,11 @@ func TestResponsesReadErrorRetryPreservesOriginAndDeliveryBoundary(t *testing.T)
 			require.NoError(t, processor.SystemService.SetRetryPolicy(ctx, policy))
 			_, err := processor.Process(ctx, &httpclient.Request{Method: "POST", Body: []byte(`{"model":"gpt-4","input":"first"}`)})
 			require.NoError(t, err)
-			result, err := processor.Process(ctx, &httpclient.Request{Method: "POST", Body: []byte(`{"model":"gpt-4","stream":true,"input":[{"type":"reasoning","summary":[],"encrypted_content":"gAAAA_read-origin"},{"role":"user","content":"continue"}]}`)})
+			req := &httpclient.Request{Method: "POST", Body: []byte(`{"model":"gpt-4","stream":true,"input":[{"type":"reasoning","summary":[],"encrypted_content":"gAAAA_read-origin"},{"role":"user","content":"continue"}]}`)}
+			if tc.correlated {
+				req.Headers = http.Header{biz.BillingTransactionIDHeader: {"tx-stream"}}
+			}
+			result, err := processor.Process(ctx, req)
 			sawErrorEvent := false
 			if err == nil && result.ChatCompletionStream != nil {
 				var events []*httpclient.StreamEvent

@@ -26,6 +26,8 @@ func (Request) Mixin() []ent.Mixin {
 func (Request) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("restore_ref").Unique().StorageKey("requests_by_restore_ref"),
+		index.Fields("api_key_id", "correlation_id").Unique().
+			StorageKey("requests_by_api_key_correlation_id"),
 		index.Fields("api_key_id", "created_at").
 			StorageKey("requests_by_api_key_id_created_at"),
 		index.Fields("project_id", "created_at").
@@ -52,6 +54,9 @@ func (Request) Indexes() []ent.Index {
 func (Request) Fields() []ent.Field {
 	return []ent.Field{
 		field.String("restore_ref").MaxLen(64).Optional().Nillable().Immutable().Annotations(entgql.Skip()),
+		field.String("correlation_id").MaxLen(128).Optional().Nillable().Immutable().
+			Annotations(entgql.Skip()).
+			Comment("Caller-supplied billing transaction correlation ID, unique per API key"),
 		field.Int("api_key_id").
 			Optional().
 			Immutable().

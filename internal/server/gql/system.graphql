@@ -126,6 +126,7 @@ type RetryPolicy {
   enabled: Boolean!
   autoDisableChannel: AutoDisableChannel!
   emptyResponseDetection: Boolean!
+  hedgeEnabled: Boolean!
   upstreamErrorPolicy: UpstreamErrorPolicy!
   healthGate: HealthGatePolicy
 }
@@ -174,6 +175,7 @@ input UpdateRetryPolicyInput {
   enabled: Boolean
   autoDisableChannel: AutoDisableChannelInput
   emptyResponseDetection: Boolean
+  hedgeEnabled: Boolean
   upstreamErrorPolicy: UpstreamErrorPolicyInput
   healthGate: HealthGatePolicyInput
 }

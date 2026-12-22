@@ -27,6 +27,8 @@ const (
 	FieldRestoreRef = "restore_ref"
 	// FieldRequestID holds the string denoting the request_id field in the database.
 	FieldRequestID = "request_id"
+	// FieldExecutionID holds the string denoting the execution_id field in the database.
+	FieldExecutionID = "execution_id"
 	// FieldAPIKeyID holds the string denoting the api_key_id field in the database.
 	FieldAPIKeyID = "api_key_id"
 	// FieldProjectID holds the string denoting the project_id field in the database.
@@ -131,6 +133,7 @@ var Columns = []string{
 	FieldUpdatedAt,
 	FieldRestoreRef,
 	FieldRequestID,
+	FieldExecutionID,
 	FieldAPIKeyID,
 	FieldProjectID,
 	FieldChannelID,
@@ -283,6 +286,11 @@ func ByRestoreRef(opts ...sql.OrderTermOption) OrderOption {
 // ByRequestID orders the results by the request_id field.
 func ByRequestID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRequestID, opts...).ToFunc()
+}
+
+// ByExecutionID orders the results by the execution_id field.
+func ByExecutionID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldExecutionID, opts...).ToFunc()
 }
 
 // ByAPIKeyID orders the results by the api_key_id field.

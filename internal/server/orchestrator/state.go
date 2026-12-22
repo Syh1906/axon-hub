@@ -158,3 +158,7 @@ type PersistenceState struct {
 func (s *PersistenceState) publishesRequest() bool {
 	return s.hedge == nil || s.hedge.winner.Load()
 }
+
+func (s *PersistenceState) hasBillingTransaction() bool {
+	return s.Request != nil && s.Request.CorrelationID != nil
+}

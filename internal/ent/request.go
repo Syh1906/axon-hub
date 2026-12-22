@@ -30,6 +30,8 @@ type Request struct {
 	UpdatedAt time.Time `json:"updated_at,omitempty"`
 	// RestoreRef holds the value of the "restore_ref" field.
 	RestoreRef *string `json:"restore_ref,omitempty"`
+	// Caller-supplied billing transaction correlation ID, unique per API key
+	CorrelationID *string `json:"correlation_id,omitempty"`
 	// API Key ID of the request, null for the request from the Admin.
 	APIKeyID int `json:"api_key_id,omitempty"`
 	// User ID of the Playground request creator
@@ -218,7 +220,7 @@ func (*Request) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case request.FieldID, request.FieldAPIKeyID, request.FieldUserID, request.FieldBillingGroupRef, request.FieldProjectID, request.FieldTraceID, request.FieldRoutingThreadID, request.FieldDataStorageID, request.FieldChannelID, request.FieldResultExecutionID, request.FieldClientStatusCode, request.FieldMetricsLatencyMs, request.FieldMetricsFirstTokenLatencyMs, request.FieldMetricsReasoningDurationMs, request.FieldContentStorageID:
 			values[i] = new(sql.NullInt64)
-		case request.FieldRestoreRef, request.FieldClientSessionID, request.FieldContinuationKey, request.FieldSource, request.FieldModelID, request.FieldReasoningEffort, request.FieldFormat, request.FieldExternalID, request.FieldStatus, request.FieldClientIP, request.FieldUserAgent, request.FieldContentStorageKey:
+		case request.FieldRestoreRef, request.FieldCorrelationID, request.FieldClientSessionID, request.FieldContinuationKey, request.FieldSource, request.FieldModelID, request.FieldReasoningEffort, request.FieldFormat, request.FieldExternalID, request.FieldStatus, request.FieldClientIP, request.FieldUserAgent, request.FieldContentStorageKey:
 			values[i] = new(sql.NullString)
 		case request.FieldCreatedAt, request.FieldUpdatedAt, request.FieldContentSavedAt:
 			values[i] = new(sql.NullTime)
@@ -261,6 +263,13 @@ func (_m *Request) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.RestoreRef = new(string)
 				*_m.RestoreRef = value.String
+			}
+		case request.FieldCorrelationID:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field correlation_id", values[i])
+			} else if value.Valid {
+				_m.CorrelationID = new(string)
+				*_m.CorrelationID = value.String
 			}
 		case request.FieldAPIKeyID:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -585,6 +594,11 @@ func (_m *Request) String() string {
 	builder.WriteString(", ")
 	if v := _m.RestoreRef; v != nil {
 		builder.WriteString("restore_ref=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.CorrelationID; v != nil {
+		builder.WriteString("correlation_id=")
 		builder.WriteString(*v)
 	}
 	builder.WriteString(", ")

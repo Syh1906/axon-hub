@@ -321,9 +321,13 @@ func (s *RequestService) CreateRequest(
 		SetStream(isStream).
 		SetRequestHeaders(requestHeadersBytes)
 
+	var corrID string
 	if httpRequest != nil {
 		mut = mut.SetClientIP(httpRequest.ClientIP)
 		mut = mut.SetUserAgent(httpRequest.UserAgent)
+		if corrID = extractBillingTransactionID(httpRequest.Headers); corrID != "" {
+			mut.SetCorrelationID(corrID)
+		}
 		if key := RequestContinuationKey(httpRequest.Headers); key != "" && isStream && contexts.GetSourceOrDefault(ctx, request.SourceAPI) == request.SourceAPI {
 			mut.SetContinuationKey(key)
 		}
@@ -370,6 +374,23 @@ func (s *RequestService) CreateRequest(
 	// Create request
 	req, err := mut.Save(ctx)
 	if err != nil {
+		if key, ok := contexts.GetAPIKey(ctx); corrID != "" && ok && key != nil && ent.IsConstraintError(err) {
+			// Only a confirmed duplicate is a 409. Other database constraints
+			// must surface as the original storage error.
+			duplicate, lookupErr := authz.RunAsHost(ctx, client, "billing-transaction-conflict", func(ctx context.Context) (bool, error) {
+				return client.Request.Query().Where(request.APIKeyIDEQ(key.ID), request.CorrelationIDEQ(corrID)).Exist(ctx)
+			})
+			if lookupErr != nil || !duplicate {
+				return nil, errors.Join(err, lookupErr)
+			}
+			return nil, &httpclient.Error{
+				Method:     httpRequest.Method,
+				URL:        httpRequest.URL,
+				StatusCode: http.StatusConflict,
+				Status:     http.StatusText(http.StatusConflict),
+				Body:       []byte(`{"error":{"type":"conflict","code":"duplicate_correlation_id","message":"duplicate billing transaction correlation id"}}`),
+			}
+		}
 		return nil, err
 	}
 

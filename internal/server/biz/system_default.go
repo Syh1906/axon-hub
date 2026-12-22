@@ -87,6 +87,7 @@ var defaultRetryPolicy = RetryPolicy{
 	LoadBalancerStrategy:    "adaptive",
 	TraceStickyMode:         TraceStickyPreferPreviousChannel,
 	Enabled:                 true,
+	HedgeEnabled:            false,
 	UpstreamErrorPolicy: UpstreamErrorPolicy{
 		Mode: UpstreamErrorModePassthrough,
 	},

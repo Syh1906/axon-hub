@@ -48,6 +48,8 @@ func (UsageLog) Fields() []ent.Field {
 	return []ent.Field{
 		field.String("restore_ref").MaxLen(64).Optional().Nillable().Immutable().Annotations(entgql.Skip()),
 		field.Int("request_id").Immutable().Comment("Related request ID"),
+		field.Int("execution_id").Optional().Nillable().Immutable().Annotations(entgql.Skip()).
+			Comment("Provider attempt that produced this usage, when recorded"),
 		field.Int("api_key_id").Optional().Immutable(),
 		field.Int("project_id").Immutable().Default(1).Comment("Project ID, default to 1 for backward compatibility"),
 		field.Int("channel_id").Immutable().Optional().Comment("Channel ID used for the request"), // Optional for deleted channel, this field is not null.

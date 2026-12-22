@@ -414,6 +414,14 @@ func TestDecodeRequestBody_ZstdEncoding(t *testing.T) {
 	assert.Equal(t, "", headers.Get("Content-Encoding"))
 }
 
+func TestMergeHTTPHeaders_BillingTransactionStaysLocal(t *testing.T) {
+	for _, header := range []string{"X-Billing-Transaction-Id", "x-billing-transaction-id", "X-BILLING-TRANSACTION-ID"} {
+		src := http.Header{header: {"tx-first", "tx-second"}, "X-Custom": {"ok"}}
+		require.Equal(t, http.Header{"X-Custom": {"ok"}}, MergeHTTPHeaders(http.Header{}, src))
+		require.Len(t, src[header], 2)
+	}
+}
+
 func TestMergeHTTPHeaders_AcceptNotOverridden(t *testing.T) {
 	// The transformer-owned Accept (e.g. */* for TTS binary audio) must not be
 	// overridden by the inbound client's Accept.

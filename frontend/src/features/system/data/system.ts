@@ -105,6 +105,7 @@ const RETRY_POLICY_QUERY = `
       traceStickyMode
       enabled
       emptyResponseDetection
+      hedgeEnabled
       healthGate {
         failureThreshold
         openDurationSeconds
@@ -396,6 +397,7 @@ export interface RetryPolicy {
   enabled: boolean;
   autoDisableChannel: AutoDisableChannel;
   emptyResponseDetection: boolean;
+  hedgeEnabled: boolean;
   upstreamErrorPolicy: UpstreamErrorPolicy;
   healthGate: HealthGatePolicy | null;
 }
@@ -421,6 +423,7 @@ export interface RetryPolicyInput {
   enabled?: boolean;
   autoDisableChannel?: AutoDisableChannelInput;
   emptyResponseDetection?: boolean;
+  hedgeEnabled?: boolean;
   upstreamErrorPolicy?: Partial<UpstreamErrorPolicy>;
   healthGate: HealthGatePolicy;
 }

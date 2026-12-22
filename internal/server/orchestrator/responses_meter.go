@@ -41,6 +41,7 @@ type httpAttemptMeter struct {
 	price                       objects.RequestCostSnapshot
 	service                     *biz.UsageLogService
 	unreserved                  bool
+	correlated                  bool
 	headers                     *executionHeaderObserver
 }
 
@@ -156,6 +157,7 @@ func (s *PersistenceState) openMeteredHTTP(ctx context.Context, req *httpclient.
 		requestID: r.ID, projectID: r.ProjectID, keyID: r.APIKeyID, source: r.Source, format: r.Format,
 		executionID: ex.ID, channelID: ex.ChannelID, model: ex.ModelID, price: price, upstreamFormat: format,
 		service: s.UsageLogService, unreserved: s.APIKey == nil || s.budgetUnreserved, headers: s.ExecutionHeaders,
+		correlated: s.hasBillingTransaction(),
 	}
 	if format == llm.APIFormatGeminiContents {
 		meter.geminiUsage.ExpectedCandidates = gjson.GetBytes(req.Body, "generationConfig.candidateCount").Int()

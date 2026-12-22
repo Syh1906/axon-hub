@@ -59,6 +59,7 @@ type OpenAIHandlers struct {
 	videoFiles                 *videoread.Store
 	ChannelService             *biz.ChannelService
 	ModelService               *biz.ModelService
+	RequestService             *biz.RequestService
 	CodexCatalogService        *biz.CodexCatalogService
 	SystemService              *biz.SystemService
 	VideoService               *biz.VideoService
@@ -91,6 +92,7 @@ func NewOpenAIHandlers(params OpenAIHandlersParams) *OpenAIHandlers {
 	speechInbound := openai.NewSpeechInboundTransformer()
 
 	handlers := &OpenAIHandlers{
+		RequestService:      params.RequestService,
 		CodexCatalogService: params.CodexCatalogService,
 		ChatCompletionHandlers: &ChatCompletionHandlers{
 			ChatCompletionOrchestrator: orchestrator.NewChatCompletionOrchestrator(
@@ -679,7 +681,7 @@ func parseOpenAIModelInclude(includeParam string, defaultIncludeAll bool) (map[s
 
 	extendedFields := []string{
 		"name", "description", "context_length", "max_output_tokens", "modalities", "capabilities",
-		"pricing", "icon", "type", "input_modalities", "reasoning", "supported_reasoning_levels",
+		"pricing", "icon", "type", "input_modalities", "reasoning", "supported_reasoning_levels", "protocols",
 	}
 	for _, field := range extendedFields {
 		if include[field] {
@@ -796,6 +798,13 @@ func convertModelToOpenAIExtended(ctx context.Context, visible biz.ModelFacade, 
 			result.Pricing = &pricing
 		}
 	}
+	if shouldInclude("protocols") {
+		summary := modelDeliverableProtocols(ctx, visible)
+		result.SupportedProtocols = summary.Protocols
+		result.SupportedEndpoints = summary.Endpoints
+		result.ConditionalProtocols = summary.ConditionalProtocols
+		result.ProtocolConditions = summary.ProtocolConditions
+	}
 	return result
 }
 
@@ -895,7 +904,17 @@ func (handlers *OpenAIHandlers) ListModels(c *gin.Context) {
 	requestID, _ := contexts.GetRequestID(ctx)
 
 	includeParam := c.Query("include")
+	includeProtocols := c.Query("include_protocols") == "1" || strings.EqualFold(c.Query("include_protocols"), "true")
 	include, needFullData := parseOpenAIModelInclude(includeParam, handlers.SystemService.ModelSettingsOrDefault(ctx).DefaultModelAPIIncludeAll)
+	if includeProtocols {
+		if include == nil && !needFullData {
+			include = map[string]bool{"protocols": true, "pricing": true, "context_length": true, "max_output_tokens": true, "capabilities": true, "modalities": true}
+		} else if include != nil {
+			include["protocols"] = true
+			include["pricing"] = true
+		}
+		needFullData = true
+	}
 
 	var openaiModels []OpenAIModel
 
@@ -927,9 +946,17 @@ func (handlers *OpenAIHandlers) ListModels(c *gin.Context) {
 			return row
 		})
 	} else {
-		openaiModels = lo.Map(visibleModels, func(m biz.ModelFacade, _ int) OpenAIModel {
-			return convertModelToOpenAIExtended(ctx, m, include)
-		})
+		openaiModels = make([]OpenAIModel, 0, len(visibleModels))
+		for _, m := range visibleModels {
+			if includeProtocols && (m.ConfiguredModel == nil || m.ConfiguredModel.ModelCard == nil) {
+				continue
+			}
+			row := convertModelToOpenAIExtended(ctx, m, include)
+			if includeProtocols && len(row.SupportedProtocols) == 0 && len(row.ConditionalProtocols) == 0 {
+				continue
+			}
+			openaiModels = append(openaiModels, row)
+		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{

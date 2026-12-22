@@ -34462,6 +34462,7 @@ type RequestMutation struct {
 	created_at                        *time.Time
 	updated_at                        *time.Time
 	restore_ref                       *string
+	correlation_id                    *string
 	user_id                           *int
 	adduser_id                        *int
 	billing_group_ref                 *int
@@ -34746,6 +34747,55 @@ func (m *RequestMutation) RestoreRefCleared() bool {
 func (m *RequestMutation) ResetRestoreRef() {
 	m.restore_ref = nil
 	delete(m.clearedFields, request.FieldRestoreRef)
+}
+
+// SetCorrelationID sets the "correlation_id" field.
+func (m *RequestMutation) SetCorrelationID(s string) {
+	m.correlation_id = &s
+}
+
+// CorrelationID returns the value of the "correlation_id" field in the mutation.
+func (m *RequestMutation) CorrelationID() (r string, exists bool) {
+	v := m.correlation_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCorrelationID returns the old "correlation_id" field's value of the Request entity.
+// If the Request object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RequestMutation) OldCorrelationID(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCorrelationID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCorrelationID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCorrelationID: %w", err)
+	}
+	return oldValue.CorrelationID, nil
+}
+
+// ClearCorrelationID clears the value of the "correlation_id" field.
+func (m *RequestMutation) ClearCorrelationID() {
+	m.correlation_id = nil
+	m.clearedFields[request.FieldCorrelationID] = struct{}{}
+}
+
+// CorrelationIDCleared returns if the "correlation_id" field was cleared in this mutation.
+func (m *RequestMutation) CorrelationIDCleared() bool {
+	_, ok := m.clearedFields[request.FieldCorrelationID]
+	return ok
+}
+
+// ResetCorrelationID resets all changes to the "correlation_id" field.
+func (m *RequestMutation) ResetCorrelationID() {
+	m.correlation_id = nil
+	delete(m.clearedFields, request.FieldCorrelationID)
 }
 
 // SetAPIKeyID sets the "api_key_id" field.
@@ -36927,7 +36977,7 @@ func (m *RequestMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *RequestMutation) Fields() []string {
-	fields := make([]string, 0, 39)
+	fields := make([]string, 0, 40)
 	if m.created_at != nil {
 		fields = append(fields, request.FieldCreatedAt)
 	}
@@ -36936,6 +36986,9 @@ func (m *RequestMutation) Fields() []string {
 	}
 	if m.restore_ref != nil {
 		fields = append(fields, request.FieldRestoreRef)
+	}
+	if m.correlation_id != nil {
+		fields = append(fields, request.FieldCorrelationID)
 	}
 	if m.api_key != nil {
 		fields = append(fields, request.FieldAPIKeyID)
@@ -37059,6 +37112,8 @@ func (m *RequestMutation) Field(name string) (ent.Value, bool) {
 		return m.UpdatedAt()
 	case request.FieldRestoreRef:
 		return m.RestoreRef()
+	case request.FieldCorrelationID:
+		return m.CorrelationID()
 	case request.FieldAPIKeyID:
 		return m.APIKeyID()
 	case request.FieldUserID:
@@ -37146,6 +37201,8 @@ func (m *RequestMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldUpdatedAt(ctx)
 	case request.FieldRestoreRef:
 		return m.OldRestoreRef(ctx)
+	case request.FieldCorrelationID:
+		return m.OldCorrelationID(ctx)
 	case request.FieldAPIKeyID:
 		return m.OldAPIKeyID(ctx)
 	case request.FieldUserID:
@@ -37247,6 +37304,13 @@ func (m *RequestMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetRestoreRef(v)
+		return nil
+	case request.FieldCorrelationID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCorrelationID(v)
 		return nil
 	case request.FieldAPIKeyID:
 		v, ok := value.(int)
@@ -37644,6 +37708,9 @@ func (m *RequestMutation) ClearedFields() []string {
 	if m.FieldCleared(request.FieldRestoreRef) {
 		fields = append(fields, request.FieldRestoreRef)
 	}
+	if m.FieldCleared(request.FieldCorrelationID) {
+		fields = append(fields, request.FieldCorrelationID)
+	}
 	if m.FieldCleared(request.FieldAPIKeyID) {
 		fields = append(fields, request.FieldAPIKeyID)
 	}
@@ -37739,6 +37806,9 @@ func (m *RequestMutation) ClearField(name string) error {
 	case request.FieldRestoreRef:
 		m.ClearRestoreRef()
 		return nil
+	case request.FieldCorrelationID:
+		m.ClearCorrelationID()
+		return nil
 	case request.FieldAPIKeyID:
 		m.ClearAPIKeyID()
 		return nil
@@ -37833,6 +37903,9 @@ func (m *RequestMutation) ResetField(name string) error {
 		return nil
 	case request.FieldRestoreRef:
 		m.ResetRestoreRef()
+		return nil
+	case request.FieldCorrelationID:
+		m.ResetCorrelationID()
 		return nil
 	case request.FieldAPIKeyID:
 		m.ResetAPIKeyID()
@@ -50187,6 +50260,8 @@ type UsageLogMutation struct {
 	created_at                               *time.Time
 	updated_at                               *time.Time
 	restore_ref                              *string
+	execution_id                             *int
+	addexecution_id                          *int
 	api_key_id                               *int
 	addapi_key_id                            *int
 	model_id                                 *string
@@ -50507,6 +50582,76 @@ func (m *UsageLogMutation) OldRequestID(ctx context.Context) (v int, err error) 
 // ResetRequestID resets all changes to the "request_id" field.
 func (m *UsageLogMutation) ResetRequestID() {
 	m.request = nil
+}
+
+// SetExecutionID sets the "execution_id" field.
+func (m *UsageLogMutation) SetExecutionID(i int) {
+	m.execution_id = &i
+	m.addexecution_id = nil
+}
+
+// ExecutionID returns the value of the "execution_id" field in the mutation.
+func (m *UsageLogMutation) ExecutionID() (r int, exists bool) {
+	v := m.execution_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExecutionID returns the old "execution_id" field's value of the UsageLog entity.
+// If the UsageLog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageLogMutation) OldExecutionID(ctx context.Context) (v *int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExecutionID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExecutionID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExecutionID: %w", err)
+	}
+	return oldValue.ExecutionID, nil
+}
+
+// AddExecutionID adds i to the "execution_id" field.
+func (m *UsageLogMutation) AddExecutionID(i int) {
+	if m.addexecution_id != nil {
+		*m.addexecution_id += i
+	} else {
+		m.addexecution_id = &i
+	}
+}
+
+// AddedExecutionID returns the value that was added to the "execution_id" field in this mutation.
+func (m *UsageLogMutation) AddedExecutionID() (r int, exists bool) {
+	v := m.addexecution_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearExecutionID clears the value of the "execution_id" field.
+func (m *UsageLogMutation) ClearExecutionID() {
+	m.execution_id = nil
+	m.addexecution_id = nil
+	m.clearedFields[usagelog.FieldExecutionID] = struct{}{}
+}
+
+// ExecutionIDCleared returns if the "execution_id" field was cleared in this mutation.
+func (m *UsageLogMutation) ExecutionIDCleared() bool {
+	_, ok := m.clearedFields[usagelog.FieldExecutionID]
+	return ok
+}
+
+// ResetExecutionID resets all changes to the "execution_id" field.
+func (m *UsageLogMutation) ResetExecutionID() {
+	m.execution_id = nil
+	m.addexecution_id = nil
+	delete(m.clearedFields, usagelog.FieldExecutionID)
 }
 
 // SetAPIKeyID sets the "api_key_id" field.
@@ -52601,7 +52746,7 @@ func (m *UsageLogMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UsageLogMutation) Fields() []string {
-	fields := make([]string, 0, 37)
+	fields := make([]string, 0, 38)
 	if m.created_at != nil {
 		fields = append(fields, usagelog.FieldCreatedAt)
 	}
@@ -52613,6 +52758,9 @@ func (m *UsageLogMutation) Fields() []string {
 	}
 	if m.request != nil {
 		fields = append(fields, usagelog.FieldRequestID)
+	}
+	if m.execution_id != nil {
+		fields = append(fields, usagelog.FieldExecutionID)
 	}
 	if m.api_key_id != nil {
 		fields = append(fields, usagelog.FieldAPIKeyID)
@@ -52729,6 +52877,8 @@ func (m *UsageLogMutation) Field(name string) (ent.Value, bool) {
 		return m.RestoreRef()
 	case usagelog.FieldRequestID:
 		return m.RequestID()
+	case usagelog.FieldExecutionID:
+		return m.ExecutionID()
 	case usagelog.FieldAPIKeyID:
 		return m.APIKeyID()
 	case usagelog.FieldProjectID:
@@ -52812,6 +52962,8 @@ func (m *UsageLogMutation) OldField(ctx context.Context, name string) (ent.Value
 		return m.OldRestoreRef(ctx)
 	case usagelog.FieldRequestID:
 		return m.OldRequestID(ctx)
+	case usagelog.FieldExecutionID:
+		return m.OldExecutionID(ctx)
 	case usagelog.FieldAPIKeyID:
 		return m.OldAPIKeyID(ctx)
 	case usagelog.FieldProjectID:
@@ -52914,6 +53066,13 @@ func (m *UsageLogMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetRequestID(v)
+		return nil
+	case usagelog.FieldExecutionID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExecutionID(v)
 		return nil
 	case usagelog.FieldAPIKeyID:
 		v, ok := value.(int)
@@ -53154,6 +53313,9 @@ func (m *UsageLogMutation) SetField(name string, value ent.Value) error {
 // this mutation.
 func (m *UsageLogMutation) AddedFields() []string {
 	var fields []string
+	if m.addexecution_id != nil {
+		fields = append(fields, usagelog.FieldExecutionID)
+	}
 	if m.addapi_key_id != nil {
 		fields = append(fields, usagelog.FieldAPIKeyID)
 	}
@@ -53228,6 +53390,8 @@ func (m *UsageLogMutation) AddedFields() []string {
 // was not set, or was not defined in the schema.
 func (m *UsageLogMutation) AddedField(name string) (ent.Value, bool) {
 	switch name {
+	case usagelog.FieldExecutionID:
+		return m.AddedExecutionID()
 	case usagelog.FieldAPIKeyID:
 		return m.AddedAPIKeyID()
 	case usagelog.FieldPromptTokens:
@@ -53281,6 +53445,13 @@ func (m *UsageLogMutation) AddedField(name string) (ent.Value, bool) {
 // type.
 func (m *UsageLogMutation) AddField(name string, value ent.Value) error {
 	switch name {
+	case usagelog.FieldExecutionID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddExecutionID(v)
+		return nil
 	case usagelog.FieldAPIKeyID:
 		v, ok := value.(int)
 		if !ok {
@@ -53446,6 +53617,9 @@ func (m *UsageLogMutation) ClearedFields() []string {
 	if m.FieldCleared(usagelog.FieldRestoreRef) {
 		fields = append(fields, usagelog.FieldRestoreRef)
 	}
+	if m.FieldCleared(usagelog.FieldExecutionID) {
+		fields = append(fields, usagelog.FieldExecutionID)
+	}
 	if m.FieldCleared(usagelog.FieldAPIKeyID) {
 		fields = append(fields, usagelog.FieldAPIKeyID)
 	}
@@ -53531,6 +53705,9 @@ func (m *UsageLogMutation) ClearField(name string) error {
 	switch name {
 	case usagelog.FieldRestoreRef:
 		m.ClearRestoreRef()
+		return nil
+	case usagelog.FieldExecutionID:
+		m.ClearExecutionID()
 		return nil
 	case usagelog.FieldAPIKeyID:
 		m.ClearAPIKeyID()
@@ -53620,6 +53797,9 @@ func (m *UsageLogMutation) ResetField(name string) error {
 		return nil
 	case usagelog.FieldRequestID:
 		m.ResetRequestID()
+		return nil
+	case usagelog.FieldExecutionID:
+		m.ResetExecutionID()
 		return nil
 	case usagelog.FieldAPIKeyID:
 		m.ResetAPIKeyID()

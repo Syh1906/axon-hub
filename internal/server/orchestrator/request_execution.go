@@ -261,9 +261,23 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawRequest(ctx context.Con
 // and channel-specific executors.
 type dispatchRecordingExecutor struct {
 	pipeline.Executor
-	service   *biz.RequestService
-	execution *ent.RequestExecution
-	clock     *contexts.AttemptClock
+	service    *biz.RequestService
+	execution  *ent.RequestExecution
+	clock      *contexts.AttemptClock
+	correlated bool
+}
+
+// 接受请求后，解码失败、超时或流中断都不能证明上游没有执行。
+// 只有明确拒收，或连接尚未建立时，才允许交易请求再次调度。
+func canRetryBillingDispatch(req *httpclient.Request, err error) bool {
+	if err == nil {
+		return false
+	}
+	if rejection, ok := errors.AsType[*httpclient.Error](err); ok {
+		return biz.BillingRequestRejected(rejection.StatusCode)
+	}
+	trace := req.TransportTrace.Snapshot()
+	return trace.HTTPObserved && trace.ConnectionAttempts == 1 && trace.ConnectMs == nil && !trace.UploadCompleted
 }
 
 func (e dispatchRecordingExecutor) record(ctx context.Context, req *httpclient.Request, err error) {
@@ -271,6 +285,9 @@ func (e dispatchRecordingExecutor) record(ctx context.Context, req *httpclient.R
 	// to HTTP. These typed errors never represent a provider response.
 	if transportConfirmedUnsent(err) {
 		return
+	}
+	if e.correlated && !canRetryBillingDispatch(req, err) {
+		req.OnReplayUnsafe()
 	}
 	if err != nil {
 		uploaded, headers := req.TransportTrace.ResponseTimes()

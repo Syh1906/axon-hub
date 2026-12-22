@@ -134,6 +134,7 @@ type CreateUsageLogParams struct {
 	SettledCost   *budget.Amount
 	CostSnapshot  *objects.RequestCostSnapshot
 	RequestID     int
+	ExecutionID   int
 	ProjectID     int
 	ChannelID     int
 	ActualModelID string // The channel actual model ID, not the request model ID.
@@ -170,6 +171,9 @@ func (s *UsageLogService) saveUsageLog(ctx context.Context, params CreateUsageLo
 		mut, save = update.Mutation(), update.Save
 	} else {
 		mut.SetRequestID(params.RequestID)
+		if params.ExecutionID > 0 {
+			mut.SetExecutionID(params.ExecutionID)
+		}
 		mut.SetProjectID(params.ProjectID)
 		mut.SetModelID(params.ActualModelID)
 		mut.SetChannelID(params.ChannelID)
@@ -318,6 +322,7 @@ func (s *UsageLogService) createUsageLogFromRequest(ctx context.Context, request
 	params := CreateUsageLogParams{
 		CostSnapshot:  requestExec.CostSnapshot,
 		RequestID:     request.ID,
+		ExecutionID:   requestExec.ID,
 		ProjectID:     request.ProjectID,
 		ChannelID:     requestExec.ChannelID,
 		ActualModelID: requestExec.ModelID,

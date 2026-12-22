@@ -1,6 +1,7 @@
-# v1.0.0-rc1-fork.49
+# v1.0.0-rc1-fork.50
 
-- 修复开启「列表中隐藏不可路由模型」后，OpenAI 和 Gemini 模型列表漏掉部分 Gemini 生图模型的问题。通过 `generateContent` 生图的已注册模型可正常列出，包括 Nano Banana 2.1 和 3。
-- 列表按当前密钥可用的渠道、已启用的接口和模型指定的协议判断。无需关闭过滤或额外配置 OpenAI 图片接口。已有生图和编辑请求仍走原来的接口。
+- 调用方可以发送 `X-Billing-Transaction-Id`，再用原 API Key 查询 `GET /v1/billing/receipts/{correlation_id}`。回执只返回最终采用的执行用量。收到 `confirmed=false` 时请稍后补查，避免再次提交生成请求。
+- 带交易编号的请求优先选择同级、同优先级的原生协议渠道。上游可能已执行时停止自动重试。并发备用请求默认关闭。
+- `GET /v1/models?include_protocols=1` 可查询聊天型号的协议、使用条件和基础报价。
 
-精简正式版提供 Linux amd64、arm64 镜像和固定摘要清单 `release.json`。从 fork.48 升级无需数据库迁移或新增必填配置。升级后请在客户端刷新模型列表。回退至 fork.48 后，相关生图模型可能再次从列表中消失。
+精简正式版提供 Linux amd64、arm64 镜像和固定摘要清单 `release.json`。升级前请备份数据库并预留创建索引的时间。启动时将为 `requests` 增加 `correlation_id`、为 `usage_logs` 增加 `execution_id`，两列均可为空。请求表还会新增按 API Key 和交易编号去重的唯一索引。回退前请先停用依赖交易回执的调用方功能并核对未结算请求。

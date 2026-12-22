@@ -667,6 +667,9 @@ func (_u *RequestUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.RestoreRefCleared() {
 		_spec.ClearField(request.FieldRestoreRef, field.TypeString)
 	}
+	if _u.mutation.CorrelationIDCleared() {
+		_spec.ClearField(request.FieldCorrelationID, field.TypeString)
+	}
 	if _u.mutation.UserIDCleared() {
 		_spec.ClearField(request.FieldUserID, field.TypeInt)
 	}
@@ -1640,6 +1643,9 @@ func (_u *RequestUpdateOne) sqlSave(ctx context.Context) (_node *Request, err er
 	}
 	if _u.mutation.RestoreRefCleared() {
 		_spec.ClearField(request.FieldRestoreRef, field.TypeString)
+	}
+	if _u.mutation.CorrelationIDCleared() {
+		_spec.ClearField(request.FieldCorrelationID, field.TypeString)
 	}
 	if _u.mutation.UserIDCleared() {
 		_spec.ClearField(request.FieldUserID, field.TypeInt)

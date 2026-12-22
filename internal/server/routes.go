@@ -268,6 +268,8 @@ func SetupRoutes(server *Server, handlers Handlers, client *ent.Client, services
 	responsesWebSocketGroup.Use(inference...)
 	responsesWebSocketGroup.GET("/v1/responses", handlers.OpenAI.CreateResponseWebSocket(server.Config.LLMRequestTimeout))
 
+	registerBillingReceiptRoutes(server, handlers.OpenAI, services)
+
 	catalog := apiGroup.Group("", requestTracking(server, services)...)
 	catalog.GET("/codex/models", handlers.OpenAI.ListCodexModels)
 	catalog.GET("/v1/models", handlers.OpenAI.ListModels)
@@ -332,6 +334,15 @@ func SetupRoutes(server *Server, handlers Handlers, client *ent.Client, services
 	}
 
 	registerGeminiRoutes(server, handlers.Gemini, services)
+}
+
+func registerBillingReceiptRoutes(server *Server, handlers *api.OpenAIHandlers, services Services) {
+	server.GET("/v1/billing/receipts/:correlation_id",
+		middleware.WithTimeout(server.Config.RequestTimeout),
+		middleware.WithIPBlocklist(services.SystemService),
+		middleware.WithStrictAPIKeyConfig(services.AuthService, nil),
+		middleware.WithSource(request.SourceAPI),
+		handlers.GetBillingReceipt)
 }
 
 func registerGeminiRoutes(server *Server, handlers *api.GeminiHandlers, services Services) {

@@ -337,6 +337,12 @@ type RetryPolicy struct {
 	// contains meaningful content, and marks empty responses as failed attempts for retry handling.
 	EmptyResponseDetection bool `json:"empty_response_detection"`
 
+	// HedgeEnabled controls whether speculative concurrent backup requests
+	// (such as delayed title-generation hedging) may be dispatched alongside the
+	// primary attempt. Defaults to false; sequential channel failover remains
+	// controlled by Enabled and MaxChannelRetries.
+	HedgeEnabled bool `json:"hedge_enabled"`
+
 	// UpstreamErrorPolicy controls how provider errors are exposed to API users.
 	UpstreamErrorPolicy UpstreamErrorPolicy `json:"upstream_error_policy"`
 	// HealthGate configures health-gated channel-model routing.

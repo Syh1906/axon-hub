@@ -72,6 +72,20 @@ func (_c *RequestCreate) SetNillableRestoreRef(v *string) *RequestCreate {
 	return _c
 }
 
+// SetCorrelationID sets the "correlation_id" field.
+func (_c *RequestCreate) SetCorrelationID(v string) *RequestCreate {
+	_c.mutation.SetCorrelationID(v)
+	return _c
+}
+
+// SetNillableCorrelationID sets the "correlation_id" field if the given value is not nil.
+func (_c *RequestCreate) SetNillableCorrelationID(v *string) *RequestCreate {
+	if v != nil {
+		_c.SetCorrelationID(*v)
+	}
+	return _c
+}
+
 // SetAPIKeyID sets the "api_key_id" field.
 func (_c *RequestCreate) SetAPIKeyID(v int) *RequestCreate {
 	_c.mutation.SetAPIKeyID(v)
@@ -640,6 +654,11 @@ func (_c *RequestCreate) check() error {
 			return &ValidationError{Name: "restore_ref", err: fmt.Errorf(`ent: validator failed for field "Request.restore_ref": %w`, err)}
 		}
 	}
+	if v, ok := _c.mutation.CorrelationID(); ok {
+		if err := request.CorrelationIDValidator(v); err != nil {
+			return &ValidationError{Name: "correlation_id", err: fmt.Errorf(`ent: validator failed for field "Request.correlation_id": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.ProjectID(); !ok {
 		return &ValidationError{Name: "project_id", err: errors.New(`ent: missing required field "Request.project_id"`)}
 	}
@@ -736,6 +755,10 @@ func (_c *RequestCreate) createSpec() (*Request, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.RestoreRef(); ok {
 		_spec.SetField(request.FieldRestoreRef, field.TypeString, value)
 		_node.RestoreRef = &value
+	}
+	if value, ok := _c.mutation.CorrelationID(); ok {
+		_spec.SetField(request.FieldCorrelationID, field.TypeString, value)
+		_node.CorrelationID = &value
 	}
 	if value, ok := _c.mutation.UserID(); ok {
 		_spec.SetField(request.FieldUserID, field.TypeInt, value)
@@ -1484,6 +1507,9 @@ func (u *RequestUpsertOne) UpdateNewValues() *RequestUpsertOne {
 		}
 		if _, exists := u.create.mutation.RestoreRef(); exists {
 			s.SetIgnore(request.FieldRestoreRef)
+		}
+		if _, exists := u.create.mutation.CorrelationID(); exists {
+			s.SetIgnore(request.FieldCorrelationID)
 		}
 		if _, exists := u.create.mutation.APIKeyID(); exists {
 			s.SetIgnore(request.FieldAPIKeyID)
@@ -2250,6 +2276,9 @@ func (u *RequestUpsertBulk) UpdateNewValues() *RequestUpsertBulk {
 			}
 			if _, exists := b.mutation.RestoreRef(); exists {
 				s.SetIgnore(request.FieldRestoreRef)
+			}
+			if _, exists := b.mutation.CorrelationID(); exists {
+				s.SetIgnore(request.FieldCorrelationID)
 			}
 			if _, exists := b.mutation.APIKeyID(); exists {
 				s.SetIgnore(request.FieldAPIKeyID)

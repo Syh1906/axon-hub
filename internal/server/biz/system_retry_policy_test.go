@@ -37,4 +37,27 @@ func TestSystemService_RetryPolicyOrDefault_WithAPIKeyPrincipal(t *testing.T) {
 	got := service.RetryPolicyOrDefault(apiKeyCtx)
 	require.Equal(t, 7, got.MaxChannelRetries, "configured retry policy must survive an API-key request context")
 	require.Equal(t, 4242, got.RetryDelayMs)
+	require.False(t, got.HedgeEnabled, "concurrent hedge defaults to disabled when omitted")
+}
+
+func TestSystemService_RetryPolicyDefaultAndHedgeToggle(t *testing.T) {
+	service, client := setupTestSystemService(t, xcache.Config{Mode: xcache.ModeMemory})
+	defer client.Close()
+
+	adminCtx := authz.WithTestBypass(ent.NewContext(t.Context(), client))
+	initial := service.RetryPolicyOrDefault(adminCtx)
+	require.True(t, initial.Enabled)
+	require.False(t, initial.HedgeEnabled, "default retry policy must keep concurrent hedging disabled")
+
+	initial.HedgeEnabled = true
+	require.NoError(t, service.SetRetryPolicy(adminCtx, initial))
+	reloaded, err := service.RetryPolicy(adminCtx)
+	require.NoError(t, err)
+	require.True(t, reloaded.HedgeEnabled)
+
+	reloaded.HedgeEnabled = false
+	require.NoError(t, service.SetRetryPolicy(adminCtx, reloaded))
+	reloaded, err = service.RetryPolicy(adminCtx)
+	require.NoError(t, err)
+	require.False(t, reloaded.HedgeEnabled)
 }

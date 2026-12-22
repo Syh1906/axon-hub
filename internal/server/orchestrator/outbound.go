@@ -1421,7 +1421,10 @@ func (p *PersistentOutboundTransformer) CustomizeExecutor(executor pipeline.Exec
 	}
 
 	if execution := p.state.RequestExec; execution != nil && execution.Selection != nil {
-		customizedExecutor = dispatchRecordingExecutor{Executor: customizedExecutor, service: p.state.RequestService, execution: execution, clock: p.state.attemptClock}
+		customizedExecutor = dispatchRecordingExecutor{
+			Executor: customizedExecutor, service: p.state.RequestService, execution: execution,
+			clock: p.state.attemptClock, correlated: p.state.hasBillingTransaction(),
+		}
 	}
 	return p.budgetExecutor(customizedExecutor)
 }

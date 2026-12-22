@@ -1,5 +1,13 @@
 # Fork 维护台账
 
+## rc1-fork.50 交易回执、顺序重试与协议目录（2026-12-22）
+
+- 升级时由 Ent 为 `requests` 增加可空的 `correlation_id`，为 `usage_logs` 增加可空的 `execution_id`。历史行保留空值。同步上游时核对 `requests_by_api_key_correlation_id` 唯一索引和用量日志的执行编号写入。
+- 调用方用 `X-Billing-Transaction-Id` 标识单笔请求。该请求头不随请求自动转发给供应商。同一 API Key 重复使用同一交易编号返回 409。用原 Key 查询 `GET /v1/billing/receipts/:correlation_id`，查不到该笔交易时返回 404。回执只取最终采用的那次执行的用量。收到 `confirmed=false` 时继续按原编号查询，避免重复发送推理请求。
+- 带交易编号的请求在服务等级和渠道优先级相同时优先选择原生协议。只有能确认请求未发出或上游明确拒收时才允许顺序重试。上传后超时、响应中断或解析失败且执行结果不明时停止重试。按量计费的 HTTP 流在客户端断开且尚未确认交付结束时停止读取。
+- 系统重试设置中的 `hedgeEnabled` 默认关闭，适用于标题生成等并发备用请求。同步时分别检查并发备用和顺序切换，避免重新启用并发调用。
+- `GET /v1/models?include_protocols=1` 按调用方可用渠道返回已配置模型卡片的聊天型号。`supported_protocols` 列出无条件可用的协议，`conditional_protocols` 列出仅在特定条件下可用的协议。`protocol_conditions` 按协议列出可公开的备选条件，不公开内部请求头规则。官方报价摘要采用美元每百万 Token，阶梯价只展示首档。
+
 ## rc1-fork.49 Gemini 生图模型列表（2026-12-22）
 
 本版沿用 `looplj/axonhub` 的 `v1.0.0-rc1` 基线。精简正式版提供 Linux amd64、arm64 镜像和 `release.json`。从 fork.48 升级无需数据库迁移或新增必填配置。

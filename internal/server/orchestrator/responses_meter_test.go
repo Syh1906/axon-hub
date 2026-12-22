@@ -193,8 +193,10 @@ func TestResponsesMeterHTTPBilling(t *testing.T) {
 		beforeHeaders, budget, usage                    bool
 		finalBeforeCancel, redirect, shutdown, complete bool
 		gemini, splitUsage                              bool
-		multipleCandidates                              bool
+		multipleCandidates, correlated                  bool
 	}{
+		{name: "billing transaction during output", budget: true, correlated: true},
+		{name: "billing transaction waiting for headers", beforeHeaders: true, budget: true, correlated: true},
 		{name: "during output", budget: true, usage: true},
 		{name: "waiting for headers", beforeHeaders: true, budget: true, usage: true},
 		{name: "upstream closes without usage", budget: true},
@@ -215,6 +217,7 @@ func TestResponsesMeterHTTPBilling(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			arrived, release := make(chan struct{}), make(chan struct{})
+			stopped := make(chan struct{})
 			var finish sync.Once
 			sendFinal := func() { finish.Do(func() { close(release) }) }
 			var calls atomic.Int32
@@ -251,6 +254,7 @@ func TestResponsesMeterHTTPBilling(t *testing.T) {
 						fmt.Fprint(w, "data: [DONE]\n\n")
 					}
 				case <-r.Context().Done():
+					close(stopped)
 				}
 			}))
 			defer up.Close()
@@ -278,10 +282,13 @@ func TestResponsesMeterHTTPBilling(t *testing.T) {
 			ch.Channel.BaseURL = up.URL
 			configureMeterChannel(ch, provider)
 			ctx = meterClientContext(ctx, db, tc.budget)
+			if tc.correlated {
+				raw.Headers = http.Header{biz.BillingTransactionIDHeader: {"tx-cancel"}}
+			}
 			manager := lifecycle.New()
 			ctx = manager.Attach(ctx)
 			downstream := ctx
-			if !tc.beforeHeaders && !tc.gemini {
+			if !tc.beforeHeaders && !tc.gemini && !tc.correlated {
 				downstream = shared.WithResponsesWebSocket(ctx)
 			}
 			client, cancel := context.WithCancel(downstream)
@@ -365,7 +372,13 @@ func TestResponsesMeterHTTPBilling(t *testing.T) {
 			case <-time.After(3 * time.Second):
 				t.Fatal("client waited for upstream usage")
 			}
-			if !tc.finalBeforeCancel && !tc.complete {
+			if tc.correlated {
+				select {
+				case <-stopped:
+				case <-time.After(2 * time.Second):
+					t.Fatal("upstream kept generating after the client left")
+				}
+			} else if !tc.finalBeforeCancel && !tc.complete {
 				require.Zero(t, db.UsageLog.Query().CountX(ctx))
 				if tc.budget {
 					require.Positive(t, db.BudgetAccount.Query().OnlyX(ctx).Reserved)

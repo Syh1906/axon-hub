@@ -758,6 +758,9 @@ func (_u *UsageLogUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.RestoreRefCleared() {
 		_spec.ClearField(usagelog.FieldRestoreRef, field.TypeString)
 	}
+	if _u.mutation.ExecutionIDCleared() {
+		_spec.ClearField(usagelog.FieldExecutionID, field.TypeInt)
+	}
 	if _u.mutation.APIKeyIDCleared() {
 		_spec.ClearField(usagelog.FieldAPIKeyID, field.TypeInt)
 	}
@@ -1756,6 +1759,9 @@ func (_u *UsageLogUpdateOne) sqlSave(ctx context.Context) (_node *UsageLog, err 
 	}
 	if _u.mutation.RestoreRefCleared() {
 		_spec.ClearField(usagelog.FieldRestoreRef, field.TypeString)
+	}
+	if _u.mutation.ExecutionIDCleared() {
+		_spec.ClearField(usagelog.FieldExecutionID, field.TypeInt)
 	}
 	if _u.mutation.APIKeyIDCleared() {
 		_spec.ClearField(usagelog.FieldAPIKeyID, field.TypeInt)

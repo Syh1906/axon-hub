@@ -24,6 +24,8 @@ const (
 	FieldUpdatedAt = "updated_at"
 	// FieldRestoreRef holds the string denoting the restore_ref field in the database.
 	FieldRestoreRef = "restore_ref"
+	// FieldCorrelationID holds the string denoting the correlation_id field in the database.
+	FieldCorrelationID = "correlation_id"
 	// FieldAPIKeyID holds the string denoting the api_key_id field in the database.
 	FieldAPIKeyID = "api_key_id"
 	// FieldUserID holds the string denoting the user_id field in the database.
@@ -169,6 +171,7 @@ var Columns = []string{
 	FieldCreatedAt,
 	FieldUpdatedAt,
 	FieldRestoreRef,
+	FieldCorrelationID,
 	FieldAPIKeyID,
 	FieldUserID,
 	FieldBillingGroupRef,
@@ -233,6 +236,8 @@ var (
 	UpdateDefaultUpdatedAt func() time.Time
 	// RestoreRefValidator is a validator for the "restore_ref" field. It is called by the builders before save.
 	RestoreRefValidator func(string) error
+	// CorrelationIDValidator is a validator for the "correlation_id" field. It is called by the builders before save.
+	CorrelationIDValidator func(string) error
 	// DefaultProjectID holds the default value on creation for the "project_id" field.
 	DefaultProjectID int
 	// ClientSessionIDValidator is a validator for the "client_session_id" field. It is called by the builders before save.
@@ -327,6 +332,11 @@ func ByUpdatedAt(opts ...sql.OrderTermOption) OrderOption {
 // ByRestoreRef orders the results by the restore_ref field.
 func ByRestoreRef(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRestoreRef, opts...).ToFunc()
+}
+
+// ByCorrelationID orders the results by the correlation_id field.
+func ByCorrelationID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldCorrelationID, opts...).ToFunc()
 }
 
 // ByAPIKeyID orders the results by the api_key_id field.
