@@ -372,6 +372,8 @@ Summary fields appear as separate metrics by default. Set `summaryDetailOf` to t
 
 Export a synchronous `groupReport({ month, currency, timezone, asOf, groups, exportLocale })` function from the root [plugin.js](../../../plugins/examples/group-reference/plugin.js). The month uses `YYYY-MM`. Each group includes `projectID`, `groupID`, the billed `cost` as a decimal string, the count of `unpriced` requests and the plugin's `config`. Return `[{ groupID, values }]` in input order. Map field keys to numbers, text up to 512 bytes or null for missing values. Flag incomplete costs when requests are unpriced.
 
+The usage summary and monthly leaderboard include priced retries in `cost`. If several charges for the same request lack prices, `unpriced` increases by one. When `unpriced` is positive, `cost` represents only the known charges.
+
 Only workbook exports include `exportLocale`. Use its value (`zh` or `en`) to localize text. Keep monetary calculations and precision consistent across languages and display settings.
 
 Each batch has up to 64 groups, a 250 ms execution limit and a 512 KiB output limit. Host APIs are unavailable during computation. The UI and export use the same function. On failure, the page keeps native statistics and flags unavailable results. Refresh the ranking before exporting if the plugin or settings changed.

@@ -372,6 +372,8 @@ export function onEvent(ctx, event) {
 
 根目录的 [plugin.js](../../../plugins/examples/group-reference/plugin.js) 导出同步函数 `groupReport({ month, currency, timezone, asOf, groups, exportLocale })`。`month` 为 `YYYY-MM`。每组含 `projectID`、`groupID`、十进制计费金额字符串 `cost`、未计价请求数 `unpriced` 和本插件的 `config`。按输入顺序返回 `[{ groupID, values }]`，`values` 以字段 key 为键。金额和数值返回数字，文本最多 512 字节，缺失值返回 null。未计价请求可能使费用不完整，插件应明确标注。
 
+用量摘要和月榜的 `cost` 包含重试产生的已计价费用。同一请求有多笔账单缺少价格时，`unpriced` 只增加 1。因此，`unpriced` 大于 0 时，`cost` 只代表已知费用。
+
 仅导出时提供 `exportLocale`，值为 `zh` 或 `en`，可用于生成与工作簿语言一致的文本。计算金额时应使用相同的规则和精度，避免语言或显示位数改变核验结果。
 
 每批最多 64 组，执行时间上限 250 毫秒，返回值最多 512 KiB。计算时不能调用宿主接口。页面和导出复用同一计算函数。计算失败时页面保留原有统计并提示扩展不可用。插件或配置版本变化后，刷新榜单再导出。

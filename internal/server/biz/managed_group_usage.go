@@ -3,15 +3,21 @@ package biz
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
+
+	"entgo.io/ent/dialect"
+	"entgo.io/ent/dialect/sql"
 
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/apikey"
 	"github.com/looplj/axonhub/internal/ent/apikeygroup"
+	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/ent/schema/schematype"
+	"github.com/looplj/axonhub/internal/ent/usagearchive"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/scopes"
 )
@@ -58,8 +64,9 @@ func (s *APIKeyService) ManagedGroupUsageMeta(ctx context.Context, system *Syste
 	})
 }
 
-// ManagedGroupMonth uses the same completed-request and archive accounting as
-// the cost leaderboard, restricted to the group authorized by the usage page.
+const managedGroupMonthView = "managed-group-month"
+
+// ManagedGroupMonth 只返回当前用户有权查看的分组，费用与未计价请求数沿用月榜口径。
 func (s *APIKeyService) ManagedGroupMonth(ctx context.Context, stats *ConsumptionService, groupRef int) (*ConsumptionResult, error) {
 	project, group, err := s.managedUsageGroup(contexts.WithPrimaryRead(ctx), groupRef)
 	if err != nil {
@@ -68,10 +75,9 @@ func (s *APIKeyService) ManagedGroupMonth(ctx context.Context, stats *Consumptio
 	if group == nil {
 		return nil, fmt.Errorf("a managed group is required")
 	}
-	// Share the existing monthly cache and in-flight query across the project's
-	// groups. Only the authorized group's totals leave this method.
+	// 项目内各组共享月度查询和缓存，避免精简后的结果覆盖完整榜单。
 	filter := ConsumptionFilter{Dimension: ConsumptionDimensionAPIKeyGroup, Metric: ConsumptionMetricCost, Period: ConsumptionPeriodMonth, OmitPerformance: true}
-	result, err := stats.query(ctx, filter, "leaderboard", project)
+	result, err := stats.query(ctx, filter, managedGroupMonthView, project)
 	if err != nil {
 		return nil, err
 	}
@@ -86,6 +92,61 @@ func (s *APIKeyService) ManagedGroupMonth(ctx context.Context, stats *Consumptio
 		Entries: []*ConsumptionEntry{entry}, ResolvedAt: result.ResolvedAt, GeneratedAt: result.GeneratedAt,
 		RangeStart: result.RangeStart, RangeEnd: result.RangeEnd, Timezone: result.Timezone, CurrencyCode: result.CurrencyCode,
 	}, nil
+}
+
+// 同一条查询合计在线和归档请求，避免归档过程中重复或遗漏账单。
+func (s *ConsumptionService) groupMonthFacts(ctx context.Context, projectID int, start, end time.Time) (*consumptionFacts, error) {
+	var rows []consumptionGroup
+	err := s.client.Request.Query().Modify(func(q *sql.Selector) {
+		q.From(groupMonthRequests(q.Dialect(), projectID, start, end))
+		key := sql.Table(apikey.Table)
+		q.Join(key).OnP(sql.And(sql.ColumnsEQ(q.C("api_key_id"), key.C("id")), sql.ColumnsEQ(q.C("project_id"), key.C("project_id"))))
+		group := key.C("group_ref")
+		bills := usageHistory(q.Dialect()).As("bill")
+		q.LeftJoin(bills).OnP(sql.And(sql.ColumnsEQ(q.C("id"), bills.C("request_id")), sql.ColumnsEQ(q.C("project_id"), bills.C("project_id"))))
+
+		// 有账单时按每次尝试计费。仅在账单全部缺失时使用请求快照。
+		amount := CallerCostColumn(bills)
+		noBill := bills.C("request_id") + " IS NULL"
+		cost := "CASE WHEN " + noBill + " THEN " + q.C("saved_cost") + " ELSE " + amount + " END"
+		if q.Dialect() == dialect.Postgres {
+			// 整月逐笔累加浮点数时，小额账单的误差可能影响第八位小数。
+			cost = "CAST((" + cost + ") AS numeric)"
+		}
+		priced := "(" + amount + ") IS NOT NULL OR (" + noBill + " AND " + q.C("saved_complete") + ")"
+		q.Where(sql.NotNull(group)).GroupBy(group).Select(
+			sql.As(group, "entity_id"),
+			sql.As("COALESCE(SUM("+cost+"), 0)", "cost"),
+			sql.As("COUNT(DISTINCT CASE WHEN "+priced+" THEN NULL ELSE "+q.C("id")+" END)", "unpriced_requests"),
+		)
+	}).Scan(ctx, &rows)
+	if err != nil {
+		return nil, fmt.Errorf("query group monthly costs: %w", err)
+	}
+	return &consumptionFacts{rows: rows}, nil
+}
+
+func groupMonthRequests(dialect string, projectID int, start, end time.Time) *sql.Selector {
+	d := sql.Dialect(dialect)
+	r := sql.Table(request.Table)
+	r.SetDialect(dialect)
+	live := d.Select(r.C("id"), r.C("project_id"), r.C("api_key_id"), "NULL AS saved_cost", "FALSE AS saved_complete").From(r)
+	live.Where(sql.And(
+		sql.EQ(r.C("project_id"), projectID), sql.GTE(r.C("created_at"), start), sql.LT(r.C("created_at"), end),
+		sql.In(r.C("status"), string(request.StatusCompleted), string(request.StatusFailed), string(request.StatusCanceled)),
+	))
+	excludeArchivedRequests(live)
+
+	a := sql.Table(usagearchive.Table)
+	a.SetDialect(dialect)
+	complete := "(" + a.C("billing_version") + " = " + strconv.Itoa(requestBillingVersion) + " AND " + a.C("pricing_complete") + ")"
+	archived := d.Select(sql.As(a.C("request_id"), "id"), a.C("project_id"), a.C("api_key_id"),
+		sql.As(a.C("total_cost"), "saved_cost"), sql.As(complete, "saved_complete")).From(a)
+	archived.Where(sql.And(
+		sql.EQ(a.C("kind"), string(usagearchive.KindRequest)), sql.EQ(a.C("project_id"), projectID),
+		sql.GTE(a.C("occurred_at"), start), sql.LT(a.C("occurred_at"), end),
+	))
+	return live.UnionAll(archived).As(request.Table)
 }
 
 func (s *APIKeyService) managedGroupUsageScope(ctx context.Context, system *SystemService, groupRef int, start, end string) (selfUsageScope, time.Time, error) {

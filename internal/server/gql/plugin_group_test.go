@@ -20,6 +20,7 @@ import (
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
+	"github.com/looplj/axonhub/internal/ent/apikey"
 	"github.com/looplj/axonhub/internal/ent/enttest"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/pkg/xcache"
@@ -125,6 +126,28 @@ func TestPluginGroupReadAfterWrite(t *testing.T) {
 	require.ErrorIs(t, f.manager.CheckGroupRevision(ctx, objects.GroupColumnsSlot, before.Revision), biz.ErrRankingChanged)
 	_, err = f.manager.GroupReport(ctx, objects.GroupColumnsSlot, monthly, &plugin.GroupExport{Revision: before.Revision, Locale: "zh"})
 	require.ErrorIs(t, err, biz.ErrRankingChanged)
+
+	// 从库滞后且移组前后的更新时间相同时，两个组的月度摘要都应反映主库的归属。
+	cache := xcache.Config{Mode: xcache.ModeMemory}
+	stats := biz.NewConsumptionService(router, f.system, cache, biz.ConsumptionConfig{})
+	keys := biz.NewAPIKeyService(biz.APIKeyServiceParams{Ent: router, SystemService: f.system, CacheConfig: cache, KeyPrefix: "ah"})
+	defer keys.Stop()
+	month := func(group int, cost float64) time.Time {
+		t.Helper()
+		result, err := keys.ManagedGroupMonth(ctx, stats, group)
+		require.NoError(t, err)
+		require.Len(t, result.Entries, 1)
+		require.Equal(t, group, result.Entries[0].ID.ID)
+		require.Equal(t, cost, result.Entries[0].Metrics.TotalCost)
+		return result.ResolvedAt
+	}
+	stamp := time.Now().UTC()
+	f.db.APIKey.Update().SetUpdatedAt(stamp).ExecX(setup)
+	first := month(g.ID, 186.5)
+	require.True(t, first.Equal(month(f.groups[1], 92)))
+	f.db.APIKey.Update().Where(apikey.GroupRefEQ(g.ID)).SetGroupRef(f.groups[1]).SetUpdatedAt(stamp).ExecX(setup)
+	updated := month(g.ID, 0)
+	require.True(t, updated.Equal(month(f.groups[1], 278.5)))
 }
 
 func TestPluginGroupGraphQL(t *testing.T) {

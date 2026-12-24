@@ -20,6 +20,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/apikeygroup"
 	"github.com/looplj/axonhub/internal/ent/project"
 	"github.com/looplj/axonhub/internal/ent/schema/schematype"
+	"github.com/looplj/axonhub/internal/ent/statisticsrevision"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/pkg/xcache"
 	"github.com/looplj/axonhub/internal/scopes"
@@ -148,6 +149,10 @@ func (s *ConsumptionService) queryWithFacts(ctx context.Context, input Consumpti
 	// Authorization is checked before the cache and this narrowly scoped read.
 	// Usage is project-scoped. The admin leaderboard ignores ambient project context.
 	return authz.RunAsHost(ctx, s.client, "consumption-project-query", func(ctx context.Context) (*ConsumptionResult, error) {
+		if view == managedGroupMonthView {
+			// 移组后必须从主库读取缓存版本和费用，避免从库延迟导致沿用旧分组的金额。
+			ctx = contexts.WithPrimaryRead(ctx)
+		}
 		settings, err := s.system.GeneralSettings(ctx)
 		if err != nil {
 			return nil, err
@@ -159,7 +164,18 @@ func (s *ConsumptionService) queryWithFacts(ctx context.Context, input Consumpti
 			return nil, err
 		}
 		keyRevision := ""
-		if !input.Uncached && (input.Dimension == ConsumptionDimensionAPIKey || input.Dimension == ConsumptionDimensionAPIKeyGroup) {
+		if !input.Uncached && view == managedGroupMonthView {
+			// 分组修订号随移组事务一起提交，即使两次写入的更新时间相同也能区分。
+			revision, err := s.client.StatisticsRevision.Query().Where(
+				statisticsrevision.ProjectIDEQ(projectID), statisticsrevision.OccurredAtEQ(time.Unix(0, 0).UTC()),
+			).Only(ctx)
+			if err != nil && !ent.IsNotFound(err) {
+				return nil, err
+			}
+			if revision != nil {
+				keyRevision = dimensionMetadataVersion(revision, input.Dimension)
+			}
+		} else if !input.Uncached && (input.Dimension == ConsumptionDimensionAPIKey || input.Dimension == ConsumptionDimensionAPIKeyGroup) {
 			keysQuery := s.client.APIKey.Query()
 			groupsQuery := s.client.APIKeyGroup.Query()
 			if projectID > 0 {
@@ -206,15 +222,18 @@ func (s *ConsumptionService) queryWithFacts(ctx context.Context, input Consumpti
 					return cached, nil
 				}
 			}
-			readFacts := s.queryGroupsFacts
-			if input.DailySnapshot {
-				// 日期 worker 已开启包含指纹与所有显示字段的读取事务。
-				readFacts = s.queryGroupsFactsSnapshot
-			}
 			facts := prepared
 			var err error
 			if facts == nil {
-				facts, err = readFacts(ctx, projectID, input, start, end)
+				switch {
+				case view == managedGroupMonthView:
+					facts, err = s.groupMonthFacts(ctx, projectID, *start, end)
+				case input.DailySnapshot:
+					// 日期 worker 已开启包含指纹与所有显示字段的读取事务。
+					facts, err = s.queryGroupsFactsSnapshot(ctx, projectID, input, start, end)
+				default:
+					facts, err = s.queryGroupsFacts(ctx, projectID, input, start, end)
+				}
 				if err != nil {
 					return nil, err
 				}

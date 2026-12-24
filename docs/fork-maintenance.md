@@ -1,5 +1,14 @@
 # Fork 维护台账
 
+## rc1-fork.54 分组用量摘要查询与金额精度（2026-12-25）
+
+本版沿用 `v1.0.0-rc1` 基线，提供 Linux amd64、arm64 镜像和固定摘要清单 `release.json`。从 fork.53 升级无需数据库迁移、插件升级或新增配置。回退时可切回 fork.53 镜像。
+
+- [分组月度摘要](../internal/server/biz/managed_group_usage.go)在一次查询中汇总项目内的在线和归档请求，只向调用方返回获准查看的分组。同步上游时核对计费规则与月榜一致，摘要不读取模型执行明细。
+- 运行 [TestManagedGroupMonthReadsOnlyBillingFacts](../internal/server/biz/consumption_pricing_test.go)，核对重试、缺价、归档和零费用。重复读取应命中摘要缓存，完整月榜仍应包含模型明细。
+- PostgreSQL 按十进制累加摘要金额。运行 [TestManagedGroupMonthDecimalCostsPostgres](../internal/server/biz/consumption_pricing_test.go)，核对同组大额与小额账单混合时，摘要和月榜按八位小数取值的结果。
+- [摘要缓存](../internal/server/biz/consumption.go)使用主库中的项目分组修订号。运行 [TestPluginGroupReadAfterWrite](../internal/server/gql/plugin_group_test.go)，核对读副本滞后、移组前后更新时间相同时两个分组的费用。
+
 ## rc1-fork.53 双来源插件市场与密钥分组扩展（2026-12-24）
 
 本版沿用 `v1.0.0-rc1` 基线。从 fork.52 升级无需数据库迁移或新增必填配置。宿主与业务插件独立发布，升级宿主不会自动安装插件。
