@@ -718,7 +718,37 @@
   window.addEventListener("unhandledrejection", onRejection);
   window.addEventListener("pagehide", dispose);
 
+  async function saveGroups(changes, validUntil) {
+    var init = await ready();
+    if (init.slot !== "key-group.actions" || !Array.isArray(changes) || !changes.length) {
+      throw bridgeError("INVALID_ARGUMENT");
+    }
+    var remaining = new Set(init.context.groups.map(function (row) { return row.groupID; }));
+    var items = cloneJSON(changes);
+    for (var item of items) {
+      if (!item || !remaining.delete(item.groupID)) throw bridgeError("INVALID_ARGUMENT");
+    }
+    var results = [];
+    for (var offset = 0; offset < items.length; offset += 100) {
+      var part = items.slice(offset, offset + 100);
+      try {
+        var saved = await call("groups.save", { changes: part, validUntil: validUntil });
+        results.push.apply(results, saved);
+        if (!saved.some(function (row) { return row.status === "unknown" || row.status === "failed"; })) continue;
+      } catch (error) {
+        part.forEach(function (row) { results.push({ groupID: row.groupID, status: "unknown", error: error.code }); });
+      }
+      items.slice(offset + 100).forEach(function (row) { results.push({ groupID: row.groupID, status: "pending" }); });
+      break;
+    }
+    return results;
+  }
+
   window.axonhub = {
+    groups: {
+      save: saveGroups,
+      close: function () { return call("groups.close", {}); }
+    },
     ready: ready,
     onInit: onInit,
     onTheme: onTheme,

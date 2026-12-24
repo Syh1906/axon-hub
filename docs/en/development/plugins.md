@@ -156,9 +156,10 @@ Fields use camelCase. A field that is not open is rejected at install and is not
 | `hooks.attempt` | no | Object: enabled is required; true requires non-empty apiFormats and an onAttempt export; false keeps configuration without running it |
 | `configSchema` | no | JSON Schema object, described below |
 | `ui.pages` | no | Sidebar pages, described below |
-| `ui.actions` | no | Global toolbar actions that open plugin dialogs |
+| `ui.actions` | no | Global toolbar and API key group actions that open plugin dialogs |
+| `ui.groupReport` | no | Monthly group summaries, leaderboard columns and Excel fields |
 
-Open permissions: `read_channels`, `read_requests`, `read_dashboard`, `read_api_keys`, `read_projects`, `read_settings`, `write_channels`, `webhook`. Outbound URLs go in `network`. `read_plugins` and `write_plugins` are user scopes, not plugin permissions. KV is not a permission.
+Plugins may request `read_channels`, `read_requests`, `read_dashboard`, `read_api_keys`, `read_projects`, `read_settings`, `write_channels`, `webhook` and the three grants for [API key group extensions](#api-key-group-extensions). Outbound URLs go in `network`. `read_plugins` and `write_plugins` are user scopes. Ordinary KV has no separate grant.
 
 A `network` entry is either an exact `https` URL or `{ "regex": "^https://api\\.example\\.com/v1/items/[0-9]+$" }`. An exact URL includes a path and no userinfo, query, or fragment, and it matches that path only. A regex is a full match, at most 256 characters, against the URL with query and fragment removed. The request may still carry a query. Redirects are not followed: statuses 301, 302, 303, 307, and 308 reject both `ctx.fetch` and `axonhub.fetch` Promises with `INVALID_STATE`.
 
@@ -335,11 +336,41 @@ Pages call `pluginKVList(namespace, prefix, first, after)` through `axonhub.grap
 }
 ```
 
-The first version only accepts slot `app.header.actions` and effect type `dialog`. Keys, titles and entry paths follow page rules; action keys are unique within actions. The optional icon defaults to puzzle and accepts puzzle/search/activity/settings. Unknown fields, slots and effects are rejected. Panels and channel menu actions are not supported.
+Supported slots are `app.header.actions` and `key-group.actions`. The only effect type is `dialog`. Keys, titles and entry paths follow page rules. Action keys must be unique within actions. The optional icon defaults to puzzle and accepts puzzle/search/activity/settings. The host rejects unknown fields, slots and effects.
 
-Dialogs reuse the same Bridge, resources and permission checks. Actions-only plugins can use GraphQL, KV and granted fetch rules. Initialization includes the action key, slot, `context: {}`, `page: null` and `panel: null`. Global actions always receive `projectId: null`; their requests do not inherit the selected project header. Ordinary pages retain their existing project context. Closing cancels pending requests; reopening creates an independent session. Navigation closes the dialog.
+Dialogs reuse the page bridge, resources and permission checks. Actions-only plugins can use GraphQL, KV and granted fetch rules. Global actions receive `projectId: null` and an empty `context`. Ordinary GraphQL calls from dialogs omit the project header. Closing cancels pending requests. Reopening creates an independent session. Navigation closes the dialog.
 
 Adding an action requires upgrade preview confirmation for enabled plugins. See the packable [toolbar-notes example](../../../plugins/examples/toolbar-notes/README.md).
+
+## API key group extensions
+
+Start with the standalone [group reference example](../../../plugins/examples/group-reference/manifest.json). The site owner grants each capability separately. The upgrade preview lists newly enabled batch actions, field destinations and exports.
+
+| Plugin grant | Manifest declaration | Audience |
+| --- | --- | --- |
+| `write_group_settings` | Set `ui.actions[].slot` to `key-group.actions` | Users who can edit key groups in the current project. Set `supportsBatch: true` to offer the same action for multiple selected groups |
+| `show_group_summary` | Include `key-group.usage.summary` in a field's `slots` | Users viewing a managed group's usage. Date and session filters leave the whole group's current month unchanged |
+| `show_group_columns` | Include `leaderboard.key-group.columns` in a field's `slots` | Leaderboard readers viewing group costs for the current month or a full calendar month |
+
+### Save settings for selected groups
+
+Call `await window.axonhub.ready()` in the [dialog script](../../../plugins/examples/group-reference/ui/index.js). The snapshot includes `projectId` and a `context` with `groups`, `currency`, `currencyDisplayDecimals`, the reporting `timezone` and the `serverTime` when the host created the dialog session. When the precision is null, the example displays 2 to 8 decimal places. Each group includes `groupID`, `name`, `version`, `value` and `status`. Unconfigured groups have an empty version string and a null value. Only edit rows with `status: "ok"`.
+
+Call `await window.axonhub.groups.save(changes, validUntil)`. Each change contains the original `groupID` and `version` plus the target `value` as a JSON object of up to 16 KiB. Convert increments to final values before saving. The optional `validUntil` is an ISO timestamp with a time zone. Refresh the preview after expiry. The host submits sequential batches of up to 100 groups and returns a result per group.
+
+- `saved` and `unchanged` indicate success. `conflict`, `missing` and `invalid` indicate a stale version, unavailable group or invalid value. Other valid changes in the batch can still succeed.
+- `failed` means the batch was rejected. After a lost response, the host tries to verify the saved values and marks unresolved groups `unknown`. Both cases stop further submissions and leave the remaining groups `pending`. Call `window.axonhub.groups.close()` and reopen the dialog to review the latest values.
+- A `failed` row may include an `error` code. `GROUP_PREVIEW_EXPIRED` means the preview expired. `GROUP_ACTION_CHANGED` means the plugin was disabled or the action changed. `GROUP_ACCESS_UNAVAILABLE` means the host could not verify group editing access. `FORBIDDEN` indicates an expired login or insufficient permissions.
+
+Settings belong to one installation, project and group. Ordinary KV cannot access them. Include both system settings and API keys in backups to preserve group mappings. Restore matches project and group names and logs any ambiguous or missing matches. Those records stay inactive. Review grants and enable the restored plugin manually.
+
+### Compute summaries and export columns
+
+Declare a `title` and 1 to 16 `fields` in `ui.groupReport`. Give each field a unique `key`, a `title`, a `type` (`money`, `number` or `text`) and its `slots`. The ranking worksheet includes each `export: true` field once per group. Export-only fields may use `slots: []` if the plugin also declares a visible leaderboard column.
+
+Export a synchronous `groupReport({ month, currency, timezone, asOf, groups })` function from the root [plugin.js](../../../plugins/examples/group-reference/plugin.js). The month uses `YYYY-MM`. Each group includes `projectID`, `groupID`, the billed `cost` as a decimal string, the count of `unpriced` requests and the plugin's `config`. Return `[{ groupID, values }]` in input order. Map field keys to numbers, text up to 512 bytes or null for missing values. Flag incomplete costs when requests are unpriced.
+
+Each batch has up to 64 groups, a 250 ms execution limit and a 512 KiB output limit. Host APIs are unavailable during computation. The UI and export use the same function. On failure, the page keeps native statistics and flags unavailable results. Refresh the ranking before exporting if the plugin or settings changed.
 
 ## Pages
 
@@ -367,7 +398,7 @@ type InitSnapshot = ThemeSnapshot & {
   page: string | null;
   panel: null;
   action: string | null;
-  slot: "app.header.actions" | null;
+  slot: "app.header.actions" | "key-group.actions" | null;
   context: Record<string, unknown>;
   config: Record<string, unknown>;
   canWriteKV: boolean;

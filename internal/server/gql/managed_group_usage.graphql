@@ -1,4 +1,5 @@
 type SelfUsageMeta {
+  hasPluginSummary: Boolean!
   groupName: String
   apiKeyName: String!
   apiKeyType: String!        # "user" | "personal"

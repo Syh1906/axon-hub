@@ -14,6 +14,9 @@ import { ExpandableTableRow } from '@/components/expandable-table-row';
 import type { ConsumptionDimension, ConsumptionEntry, ConsumptionMetric, ConsumptionMetrics } from '../data/consumption';
 
 import type { RankSort } from '../data/ranked-pages';
+import { resolvePluginTitle } from '@/features/plugins/plugin-ui';
+import { GroupValue } from '@/features/plugins/components/group-report';
+import type { GroupReport } from '@/features/plugins/data/group-report';
 
 type MetricKey = keyof ConsumptionMetrics;
 type Column = {
@@ -94,6 +97,7 @@ export function orderedEntries(entries: ConsumptionEntry[], sort: RankSort) {
 
 export function ConsumptionTable({
   entries: sorted,
+  report,
   dimension,
   metric,
   currencyCode,
@@ -108,6 +112,7 @@ export function ConsumptionTable({
   onSort: (sort: RankSort) => void;
   loadMore?: () => void;
   entries: ConsumptionEntry[];
+  report?: GroupReport;
   dimension: ConsumptionDimension;
   metric: ConsumptionMetric;
   currencyCode: string;
@@ -125,6 +130,9 @@ export function ConsumptionTable({
     return next;
   });
   const columns = useMemo(() => columnsFor(dimension, metric, view, showChannelCost), [dimension, metric, view, showChannelCost]);
+  const extra = report?.blocks.flatMap(block => block.unavailable ? [] : block.fields.map((field, i) => ({
+    key: block.pluginID + ':' + field.key, label: resolvePluginTitle(field.title, i18n.language, field.key), field, block, i,
+  }))) ?? [];
   const visibleSort = sort && columns.some((column) => column.key === sort.key) ? sort : null;
   const headerSort = visibleSort ?? (dimension === 'CHANNEL' && metric === 'COST' ? { key: 'billedCost', direction: 'desc' } : null);
   // Flatten expanded models so a single large entity cannot mount an unbounded subtree.
@@ -196,6 +204,7 @@ export function ConsumptionTable({
     ));
   return (
     <Table
+      style={extra.length ? { minWidth: 900 + 144 * extra.length } : undefined}
       className={cn(
         'consumption-table table-fixed border-separate border-spacing-0',
         dimension === 'CHANNEL' && metric === 'COST' ? 'min-w-[1600px]' : dimension === 'MODEL' ? 'min-w-[1150px]' : 'min-w-[900px]'
@@ -207,6 +216,7 @@ export function ConsumptionTable({
         {columns.map((column) => (
           <col key={column.key} />
         ))}
+        {extra.map(column => <col key={column.key} style={{ width: 144 }} />)}
       </colgroup>
       <TableHeader className='sticky top-0 z-10 bg-[var(--table-header)]'>
         <TableRow>
@@ -249,12 +259,13 @@ export function ConsumptionTable({
               </Button>
             </TableHead>
           ))}
+          {extra.map(column => <TableHead key={column.key} className='truncate text-center' title={column.label}>{column.label}</TableHead>)}
         </TableRow>
       </TableHeader>
       <TableBody>
         {top > 0 && (
           <tr aria-hidden='true'>
-            <td colSpan={columns.length + 2} style={{ height: top, padding: 0, border: 0 }} />
+            <td colSpan={columns.length + extra.length + 2} style={{ height: top, padding: 0, border: 0 }} />
           </tr>
         )}
         {items.map((item) => {
@@ -272,11 +283,13 @@ export function ConsumptionTable({
                   </div>
                 </TableCell>
                 {metricCells(model.metrics, true)}
+                {extra.length > 0 && <TableCell aria-hidden colSpan={extra.length} />}
               </TableRow>
             );
           const modelCount = entry.models.length;
           const hasModels = expandable && modelCount > 0;
           const isExpanded = hasModels && expanded.has(entry.id);
+          const review = extra.length > 0 && entry.metrics.unpricedRequestCount > 0;
           return (
             <ExpandableTableRow
               key={item.key}
@@ -298,7 +311,13 @@ export function ConsumptionTable({
                   {index + 1}
                 </span>
               </TableCell>
-              <TableCell className={cn('font-medium', dimension === 'MODEL' ? 'text-left' : 'text-center')}>
+              <TableCell className={cn('font-medium', dimension === 'MODEL' ? 'text-left' : 'text-center', review && 'relative pl-16')}>
+                {review && (
+                  <span className='text-muted-foreground absolute top-1/2 left-2 -translate-y-1/2 text-xs'
+                    title={t('plugins.groups.unpriced', { count: entry.metrics.unpricedRequestCount })}>
+                    {t('plugins.groups.verify')}
+                  </span>
+                )}
                 {hasModels ? (
                   <div className='px-14'>
                     <Button
@@ -327,12 +346,17 @@ export function ConsumptionTable({
                 {dimension === 'CHANNEL' && entry.duplicateName && <ChannelIdentity entry={entry} />}
               </TableCell>
               {metricCells(entry.metrics)}
+              {extra.map(({ key, block, field, i }) => (
+                <TableCell key={key} className='truncate text-center tabular-nums'>
+                  <GroupValue value={block.rows?.[index]?.[i]} type={field.type} currency={currencyCode} decimals={currencyDisplayDecimals} />
+                </TableCell>
+              ))}
             </ExpandableTableRow>
           );
         })}
         {bottom > 0 && (
           <tr aria-hidden='true'>
-            <td colSpan={columns.length + 2} style={{ height: bottom, padding: 0, border: 0 }} />
+            <td colSpan={columns.length + extra.length + 2} style={{ height: bottom, padding: 0, border: 0 }} />
           </tr>
         )}
       </TableBody>

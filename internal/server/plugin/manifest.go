@@ -58,6 +58,9 @@ type permissionGate struct {
 // pluginPermissionGates is the plugin permission vocabulary.
 // read_plugins and write_plugins are user scopes and are intentionally absent.
 var pluginPermissionGates = []permissionGate{
+	{name: GrantGroupSettings, open: true},
+	{name: GrantGroupSummary, open: true},
+	{name: GrantGroupColumns, open: true},
 	{name: "read_channels", open: true},
 	{name: "read_requests", open: true},
 	{name: "read_dashboard", open: true},
@@ -142,6 +145,18 @@ func ValidateManifest(manifest *objects.PluginManifest, axonhubVersion string) e
 	}
 	if err := checkPermissions(manifest.Permissions); err != nil {
 		return err
+	}
+	if ui := manifest.UI; ui != nil {
+		for _, action := range ui.Actions {
+			if action.Slot == objects.GroupActionSlot && !slices.Contains(manifest.Permissions, GrantGroupSettings) {
+				return fmt.Errorf("%s requires %s", action.Slot, GrantGroupSettings)
+			}
+		}
+		for _, slot := range []string{objects.GroupSummarySlot, objects.GroupColumnsSlot} {
+			if ui.GroupReport.HasSlot(slot) && !slices.Contains(manifest.Permissions, reportGrant(slot)) {
+				return fmt.Errorf("%s requires %s", slot, reportGrant(slot))
+			}
+		}
 	}
 	if err := checkEvents(manifest.Events); err != nil {
 		return err
@@ -517,8 +532,36 @@ func addedActions(old, next *objects.PluginUI) []string {
 	}
 	for _, action := range next.Actions {
 		before, ok := previous[action.Key]
-		if !ok || before.Slot != action.Slot || before.Effect.Type != action.Effect.Type {
-			added = append(added, action.Key)
+		if !ok || before.Slot != action.Slot || before.Effect.Type != action.Effect.Type || action.SupportsBatch && !before.SupportsBatch {
+			label := action.Key
+			if action.Slot == objects.GroupActionSlot {
+				label = action.Slot + " / " + label
+				if action.SupportsBatch {
+					label += " (batch)"
+				}
+			}
+			added = append(added, label)
+		}
+	}
+	if next.GroupReport != nil {
+		var before []objects.PluginGroupField
+		if old != nil && old.GroupReport != nil {
+			before = old.GroupReport.Fields
+		}
+		for _, f := range next.GroupReport.Fields {
+			var prev objects.PluginGroupField
+			for _, p := range before {
+				if p.Key == f.Key {
+					prev = p
+					break
+				}
+			}
+			for _, slot := range addedStrings(f.Slots, prev.Slots) {
+				added = append(added, slot+" / "+f.Key)
+			}
+			if f.Export && !prev.Export {
+				added = append(added, "Excel / "+f.Key)
+			}
 		}
 	}
 	return added

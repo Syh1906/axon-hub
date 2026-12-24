@@ -2,7 +2,10 @@ package plugin
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"sort"
+	"time"
 
 	"github.com/looplj/axonhub/internal/objects"
 )
@@ -17,25 +20,28 @@ type UIPage struct {
 }
 
 type UIAction struct {
-	PluginID string
-	Key      string
-	Slot     string
-	Title    objects.JSONRawMessage
-	Icon     string
-	Effect   objects.PluginUIActionEffect
-	Revision string
+	SupportsBatch bool
+	PluginID      string
+	Key           string
+	Slot          string
+	Title         objects.JSONRawMessage
+	Icon          string
+	Effect        objects.PluginUIActionEffect
+	Revision      string
 }
 
 // UIEntries lists UI contributions for any logged-in user.
 // It carries no package bytes, grants, or config.
 type UIEntries struct {
-	Pages   []*UIPage
-	Actions []*UIAction
+	GroupLeaderboardRevision string
+	Pages                    []*UIPage
+	Actions                  []*UIAction
 }
 
 // UISession is the iframe credential and the masked config for one entry.
 type UISession struct {
 	Token      string
+	ServerTime time.Time
 	Config     map[string]any
 	CanWriteKV bool
 }
@@ -54,6 +60,13 @@ func (m *Manager) UIEntries() *UIEntries {
 			continue
 		}
 		for _, action := range row.Manifest.UI.Actions {
+			revision := row.PackageSHA256
+			if action.Slot == objects.GroupActionSlot {
+				if !slices.Contains(row.GrantedPermissions, GrantGroupSettings) {
+					continue
+				}
+				revision = groupActionRevision(row)
+			}
 			raw, err := json.Marshal(action.Title)
 			if err != nil {
 				continue
@@ -63,13 +76,14 @@ func (m *Manager) UIEntries() *UIEntries {
 				icon = "puzzle"
 			}
 			actions = append(actions, &UIAction{
-				PluginID: row.PluginID,
-				Key:      action.Key,
-				Slot:     action.Slot,
-				Title:    objects.JSONRawMessage(raw),
-				Icon:     icon,
-				Effect:   action.Effect,
-				Revision: row.PackageSHA256,
+				PluginID:      row.PluginID,
+				Key:           action.Key,
+				Slot:          action.Slot,
+				Title:         objects.JSONRawMessage(raw),
+				Icon:          icon,
+				Effect:        action.Effect,
+				SupportsBatch: action.SupportsBatch,
+				Revision:      revision,
 			})
 		}
 		for _, page := range row.Manifest.UI.Pages {
@@ -86,18 +100,44 @@ func (m *Manager) UIEntries() *UIEntries {
 		}
 	}
 	sort.SliceStable(actions, func(i, j int) bool { return actions[i].PluginID < actions[j].PluginID })
-	return &UIEntries{Pages: pages, Actions: actions}
+	return &UIEntries{Pages: pages, Actions: actions, GroupLeaderboardRevision: m.GroupCatalogRevision(objects.GroupColumnsSlot)}
 }
 
-// MaskedUIConfig is the config handed to a plugin page.
-// Secret values are maskConfig's mask. The stored map is not modified.
-func (m *Manager) MaskedUIConfig(pluginID string) map[string]any {
-	if m == nil {
-		return map[string]any{}
+const (
+	GrantGroupSettings = "write_group_settings"
+	GrantGroupSummary  = "show_group_summary"
+	GrantGroupColumns  = "show_group_columns"
+)
+
+func groupActionRevision(p *LoadedPlugin) string { return fmt.Sprintf("%d:%s", p.ID, p.PackageSHA256) }
+
+func reportGrant(slot string) string {
+	switch slot {
+	case objects.GroupSummarySlot:
+		return GrantGroupSummary
+	case objects.GroupColumnsSlot:
+		return GrantGroupColumns
 	}
-	row := m.Current().ByPluginID(pluginID)
-	if row == nil {
-		return map[string]any{}
+	return ""
+}
+
+func (g *Generation) groupPlugins(slot string) []*LoadedPlugin {
+	var plugins []*LoadedPlugin
+	for _, p := range g.Plugins() {
+		if p.Enabled && p.Status == RuntimeStatusActive && p.Manifest.UI != nil && p.Manifest.UI.GroupReport.HasSlot(slot) && slices.Contains(p.GrantedPermissions, reportGrant(slot)) {
+			plugins = append(plugins, p)
+		}
 	}
-	return maskConfig(row.Manifest.ConfigSchema, row.Config)
+	return plugins
+}
+
+func (m *Manager) GroupCatalogRevision(slot string) string {
+	var versions []string
+	for _, p := range m.Current().groupPlugins(slot) {
+		versions = append(versions, groupActionRevision(p))
+	}
+	if len(versions) == 0 {
+		return ""
+	}
+	return sha256Hex([]byte(fmt.Sprint(versions)))
 }

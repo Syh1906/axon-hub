@@ -8,13 +8,18 @@ package gql
 import (
 	"context"
 
+	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/samber/lo"
 )
 
 // ManagedGroupUsageMeta is the resolver for the managedGroupUsageMeta field.
 func (r *queryResolver) ManagedGroupUsageMeta(ctx context.Context, groupRef int) (*biz.SelfUsageMeta, error) {
-	return r.apiKeyService.ManagedGroupUsageMeta(ctx, r.systemService, groupRef)
+	meta, err := r.apiKeyService.ManagedGroupUsageMeta(ctx, r.systemService, groupRef)
+	if err == nil && groupRef > 0 {
+		meta.HasPluginSummary = r.pluginManager.GroupCatalogRevision(objects.GroupSummarySlot) != ""
+	}
+	return meta, err
 }
 
 // ManagedGroupUsageStats is the resolver for the managedGroupUsageStats field.

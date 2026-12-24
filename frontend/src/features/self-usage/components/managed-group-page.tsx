@@ -14,6 +14,8 @@ import { presetRange, type DateRange } from '@/features/self-usage/utils/date-ra
 import { GroupCostComparison } from './group-cost-comparison';
 import { UsagePageShell } from './page-shell';
 import { RequestLog } from './request-log';
+import { GroupSummary } from '@/features/plugins/components/group-report';
+import { groupReportSchema } from '@/features/plugins/data/group-report';
 
 const managedStats = statsQuery
   .replace('SelfUsageStats(', 'ManagedGroupStats(')
@@ -113,6 +115,19 @@ function GroupOverview({
     staleTime: 0,
   });
   const budget = useBudget({ kind: 'group', ownerID: groupRef, name: meta.apiKeyName }, groupRef > 0, project);
+  const summary = useQuery({
+    queryKey: [...queryScope, 'pluginSummary', revision],
+    enabled: !!meta.hasPluginSummary,
+    meta: { groupReport: true },
+    queryFn: async ({ signal }) => {
+      const data = await graphqlRequest<{ pluginGroupSummary: unknown }>(
+        'query GroupSummary($groupRef:Int!) { pluginGroupSummary(groupRef:$groupRef) }',
+        { groupRef }, { 'X-Project-ID': project }, { signal }
+      );
+      return groupReportSchema.nullable().parse(data.pluginGroupSummary);
+    },
+    retry: false,
+  });
   return (
     <>
       {budget.error && <PageError error={budget.error} retry={() => void budget.refetch()} />}
@@ -123,6 +138,8 @@ function GroupOverview({
           <p className='text-muted-foreground mt-2 text-xs'>{t(budget.data.fixedAvailable != null ? 'budgets.fixedPriority' : 'budgets.statsIndependent')}</p>
         </section>
       )}
+      {meta.hasPluginSummary && (summary.isError ? <p role='alert'>{t('plugins.groups.unavailable')}</p> :
+        summary.data && <GroupSummary report={summary.data} decimals={meta.currencyDisplayDecimals} timezone={meta.timezone} />)}
       {stats.error && <PageError error={stats.error} retry={() => void stats.refetch()} />}
       {stats.isPending && <p role='status'>{t('selfUsage.loading')}</p>}
       {stats.data && <Summary usage={stats.data.totals} meta={meta} models={stats.data.models} />}
@@ -138,7 +155,7 @@ function GroupOverview({
         models={stats.data?.models.map((m) => m.model) ?? []}
         onUnauthorized={refresh}
         refreshStats={(options) =>
-          Promise.all([stats.refetch(options), groupRef > 0 && budget.refetch(options), client.refetchQueries({ queryKey: trendKey, type: 'active' }, options)])
+          Promise.all([stats.refetch(options), groupRef > 0 && budget.refetch(options), meta.hasPluginSummary && summary.refetch(), client.refetchQueries({ queryKey: trendKey, type: 'active' }, options)])
         }
         expectedScope={stats.data}
         scopeRevision={revision}
@@ -168,7 +185,7 @@ export function ManagedGroupPage({ groupRef, project }: { groupRef: number; proj
     queryFn: async ({ signal }) =>
       (
         await graphqlRequest<{ managedGroupUsageMeta: SelfUsageMeta }>(
-          'query GroupUsageMeta($groupRef: Int!) { managedGroupUsageMeta(groupRef: $groupRef) { apiKeyName groupName apiKeyType currencyCode currencyDisplayDecimals timezone maxRangeDays } }',
+          'query GroupUsageMeta($groupRef: Int!) { managedGroupUsageMeta(groupRef: $groupRef) { apiKeyName groupName apiKeyType currencyCode currencyDisplayDecimals timezone maxRangeDays hasPluginSummary } }',
           { groupRef },
           { 'X-Project-ID': project! },
           { signal }

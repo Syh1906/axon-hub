@@ -7,6 +7,7 @@ package gql
 
 import (
 	"context"
+	"time"
 
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/looplj/axonhub/internal/objects"
@@ -179,8 +180,17 @@ func (r *mutationResolver) DeletePluginKv(ctx context.Context, namespace *string
 }
 
 // CreatePluginUISession is the resolver for the createPluginUISession field.
-func (r *mutationResolver) CreatePluginUISession(ctx context.Context, pluginID string, entry string) (*plugin.UISession, error) {
-	return r.createPluginUISession(ctx, pluginID, entry)
+func (r *mutationResolver) CreatePluginUISession(ctx context.Context, pluginID string, entry string, groupAction *plugin.GroupAction) (*plugin.UISession, error) {
+	return r.createPluginUISession(ctx, pluginID, entry, groupAction)
+}
+
+// SavePluginGroupConfigs is the resolver for the savePluginGroupConfigs field.
+func (r *mutationResolver) SavePluginGroupConfigs(ctx context.Context, pluginID string, action string, revision string, changes []*plugin.GroupChange, validUntil *time.Time) ([]*plugin.GroupConfig, error) {
+	target, err := r.editablePluginGroups(ctx, pluginID, action, revision)
+	if err != nil {
+		return nil, err
+	}
+	return r.pluginManager.SaveGroupConfigs(ctx, target, changes, validUntil)
 }
 
 // Plugins is the resolver for the plugins field.
@@ -259,6 +269,20 @@ func (r *queryResolver) PluginKVList(ctx context.Context, namespace *string, pre
 		size = *first
 	}
 	return manager.KVList(ctx, call.ManifestID, call.InstallationID, lo.FromPtr(namespace), lo.FromPtr(prefix), size, lo.FromPtr(after))
+}
+
+// PluginGroupConfigs is the resolver for the pluginGroupConfigs field.
+func (r *queryResolver) PluginGroupConfigs(ctx context.Context, pluginID string, action string, revision string, groupIDs []int) ([]*plugin.GroupConfig, error) {
+	target, err := r.editablePluginGroups(ctx, pluginID, action, revision)
+	if err != nil {
+		return nil, err
+	}
+	return r.pluginManager.GroupConfigs(ctx, target, groupIDs)
+}
+
+// PluginGroupSummary is the resolver for the pluginGroupSummary field.
+func (r *queryResolver) PluginGroupSummary(ctx context.Context, groupRef int) (objects.JSONRawMessage, error) {
+	return r.pluginGroupSummary(ctx, groupRef)
 }
 
 // PluginUIEntries is the resolver for the pluginUIEntries field.

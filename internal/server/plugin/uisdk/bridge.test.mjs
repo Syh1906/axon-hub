@@ -156,6 +156,52 @@ function reply(id, body, sessionId = "sess-1") {
   };
 }
 
+test("group action sends at most 100 selected rows per call and stops on an uncertain result", async () => {
+  const env = setup();
+  const rows = Array.from({length: 101}, (_, i) => ({ groupID: i + 1, version: "", value: {reference: 7} }));
+  const message = initMessage();
+  message.payload = { ...message.payload, slot: "key-group.actions", context: { groups: rows } };
+  const ready = env.window.axonhub.ready();
+  deliver(env, message);
+  await ready;
+  const groups = env.window.axonhub.groups;
+  await assert.rejects(groups.save([{groupID: 102}]));
+  await assert.rejects(groups.save([rows[0], rows[0]]));
+  assert.equal(calls(env).length, 0);
+  const pending = groups.save(rows);
+  await new Promise(resolve => setImmediate(resolve));
+  const first = calls(env)[0].data;
+  assert.equal(first.params.changes.length, 100);
+  deliver(env, reply(first.id, { ok: true, result: [{ groupID: 1, status: "unknown" }] }));
+  assert.equal((await pending).at(-1).status, "pending");
+  assert.equal(calls(env).length, 1);
+});
+
+test("a confirmed batch advances once and a rejected batch stops later groups", async () => {
+  const env = setup();
+  const rows = Array.from({length: 201}, (_, i) => ({ groupID: i + 1, version: "", value: {} }));
+  const message = initMessage();
+  message.payload = { ...message.payload, slot: "key-group.actions", context: { groups: rows } };
+  const ready = env.window.axonhub.ready();
+  deliver(env, message);
+  await ready;
+  const pending = env.window.axonhub.groups.save(rows, "2027-01-01T00:00:00Z");
+  for (const status of ["saved", "failed"]) {
+    await new Promise(resolve => setImmediate(resolve));
+    const sent = calls(env).at(-1).data;
+    assert.equal(sent.params.validUntil, "2027-01-01T00:00:00Z");
+    assert.equal(sent.params.changes[0].groupID, status === "saved" ? 1 : 101);
+    deliver(env, reply(sent.id, { ok: true, result: sent.params.changes.map(({groupID}) => ({
+      groupID, status, ...(status === "failed" ? {error: "GROUP_PREVIEW_EXPIRED"} : {})
+    })) }));
+  }
+  const result = await pending;
+  assert.equal(result.length, 201);
+  assert.equal(result[100].error, "GROUP_PREVIEW_EXPIRED");
+  assert.equal(result[200].status, "pending");
+  assert.equal(calls(env).length, 2);
+});
+
 test("duplicate ready sends one hello and returns the same promise", async () => {
   const env = setup();
   const first = env.window.axonhub.ready();

@@ -139,6 +139,7 @@ type ConsumptionResult {
 }
 
 type ConsumptionRankedPage {
+  groupReport: JSONRawMessage
   totalCount: Int!
   readyDays: Int!
   totalDays: Int!

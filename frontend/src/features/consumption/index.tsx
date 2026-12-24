@@ -29,6 +29,8 @@ import {
 } from './data/consumption';
 
 import { useRankedPages, type RankSort } from './data/ranked-pages';
+import { usePluginUIEntries } from '@/features/plugins/data/plugin-ui';
+import { isMonth } from '@/features/plugins/data/group-report';
 
 export default function ConsumptionPage({ view = 'leaderboard' }: { view?: 'leaderboard' | 'usage' }) {
   const queryClient = useQueryClient();
@@ -69,9 +71,15 @@ export default function ConsumptionPage({ view = 'leaderboard' }: { view?: 'lead
   const [sortSelection, setSortSelection] = useState<{ scope: string; sort: RankSort } | null>(null);
   const sortScope = JSON.stringify([view, scope, dimension, metric]);
   const rankSort = sortScope === sortSelection?.scope ? sortSelection.sort : null;
-  const daily = useConsumption(filter, view, selectedProjectID);
-  const paged = daily.preferRanked || daily.data?.useRankedPage === true;
-  const ranked = useRankedPages({ ...filter, search: debouncedSearch || undefined }, view, selectedProjectID, rankSort, paged);
+  const groupMonth = isLeaderboard && dimension === 'API_KEY_GROUP' && metric === 'COST' && isMonth(range);
+  const catalog = usePluginUIEntries(groupMonth);
+  const awaitingCatalog = groupMonth && catalog.isPending;
+  const groupCatalog = groupMonth ? catalog.data?.pluginUIEntries.groupLeaderboardRevision ?? '' : '';
+  const daily = useConsumption(filter, view, selectedProjectID, !groupCatalog && !awaitingCatalog);
+  const paged = !!groupCatalog || daily.preferRanked || daily.data?.useRankedPage === true;
+  const ranked = useRankedPages({ ...filter, search: debouncedSearch || undefined }, view, selectedProjectID, rankSort, paged && !awaitingCatalog, groupCatalog);
+  const report = groupCatalog ? ranked.groupReport : undefined;
+  const reportFailed = !!groupCatalog && (catalog.isError || report?.unavailable);
   const { data, isLoading, isFetching, error, refetch } = paged ? ranked : daily;
   const entries = data?.entries;
   const rangeClickedAt = useRef<number | null>(null);
@@ -132,6 +140,7 @@ export default function ConsumptionPage({ view = 'leaderboard' }: { view?: 'lead
     return {
       filter, count, scope, dates: `${rangeStart ? dateLabel : t('consumption.export.allHistory')} · ${timezone}`,
       entity, locale: i18n.language, sort: rankSort, providers: ranked.providers, visibleEntries,
+      groupRevision: report?.revision,
       columns: columnsFor(dimension, metric, view, channelCostRank && showChannelCost).map(c => ({ key: c.key, title: t(`consumption.columns.${c.label ?? c.key}`) })),
       decimals: queryClient.getQueryData<number | null>(['system-currency-display-decimals']),
       snapshot: { resolvedAt, revision, dayRevisions, currencyCode, timezone },
@@ -177,7 +186,7 @@ export default function ConsumptionPage({ view = 'leaderboard' }: { view?: 'lead
                 </SelectContent>
               </Select>
               <ExportRankingDialog
-                disabled={!data?.entries.length || search !== debouncedSearch || (paged && ranked.isPlaceholderData)}
+                disabled={!data?.entries.length || search !== debouncedSearch || (paged && ranked.isPlaceholderData) || reportFailed || awaitingCatalog}
                 refresh={() => { void refetch(); }}
                 getSelection={getExportSelection}
               />
@@ -276,7 +285,7 @@ export default function ConsumptionPage({ view = 'leaderboard' }: { view?: 'lead
               className='border-border/70 relative min-h-0 flex-1 overflow-auto rounded-xl border'
               aria-busy={isFetching}
             >
-              {isLoading ? (
+              {isLoading || awaitingCatalog ? (
                 <div className='flex flex-col gap-4 p-5'>
                   {paged && ranked.preparation && (
                     <p className='text-muted-foreground text-sm' role='status'>
@@ -300,6 +309,7 @@ export default function ConsumptionPage({ view = 'leaderboard' }: { view?: 'lead
                   scrollElement={tableScrollElement}
                   view={view}
                   entries={visibleEntries}
+                  report={report}
                   dimension={dimension}
                   metric={metric}
                   currencyCode={data.currencyCode}
@@ -311,6 +321,17 @@ export default function ConsumptionPage({ view = 'leaderboard' }: { view?: 'lead
                   <p>{t(search ? 'common.noResults' : 'consumption.empty')}</p>
                 </div>
               )}
+            </div>
+          )}
+          {(reportFailed || (groupMonth && catalog.isError)) && (
+            <div role='alert' className='text-destructive text-sm'>
+              {t('plugins.groups.unavailable')}
+              <Button variant='link' size='sm' disabled={catalog.isFetching || isFetching} onClick={async () => {
+                const latest = await catalog.refetch();
+                if (groupCatalog && latest.data?.pluginUIEntries.groupLeaderboardRevision === groupCatalog) await ranked.refetch();
+              }}>
+                {t('common.buttons.retry')}
+              </Button>
             </div>
           )}
           <div className='text-muted-foreground flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs'>

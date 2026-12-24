@@ -9,18 +9,22 @@ import (
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
+	"github.com/looplj/axonhub/internal/server/plugin"
 )
 
 type LeaderboardExportHandler struct {
+	plugins *plugin.Manager
 	service *biz.ConsumptionService
 	slots   chan struct{}
 }
 
-func NewLeaderboardExportHandler(service *biz.ConsumptionService) *LeaderboardExportHandler {
-	return &LeaderboardExportHandler{service: service, slots: make(chan struct{}, 2)}
+func NewLeaderboardExportHandler(service *biz.ConsumptionService, plugins *plugin.Manager) *LeaderboardExportHandler {
+	return &LeaderboardExportHandler{service: service, plugins: plugins, slots: make(chan struct{}, 2)}
 }
 
 type leaderboardExportInput struct {
+	GroupRevision                    string
+	report                           *plugin.GroupReport
 	Dimension                        biz.ConsumptionDimension
 	Metric                           biz.ConsumptionMetric
 	Period                           biz.ConsumptionPeriod
@@ -105,11 +109,34 @@ func (h *LeaderboardExportHandler) Download(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"modelCount": ranking.ModelCount()})
 		return
 	}
+	month := plugin.IsGroupMonth(filter, ranking)
+	if month {
+		in.report, err = h.plugins.GroupReport(ctx, objects.GroupColumnsSlot, ranking, true, in.GroupRevision)
+		if err != nil {
+			if errors.Is(err, biz.ErrRankingChanged) {
+				c.JSON(http.StatusConflict, gin.H{"code": "refresh"})
+			} else {
+				_ = c.Error(err)
+				c.JSON(http.StatusInternalServerError, gin.H{"code": "failed"})
+			}
+			return
+		}
+	} else if in.GroupRevision != "" {
+		c.JSON(http.StatusConflict, gin.H{"code": "refresh"})
+		return
+	}
 	buf, err := createRankingWorkbook(ctx, ranking, in)
 	if err != nil {
 		_ = c.Error(err)
 		c.JSON(http.StatusInternalServerError, gin.H{"code": "failed"})
 		return
+	}
+	if month {
+		if err := h.plugins.CheckGroupRevision(ctx, objects.GroupColumnsSlot, in.GroupRevision); err != nil {
+			_ = c.Error(err)
+			c.JSON(http.StatusConflict, gin.H{"code": "refresh"})
+			return
+		}
 	}
 	filename := "leaderboard-" + strings.ToLower(string(in.Dimension)) + "-" + ranking.ResolvedAt.UTC().Format("20060102") + ".xlsx"
 	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)

@@ -8,6 +8,7 @@ import { ensureFreshAccessToken } from '@/lib/auth-session';
 import { useTheme } from '@/context/theme-context';
 import { Button } from '@/components/ui/button';
 import { createPluginUISession, pluginFrameSrc, type PluginUISession } from '../data/plugin-ui';
+import type { GroupBridge } from '../data/group-bridge';
 import {
   PLUGIN_UI_PROTOCOL,
   PLUGIN_UI_VERSION,
@@ -19,6 +20,7 @@ import {
   pluginFetchResult,
   pluginHTTPBridgeError,
   pluginProjectId,
+  pluginSessionId,
   readPluginUITokens,
   resolvePluginTheme,
   type PluginBridgeMatch,
@@ -39,6 +41,7 @@ type PluginFrameProps = {
   entry: string;
   title?: string;
   onNavigate?: () => void;
+  groupBridge?: GroupBridge;
 } & ({ pageKey: string; actionKey?: never } | { pageKey?: never; actionKey: string });
 
 interface FrameSession {
@@ -67,19 +70,20 @@ function PluginFrameAttempt({
   entry,
   title,
   onNavigate,
+  groupBridge,
   onRetry,
 }: PluginFrameProps & { onRetry: () => void }) {
   const { t, i18n } = useTranslation();
   const { theme, colorScheme } = useTheme();
   const currentProjectId = useSelectedProjectId();
   const selectedProjectId = actionKey === undefined ? currentProjectId : null;
-  const [instanceId] = useState(() => crypto.randomUUID());
+  const [instanceId] = useState(pluginSessionId);
   const router = useRouter();
   const [prefersDark, setPrefersDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches);
   const [failed, setFailed] = useState(false);
   const sessionQuery = useQuery({
     queryKey: ['plugin-ui-session', pluginId, entry, instanceId],
-    queryFn: ({ signal }) => createPluginUISession(pluginId, entry, signal),
+    queryFn: ({ signal }) => createPluginUISession(pluginId, entry, signal, groupBridge),
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
@@ -125,12 +129,12 @@ function PluginFrameAttempt({
     return {
       ...themePayload(),
       locale: localeRef.current,
-      projectId: pluginProjectId(projectRef.current),
+      projectId: pluginProjectId(groupBridge?.project ?? projectRef.current),
       page: pageKeyRef.current ?? null,
       action: actionKey ?? null,
-      context: {},
+      context: groupBridge ? { ...groupBridge.context, serverTime: data?.serverTime } : {},
       panel: null,
-      slot: actionKey === undefined ? null : 'app.header.actions',
+      slot: groupBridge ? 'key-group.actions' : actionKey === undefined ? null : 'app.header.actions',
       config: data?.config ?? {},
       canWriteKV: Boolean(data?.canWriteKV),
     };
@@ -179,7 +183,7 @@ function PluginFrameAttempt({
       previous.abort.abort();
       window.clearTimeout(previous.helloTimer);
     }
-    const id = crypto.randomUUID();
+    const id = pluginSessionId();
     const abort = new AbortController();
     const helloTimer = window.setTimeout(() => {
       const current = sessionRef.current;
@@ -212,6 +216,20 @@ function PluginFrameAttempt({
     };
     if (!session.ready) {
       reply({ ok: false, error: bridgeError('NOT_READY') });
+      return;
+    }
+    if (groupBridge && call.method === 'groups.close') {
+      reply({ ok: true, result: null });
+      onNavigate?.();
+      return;
+    }
+    if (groupBridge && call.method === 'groups.save' && call.params) {
+      try {
+        const result = await groupBridge.save(call.params, session.abort.signal);
+        reply({ ok: true, result });
+      } catch {
+        reply({ ok: false, error: bridgeError('INVALID_STATE') });
+      }
       return;
     }
     if (call.method !== 'graphql' && call.method !== 'navigate' && call.method !== 'toast' && call.method !== 'fetch') {

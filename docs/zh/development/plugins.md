@@ -156,9 +156,10 @@ go run -C cmd/pack-plugin . ../../plugins/examples/<name>
 | `hooks.attempt` | 否 | 对象：enabled 必填；true 时 apiFormats 必须非空且导出 onAttempt；false 保留配置但不执行 |
 | `configSchema` | 否 | JSON Schema 对象，见下文 |
 | `ui.pages` | 否 | 侧栏页面，见下文 |
-| `ui.actions` | 否 | 全局工具栏操作，点击打开插件弹窗 |
+| `ui.actions` | 否 | 全局工具栏或密钥分组操作，点击打开插件弹窗 |
+| `ui.groupReport` | 否 | 分组月度摘要、消耗榜列与 Excel 字段 |
 
-已开放的权限：`read_channels`、`read_requests`、`read_dashboard`、`read_api_keys`、`read_projects`、`read_settings`、`write_channels`、`webhook`。出站 URL 写在 `network`。`read_plugins` 和 `write_plugins` 是用户 scope，不是插件权限。KV 不占用权限。
+插件可申请 `read_channels`、`read_requests`、`read_dashboard`、`read_api_keys`、`read_projects`、`read_settings`、`write_channels`、`webhook` 以及[分组扩展](#密钥分组扩展)的三项专用权限。出站 URL 写在 `network`。`read_plugins` 和 `write_plugins` 属于用户权限。普通 KV 不占用插件权限。
 
 一条 `network` 规则要么是精确的 `https` URL，要么是 `{ "regex": "^https://api\\.example\\.com/v1/items/[0-9]+$" }`。精确 URL 必须带 path，不能有 userinfo、query 或 fragment，并且只匹配这条 path。正则对去掉 query 和 fragment 后的 URL 做全匹配，最长 256 个字符。实际请求仍可以带 query。宿主不跟随重定向；301、302、303、307、308 会使 `ctx.fetch` 和 `axonhub.fetch` 以 `INVALID_STATE` 拒绝 Promise。
 
@@ -335,11 +336,41 @@ export function onEvent(ctx, event) {
 }
 ```
 
-首版 `slot` 只接受 `app.header.actions`，`effect.type` 只接受 `dialog`。key、title 和 entry 遵循页面规则，action key 在 actions 内唯一。icon 可省略（默认 puzzle），支持 puzzle/search/activity/settings。未知字段、插槽或 effect 会被拒绝；不支持 panels 和渠道操作菜单。
+`slot` 接受 `app.header.actions` 和 `key-group.actions`。`effect.type` 只接受 `dialog`。key、title 和 entry 遵循页面规则，action key 在 actions 内唯一。icon 可省略（默认 puzzle），支持 puzzle/search/activity/settings。宿主拒绝未知字段、插槽和 effect。
 
-弹窗使用同一份 Bridge、资源规则和权限机制，只有 actions、没有 pages 的插件也可调用 GraphQL、KV 和已授权的 fetch。初始化包含 `action` key、`slot`、`context: {}`、`page: null`、`panel: null`。全局操作的 `projectId` 固定为 null，调用不携带当前项目头；普通页面继续使用原有项目上下文。关闭弹窗取消在途请求，重新打开使用独立会话。navigate 会关闭弹窗。
+弹窗复用页面桥接、资源规则和权限检查。只有 actions 的插件也可调用 GraphQL、KV 和已授权的 fetch。全局操作的 `projectId` 为 null，`context` 为空对象。弹窗的通用 GraphQL 调用不带项目头。关闭弹窗会取消在途请求，重新打开使用独立会话。navigate 会关闭弹窗。
 
 新增 action 会进入升级预览。可打包示例见 [toolbar-notes](../../../plugins/examples/toolbar-notes/README.md)。
+
+## 密钥分组扩展
+
+从[分组参考值示例](../../../plugins/examples/group-reference/manifest.json)开始。示例可以单独安装。启用时，站点所有者按用途分别授权。已有插件升级时，新开放的批量操作、字段展示位置和导出字段会进入升级预览。
+
+| 插件权限 | 声明位置 | 谁可以使用 |
+| --- | --- | --- |
+| `write_group_settings` | `ui.actions[].slot` 取 `key-group.actions` | 能编辑当前项目密钥分组的用户。加上 `supportsBatch: true` 后，勾选多组也能打开同一个操作 |
+| `show_group_summary` | 字段的 `slots` 含 `key-group.usage.summary` | 从管理页查看该分组用量的用户。切换日期或会话不会改变全组本月摘要 |
+| `show_group_columns` | 字段的 `slots` 含 `leaderboard.key-group.columns` | 有权查看消耗排行榜的用户。只在分组费用榜选择本月或一个完整自然月时生效 |
+
+### 保存选中分组的配置
+
+在[弹窗脚本](../../../plugins/examples/group-reference/ui/index.js)中调用 `await window.axonhub.ready()`。`projectId` 标明项目。`context` 含 `groups`、币种 `currency`、金额显示小数位数 `currencyDisplayDecimals`、报表时区 `timezone` 和创建弹窗会话时的服务器时间 `serverTime`。小数位数为 null 时，示例按 2 至 8 位显示。每组提供 `groupID`、`name`、`version`、`value`、`status`。首次设置时版本是空字符串，值为 null。只有 `status: "ok"` 的组可以编辑。
+
+调用 `await window.axonhub.groups.save(changes, validUntil)`。每项带上原来的 `groupID`、`version` 和目标配置 `value`（最多 16 KiB 的 JSON 对象）。增量调整应先算出目标值。可选的 `validUntil` 是带时区的 ISO 时间，过期后需重新预览。宿主按每批最多 100 组顺序提交，逐组返回结果。
+
+- `saved` 和 `unchanged` 表示已保存或原值相同。`conflict`、`missing`、`invalid` 分别表示版本冲突、分组不可用、配置无效。同批其他有效变更仍可保存。
+- `failed` 表示本批被拒绝。丢失响应时宿主尝试回读，无法确认的组标为 `unknown`。两种情况都会停止后续批次，剩余组标为 `pending`。调用 `window.axonhub.groups.close()` 关闭后重新读取，核对结果再操作。
+- `failed` 行的 `error` 可说明原因。`GROUP_PREVIEW_EXPIRED` 表示预览过期，`GROUP_ACTION_CHANGED` 表示插件已停用或操作已变更，`GROUP_ACCESS_UNAVAILABLE` 表示无法确认分组编辑权限，`FORBIDDEN` 表示登录失效或授权不足。
+
+配置按插件安装、项目和分组隔离，普通 KV 无法访问。跨实例备份时同时包含系统配置和 API 密钥，以保留分组映射。恢复按项目和组名核对，无法唯一匹配的记录会停用并记入日志。恢复的插件需要重新授权启用。
+
+### 生成摘要与导出列
+
+在 `ui.groupReport` 声明 `title` 和 1 至 16 个 `fields`。每个字段用唯一的 `key`、`title`、`type`（`money`、`number` 或 `text`）和 `slots` 指定内容和展示位置。`export: true` 会把字段写入 Excel 排行榜，每个分组写一次。仅导出的字段可用 `slots: []`，同一插件须至少声明一列可见榜单字段。
+
+根目录的 [plugin.js](../../../plugins/examples/group-reference/plugin.js) 导出同步函数 `groupReport({ month, currency, timezone, asOf, groups })`。`month` 为 `YYYY-MM`。每组含 `projectID`、`groupID`、十进制计费金额字符串 `cost`、未计价请求数 `unpriced` 和本插件的 `config`。按输入顺序返回 `[{ groupID, values }]`，`values` 以字段 key 为键。金额和数值返回数字，文本最多 512 字节，缺失值返回 null。未计价请求可能使费用不完整，插件应明确标注。
+
+每批最多 64 组，执行时间上限 250 毫秒，返回值最多 512 KiB。计算时不能调用宿主接口。页面和导出复用同一计算函数。计算失败时页面保留原有统计并提示扩展不可用。插件或配置版本变化后，刷新榜单再导出。
 
 ## 页面
 
@@ -367,7 +398,7 @@ type InitSnapshot = ThemeSnapshot & {
   page: string | null;
   panel: null;
   action: string | null;
-  slot: "app.header.actions" | null;
+  slot: "app.header.actions" | "key-group.actions" | null;
   context: Record<string, unknown>;
   config: Record<string, unknown>;
   canWriteKV: boolean;

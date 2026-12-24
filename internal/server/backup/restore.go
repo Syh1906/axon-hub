@@ -96,11 +96,6 @@ func (svc *BackupService) Restore(ctx context.Context, data io.Reader, opts Rest
 
 func (svc *BackupService) restore(ctx context.Context, db *ent.Client, backupData BackupData, opts RestoreOptions) error {
 	if opts.IncludeSystemConfigs {
-		if err := svc.restorePlugins(ctx, db, backupData); err != nil {
-			return err
-		}
-	}
-	if opts.IncludeSystemConfigs {
 		if err := svc.restoreSystemConfigs(ctx, db, backupData.SystemConfigs); err != nil {
 			return err
 		}
@@ -149,6 +144,11 @@ func (svc *BackupService) restore(ctx context.Context, db *ent.Client, backupDat
 		}
 	}
 
+	if opts.IncludeSystemConfigs {
+		if err := svc.restorePlugins(ctx, db, backupData); err != nil {
+			return err
+		}
+	}
 	if opts.IncludeAPIKeys {
 		if err := svc.restoreBudgets(ctx, db, backupData, channels); err != nil {
 			return err

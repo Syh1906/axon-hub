@@ -26,7 +26,10 @@ const source = compile(readFileSync(join(import.meta.dirname, 'consumption.ts'),
   .replaceAll("'@/lib/utils'", JSON.stringify(moduleURL(utils)))
   .replaceAll("'zod'", JSON.stringify(import.meta.resolve('zod')));
 const { useConsumption, useConsumptionGroupOptions, setTestUserID, dayClient, setRequest } = await import(moduleURL(source));
+const reports = compile(readFileSync(join(import.meta.dirname, '../../plugins/data/group-report.ts'), 'utf8'))
+  .replaceAll("'zod'", JSON.stringify(import.meta.resolve('zod')));
 const rankedSource = compile(readFileSync(join(import.meta.dirname, 'ranked-pages.ts'), 'utf8'))
+  .replaceAll("'@/features/plugins/data/group-report'", JSON.stringify(moduleURL(reports)))
   .replaceAll("'./consumption'", JSON.stringify(moduleURL(source)))
   .replaceAll("'./consumption-slices'", JSON.stringify(moduleURL(slices)))
   .replaceAll("'zod'", JSON.stringify(import.meta.resolve('zod')))
@@ -38,6 +41,16 @@ const rankedSource = compile(readFileSync(join(import.meta.dirname, 'ranked-page
     `import { hashKey } from ${JSON.stringify(import.meta.resolve('@tanstack/react-query'))}; import { dayClient } from ${JSON.stringify(moduleURL(source))}; const useQueryClient = () => dayClient; const useInfiniteQuery = (opts) => opts;`);
 const { useRankedPages, setRankRequest } = await import(moduleURL(rankedSource));
 const input = { period: 'YESTERDAY', dimension: 'API_KEY_GROUP', metric: 'COST' };
+
+test('分组月榜仅接受完整自然月，跨页配置变更后不合并扩展值', async () => {
+  const { isMonth, combineGroupReports } = await import(moduleURL(reports));
+  assert.equal(isMonth({ period: 'MONTH' }), true);
+  assert.equal(isMonth({ period: 'CUSTOM', startDate: '2024-02-01', endDate: '2024-02-29' }), true);
+  assert.equal(isMonth({ period: 'CUSTOM', startDate: '2024-02-01', endDate: '2024-02-28' }), false);
+  const page = (revision, value) => ({ groupReport: { revision, blocks: [{ pluginID: 'example', rows: [[value]] }] } });
+  assert.deepEqual(combineGroupReports([page('a', 0), page('a', null)]).blocks[0].rows, [[0], [null]]);
+  assert.equal(combineGroupReports([page('a', 0), page('b', 1)]).unavailable, true);
+});
 
 test('全部榜单刷新时先核对首页，只有版本变化才重新下载已看过的后续页', async () => {
   let revision = 'a', resolvedAt = new Date().toISOString();

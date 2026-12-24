@@ -229,6 +229,7 @@ export default function PluginsManagement({ tab, onTabChange }: PluginsManagemen
         pluginID={flow.grant?.plugin.pluginID ?? ''}
         pluginName={flow.grant ? flow.grant.plugin.name || flow.grant.plugin.pluginID : ''}
         manifestHooks={flow.grant?.plugin.manifestHooks}
+        groupAccess={flow.grant?.plugin.manifestGroupAccess}
         permissions={flow.grant?.plugin.manifestPermissions ?? []}
         network={flow.grant?.plugin.manifestNetwork ?? []}
         initialGranted={flow.grant?.plugin.grantedPermissions ?? []}

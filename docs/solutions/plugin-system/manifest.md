@@ -63,7 +63,8 @@ Go 类型是 `internal/objects/plugin.go` 的 `PluginManifest`。插件能看到
 | `permissions`                         | 否   | 只能取 [权限词表](#5-权限词表) 中已开放的权限；省略为 `[]`                                                                                               | 授权、宿主 API、页面 GraphQL                     | T-01   |
 | `network`                             | 否   | 最多 32 条。字符串是精确 `https` URL，必须带 path，无 userinfo、query、fragment。对象只能是 `{ "regex": "..." }`，正则全匹配且最长 256 字符。省略为 `[]`。开放前出现：`network is not enabled` | [出站请求](plugin.js.md#出站请求)                 | T-16   |
 | `configSchema`                        | 否   | 见 [configSchema](#configschema)                                                                                                                         | 管理页配置表单、`ctx.config`、页面 `init.config` | T-01   |
-| `ui.actions` | 否 | 数组；key/slot/title/effect 必填，icon 可选；首版仅 app.header.actions + dialog，严格字段白名单，详见 [操作插槽](slots.md#3-manifest) | 工具栏、弹窗、UI 资源 | T-17 |
+| `ui.actions` | 否 | 数组，key/slot/title/effect 必填，icon 可选。分组操作可声明 supportsBatch，见[操作插槽](slots.md#3-manifest) | 工具栏、分组菜单、弹窗 | 已开放 |
+| `ui.groupReport` | 否 | 标题和 1 至 16 个[分组报表字段](../../zh/development/plugins.md#密钥分组扩展)，要求 plugin.js 同步导出 groupReport | 分组用量、费用月榜和导出 | 已开放 |
 | `ui.pages[].key`                      | 是   | `^[a-z0-9][a-z0-9-]{0,31}$`，在该插件内唯一                                                                                                              | [页面](pages.md) 路由                            | T-01   |
 | `ui.pages[].entry`                    | 是   | 包内 `ui/` 下存在的 `.html`                                                                                                                              | [页面](pages.md) iframe                          | T-01   |
 | `ui.pages[].title`                    | 是   | 非空字符串，或语言 → 非空标题的对象，见 [title](#title)                                                                                                  | [页面](pages.md) 侧栏                            | T-01   |
@@ -159,6 +160,8 @@ request 对象只允许 enabled、requestTypes；attempt 只允许 enabled、api
 
 ## 5. 权限词表
 
+分组专用权限分别为 `write_group_settings`（编辑分组配置）、`show_group_summary`（向分组用量读者展示摘要）和 `show_group_columns`（向榜单读者展示及导出字段）。三者均须在清单声明并由站点所有者授权。
+
 | 权限                                                                                                  | 来源              | 用途                                                                                                                                                    | 开放   |
 | ----------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
 | `read_channels`、`read_requests`、`read_dashboard`、`read_api_keys`、`read_projects`、`read_settings` | `internal/scopes` | 宿主 API 读接口；页面 GraphQL 上限                                                                                                                      | T-01   |
@@ -181,7 +184,8 @@ request 对象只允许 enabled、requestTypes；attempt 只允许 enabled、api
 | `events`      | 集合差                               |
 | `hooks` | 新启用的钩子，或任一 requestTypes/apiFormats 新增匹配项；禁用配置只保存、不调度，启用时再走确认 |
 | `ui.pages`    | 按 `key` 的集合差                    |
-| `ui.actions`（T-17） | 新增 key，或既有 key 的 slot/effect.type 改变；详见 slots.md |
+| `ui.actions` | 新增 key、改变 slot/effect.type 或启用 supportsBatch |
+| `ui.groupReport` | 按字段 key 比较新增展示位置与导出资格 |
 
 `name`、`version`、`description`、`axonhubVersion`、`entry`、`title` 的变化不需要确认。`configSchema` 的变化不单独触发确认，但必须通过下面的配置迁移校验。
 

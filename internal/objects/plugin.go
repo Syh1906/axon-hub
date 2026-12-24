@@ -66,9 +66,10 @@ var (
 		"streamChunk": {},
 	}
 	uiFieldNames = map[string]struct{}{
-		"pages":   {},
-		"actions": {},
-		"panels":  {},
+		"groupReport": {},
+		"pages":       {},
+		"actions":     {},
+		"panels":      {},
 	}
 	pageFieldNames = map[string]struct{}{
 		"key":   {},
@@ -154,11 +155,12 @@ type PluginHooksSpec struct {
 	StreamChunkPresent bool               `json:"-"`
 }
 
-// PluginUI declares pages and actions. panels remains closed.
+// PluginUI declares pages, actions and host-rendered group reports.
 type PluginUI struct {
-	Pages         []PluginUIPage   `json:"pages,omitempty"`
-	Actions       []PluginUIAction `json:"actions,omitempty"`
-	PanelsPresent bool             `json:"-"`
+	GroupReport   *PluginGroupReport `json:"groupReport,omitempty"`
+	Pages         []PluginUIPage     `json:"pages,omitempty"`
+	Actions       []PluginUIAction   `json:"actions,omitempty"`
+	PanelsPresent bool               `json:"-"`
 }
 
 // PluginUIPage is one sidebar page declared by the package.
@@ -170,11 +172,12 @@ type PluginUIPage struct {
 
 // PluginUIAction contributes a host-rendered action that opens an isolated UI.
 type PluginUIAction struct {
-	Key    string               `json:"key"`
-	Slot   string               `json:"slot"`
-	Title  PluginTitle          `json:"title"`
-	Icon   string               `json:"icon,omitempty"`
-	Effect PluginUIActionEffect `json:"effect"`
+	SupportsBatch bool                 `json:"supportsBatch,omitempty"`
+	Key           string               `json:"key"`
+	Slot          string               `json:"slot"`
+	Title         PluginTitle          `json:"title"`
+	Icon          string               `json:"icon,omitempty"`
+	Effect        PluginUIActionEffect `json:"effect"`
 }
 
 type PluginUIActionEffect struct {
@@ -529,7 +532,7 @@ func (u *PluginUI) Validate() error {
 		}
 		seen[action.Key] = struct{}{}
 	}
-	return nil
+	return u.GroupReport.validate()
 }
 
 // Validate checks one page's key, entry path, and title.
@@ -550,8 +553,11 @@ func (a PluginUIAction) Validate() error {
 	if !pageKeyPattern.MatchString(a.Key) {
 		return fmt.Errorf("key %q must match %s", a.Key, pageKeyPattern.String())
 	}
-	if a.Slot != "app.header.actions" {
+	if a.Slot != "app.header.actions" && a.Slot != GroupActionSlot {
 		return fmt.Errorf("slot %q is not supported", a.Slot)
+	}
+	if a.SupportsBatch && a.Slot != GroupActionSlot {
+		return errors.New("supportsBatch is only valid for key-group.actions")
 	}
 	if err := a.Title.Validate(); err != nil {
 		return fmt.Errorf("title: %w", err)
@@ -878,7 +884,7 @@ func (h *PluginHooksSpec) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// UnmarshalJSON decodes pages/actions and records ui.panels without parsing it.
+// UnmarshalJSON keeps the UI field list closed to undeclared contributions.
 func (u *PluginUI) UnmarshalJSON(data []byte) error {
 	raw, err := decodeObject(data, "ui")
 	if err != nil {
@@ -889,6 +895,14 @@ func (u *PluginUI) UnmarshalJSON(data []byte) error {
 	}
 	if _, ok := raw["panels"]; ok {
 		u.PanelsPresent = true
+	}
+	if value, ok := raw["groupReport"]; ok {
+		u.GroupReport = new(PluginGroupReport)
+		decoder := json.NewDecoder(bytes.NewReader(value))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(u.GroupReport); err != nil {
+			return fmt.Errorf("ui.groupReport: %w", err)
+		}
 	}
 	if actionsRaw, ok := raw["actions"]; ok {
 		actionsRaw = bytes.TrimSpace(actionsRaw)
@@ -941,7 +955,7 @@ func (a *PluginUIAction) unmarshalJSONAt(data []byte, fieldPath string) error {
 	if err != nil {
 		return err
 	}
-	fields := map[string]struct{}{"key": {}, "slot": {}, "title": {}, "icon": {}, "effect": {}}
+	fields := map[string]struct{}{"key": {}, "slot": {}, "title": {}, "icon": {}, "effect": {}, "supportsBatch": {}}
 	if err := rejectUnknownFields(raw, fields, fieldPath); err != nil {
 		return err
 	}
@@ -949,6 +963,12 @@ func (a *PluginUIAction) unmarshalJSONAt(data []byte, fieldPath string) error {
 		if _, ok := raw[key]; !ok {
 			return fmt.Errorf("%s.%s is required", fieldPath, key)
 		}
+	}
+	if value, ok := raw["supportsBatch"]; ok {
+		if string(value) != "true" && string(value) != "false" {
+			return fmt.Errorf("%s.supportsBatch must be a boolean", fieldPath)
+		}
+		a.SupportsBatch = string(value) == "true"
 	}
 	for key, target := range map[string]*string{"key": &a.Key, "slot": &a.Slot, "icon": &a.Icon} {
 		if value, ok := raw[key]; ok {

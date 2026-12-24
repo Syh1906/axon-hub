@@ -36,6 +36,11 @@ func (s *APIKeyService) groupProject(ctx context.Context, write bool) (int, erro
 	return projectID, nil
 }
 
+// EditableGroupProject binds a plugin dialog to the native group editor's permissions.
+func (s *APIKeyService) EditableGroupProject(ctx context.Context) (int, error) {
+	return s.groupProject(ctx, true)
+}
+
 func (s *APIKeyService) APIKeyGroups(ctx context.Context) ([]*ent.APIKeyGroup, error) {
 	projectID, err := s.groupProject(ctx, false)
 	if err != nil {

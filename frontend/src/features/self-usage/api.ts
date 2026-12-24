@@ -6,6 +6,7 @@ import type { ChannelType } from '@/features/channels/data/schema';
 import type { Request as RequestLog } from '@/features/requests/data/schema';
 
 export type SelfUsageMeta = {
+  hasPluginSummary?: boolean;
   apiKeyName: string;
   groupName: string | null;
   apiKeyType: string;

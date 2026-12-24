@@ -34,6 +34,7 @@ func NewSelfUsageService(client *ent.Client, system *SystemService) *SelfUsageSe
 }
 
 type SelfUsageMeta struct {
+	HasPluginSummary        bool
 	APIKeyName              string
 	APIKeyType              string
 	GroupName               *string

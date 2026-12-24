@@ -12,6 +12,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/apikey"
 	"github.com/looplj/axonhub/internal/ent/apikeygroup"
 	"github.com/looplj/axonhub/internal/ent/schema/schematype"
+	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/scopes"
 )
 
@@ -55,6 +56,36 @@ func (s *APIKeyService) ManagedGroupUsageMeta(ctx context.Context, system *Syste
 		}
 		return meta, nil
 	})
+}
+
+// ManagedGroupMonth uses the same completed-request and archive accounting as
+// the cost leaderboard, restricted to the group authorized by the usage page.
+func (s *APIKeyService) ManagedGroupMonth(ctx context.Context, stats *ConsumptionService, groupRef int) (*ConsumptionResult, error) {
+	project, group, err := s.managedUsageGroup(contexts.WithPrimaryRead(ctx), groupRef)
+	if err != nil {
+		return nil, err
+	}
+	if group == nil {
+		return nil, fmt.Errorf("a managed group is required")
+	}
+	// Share the existing monthly cache and in-flight query across the project's
+	// groups. Only the authorized group's totals leave this method.
+	filter := ConsumptionFilter{Dimension: ConsumptionDimensionAPIKeyGroup, Metric: ConsumptionMetricCost, Period: ConsumptionPeriodMonth, OmitPerformance: true}
+	result, err := stats.query(ctx, filter, "leaderboard", project)
+	if err != nil {
+		return nil, err
+	}
+	entry := &ConsumptionEntry{ID: objects.GUID{Type: ent.TypeAPIKeyGroup, ID: groupRef}, Name: group.Name}
+	for _, row := range result.Entries {
+		if row.ID.ID == groupRef {
+			entry.Metrics = row.Metrics
+			break
+		}
+	}
+	return &ConsumptionResult{
+		Entries: []*ConsumptionEntry{entry}, ResolvedAt: result.ResolvedAt, GeneratedAt: result.GeneratedAt,
+		RangeStart: result.RangeStart, RangeEnd: result.RangeEnd, Timezone: result.Timezone, CurrencyCode: result.CurrencyCode,
+	}, nil
 }
 
 func (s *APIKeyService) managedGroupUsageScope(ctx context.Context, system *SystemService, groupRef int, start, end string) (selfUsageScope, time.Time, error) {

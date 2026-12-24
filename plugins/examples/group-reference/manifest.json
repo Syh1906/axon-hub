@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "example.group-reference",
+  "name": "分组参考值",
+  "version": "1.0.0",
+  "description": "设置分组参考值，在月度用量和分组消耗榜中对照实际费用。",
+  "axonhubVersion": "*",
+  "pluginApiVersion": 1,
+  "permissions": ["write_group_settings", "show_group_summary", "show_group_columns"],
+  "ui": {
+    "actions": [{
+      "key": "reference",
+      "slot": "key-group.actions",
+      "supportsBatch": true,
+      "title": { "en": "Group reference", "zh-CN": "分组参考值" },
+      "effect": { "type": "dialog", "entry": "ui/index.html" }
+    }],
+    "groupReport": {
+      "title": { "en": "Monthly comparison", "zh-CN": "本月对照" },
+      "fields": [
+        { "key": "cost", "title": { "en": "Monthly cost", "zh-CN": "本月使用" }, "type": "money", "slots": ["key-group.usage.summary"] },
+        { "key": "reference", "title": { "en": "Reference", "zh-CN": "参考值" }, "type": "money", "slots": ["key-group.usage.summary", "leaderboard.key-group.columns"], "export": true },
+        { "key": "unpriced", "title": { "en": "Unpriced requests", "zh-CN": "未计价请求数" }, "type": "number", "slots": [], "export": true }
+      ]
+    }
+  }
+}

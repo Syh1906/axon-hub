@@ -4,8 +4,9 @@ import { graphqlRequest } from '@/gql/graphql';
 const PLUGIN_UI_ENTRIES_QUERY = `
   query PluginUIEntries {
     pluginUIEntries {
+      groupLeaderboardRevision
       actions {
-        pluginID key slot title icon revision
+        pluginID key slot title icon revision supportsBatch
         effect { type entry }
       }
       pages {
@@ -19,9 +20,10 @@ const PLUGIN_UI_ENTRIES_QUERY = `
 `;
 
 const CREATE_PLUGIN_UI_SESSION_MUTATION = `
-  mutation CreatePluginUISession($pluginID: String!, $entry: String!) {
-    createPluginUISession(pluginID: $pluginID, entry: $entry) {
+  mutation CreatePluginUISession($pluginID: String!, $entry: String!, $groupAction: PluginGroupActionInput) {
+    createPluginUISession(pluginID: $pluginID, entry: $entry, groupAction: $groupAction) {
       token
+      serverTime
       config
       canWriteKV
     }
@@ -38,7 +40,8 @@ export interface PluginUIPage {
 export interface PluginUIAction {
   pluginID: string;
   key: string;
-  slot: 'app.header.actions';
+  slot: 'app.header.actions' | 'key-group.actions';
+  supportsBatch: boolean;
   title: string | Record<string, string>;
   icon: 'puzzle' | 'search' | 'activity' | 'settings';
   effect: { type: 'dialog'; entry: string };
@@ -47,6 +50,7 @@ export interface PluginUIAction {
 
 export interface PluginUIEntriesResult {
   pluginUIEntries: {
+    groupLeaderboardRevision: string;
     pages: PluginUIPage[];
     actions: PluginUIAction[];
   };
@@ -54,27 +58,35 @@ export interface PluginUIEntriesResult {
 
 export interface PluginUISession {
   token: string;
+  serverTime: string;
   config: Record<string, unknown>;
   canWriteKV: boolean;
 }
 
-export function usePluginUIEntries() {
+export function usePluginUIEntries(enabled = true) {
   return useQuery({
     queryKey: ['pluginUIEntries'],
+    enabled,
     queryFn: ({ signal }) => graphqlRequest<PluginUIEntriesResult>(PLUGIN_UI_ENTRIES_QUERY, undefined, undefined, { signal }),
     staleTime: 30_000,
     gcTime: 5 * 60_000,
   });
 }
 
-export function createPluginUISession(pluginID: string, entry: string, signal?: AbortSignal) {
+export function createPluginUISession(
+  pluginID: string,
+  entry: string,
+  signal?: AbortSignal,
+  group?: { project: string; groupAction: Pick<PluginUIAction, 'key' | 'revision'> }
+) {
   return graphqlRequest<{ createPluginUISession: PluginUISession }>(
     CREATE_PLUGIN_UI_SESSION_MUTATION,
     {
       pluginID,
       entry,
+      groupAction: group?.groupAction,
     },
-    undefined,
+    group ? { 'X-Project-ID': group.project } : undefined,
     { signal }
   ).then((result) => result.createPluginUISession);
 }

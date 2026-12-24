@@ -12,6 +12,66 @@ const ui = await import(`data:text/javascript;base64,${Buffer.from(transpiled).t
 
 const origin = 'http://localhost:5173';
 
+test('批量弹窗只写本次所选的组，丢失响应时按当前值核对，关闭后停止读取', async () => {
+  const script = ts.transpileModule(readFileSync(join(dir, 'data/group-bridge.ts'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+    .replace("'@tanstack/react-query'", JSON.stringify(import.meta.resolve('@tanstack/react-query')))
+    .replace("import { graphqlRequest, GraphQLRequestError } from '@/gql/graphql';",
+      'export class GraphQLRequestError extends Error {} export let graphqlRequest; export const setRequest = fn => { graphqlRequest = fn; };');
+  const { openGroupBridge, setRequest, GraphQLRequestError } = await import(`data:text/javascript;base64,${Buffer.from(script).toString('base64')}`);
+  const target = { pluginID: 'fixture', key: 'reference', revision: 'rev' };
+  const calls = [];
+  const saved = [];
+  const ids = Array.from({ length: 101 }, (_, i) => i + 1);
+  const session = new AbortController();
+  const open = () => openGroupBridge('project-a', target, ids, session.signal, result => saved.push(...result));
+  setRequest(async (_, args, headers, init) => {
+    assert.equal(headers['X-Project-ID'], 'project-a');
+    assert.equal(args.revision, 'rev');
+    calls.push(args);
+    if (args.changes) {
+      assert.notEqual(init.signal, session.signal);
+      throw new GraphQLRequestError('lost response');
+    }
+    const reread = calls.length > 2;
+    return {
+      meta: { currencyCode: 'USD', currencyDisplayDecimals: 4, timezone: 'UTC' },
+      pluginGroupConfigs: args.ids.map(groupID => ({
+        groupID, version: reread ? '2' : '1', status: 'ok', value: reread ? { a: 1, b: 2 } : null,
+      })),
+    };
+  });
+  const bridge = await open();
+  assert.deepEqual(calls.map(c => c.ids.length), [100, 1]);
+  assert.equal(bridge.context.groups.length, 101);
+  assert.equal(bridge.context.currencyDisplayDecimals, 4);
+  assert.deepEqual(bridge.groupAction, { key: target.key, revision: target.revision });
+  const change = groupID => ({ groupID, version: '1', value: { b: 2, a: 1 } });
+  const save = (...changes) => bridge.save({ changes }, session.signal);
+  await assert.rejects(save(change(102)), /selection/);
+  await assert.rejects(save(change(1), change(1)), /selection/);
+  const result = await save(change(101), { ...change(2), value: { a: 4 } });
+  assert.deepEqual(result.map(row => row.status), ['saved', 'unknown']);
+  assert.deepEqual(saved, [101]);
+  await assert.rejects(save(change(101)), /selection/);
+  assert.equal(calls.filter(c => c.changes).length, 1);
+  setRequest(async () => { throw Object.assign(new GraphQLRequestError('denied'), { status: 403 }); });
+  assert.deepEqual((await save(change(3)))[0], { groupID: 3, status: 'failed', error: 'FORBIDDEN' });
+  for (const code of ['GROUP_PREVIEW_EXPIRED', 'GROUP_ACCESS_UNAVAILABLE', 'GROUP_ACTION_CHANGED']) {
+    setRequest(async () => { throw Object.assign(new GraphQLRequestError('denied'), { extensions: { code } }); });
+    assert.deepEqual((await save(change(3)))[0], { groupID: 3, status: 'failed', error: code });
+  }
+  let batches = 0;
+  setRequest(async () => {
+    batches++;
+    session.abort();
+    return { pluginGroupConfigs: [] };
+  });
+  await assert.rejects(open(), { name: 'AbortError' });
+  assert.equal(batches, 1);
+});
+
 test('string titles stay unchanged and object titles follow language, en, then key', () => {
   assert.equal(ui.resolvePluginTitle('Overview', 'zh', 'main'), 'Overview');
   assert.equal(ui.resolvePluginTitle('Overview', 'en', 'main'), 'Overview');

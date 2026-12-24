@@ -57,12 +57,18 @@ func ValidateExports(manifest *objects.PluginManifest, exports map[string]Export
 		if !exported.Function {
 			return fmt.Errorf("plugin.js export %s must be a function", name)
 		}
+		if name == "groupReport" && exported.Async {
+			return errors.New("groupReport must be synchronous")
+		}
 	}
 	return nil
 }
 
 func requiredExports(manifest *objects.PluginManifest) []string {
 	required := make([]string, 0, 3)
+	if manifest.UI != nil && manifest.UI.GroupReport != nil {
+		required = append(required, "groupReport")
+	}
 	if len(manifest.Events) > 0 {
 		required = append(required, "onEvent")
 	}

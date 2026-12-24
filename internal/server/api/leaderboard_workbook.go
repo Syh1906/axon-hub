@@ -94,6 +94,13 @@ func createRankingWorkbook(ctx context.Context, result *biz.ConsumptionResult, i
 	}
 	meta := [][]any{{l.Scope}, {period + " · " + result.Timezone + " · " + result.CurrencyCode}, {l.label("统计时间", "Snapshot time") + " · " + result.ResolvedAt.In(loc).Format(time.DateTime)}}
 
+	if in.report != nil {
+		for _, b := range in.report.Blocks {
+			if len(b.Fields) > 0 {
+				meta = append(meta, []any{b.PluginID + " · " + b.Version})
+			}
+		}
+	}
 	main, err := openRankingSheet(f, summary, false, in, meta, header)
 	if err != nil {
 		return nil, err
@@ -136,6 +143,22 @@ func createRankingWorkbook(ctx context.Context, result *biz.ConsumptionResult, i
 					number /= 10000
 				}
 				row[pos+i] = excelize.Cell{StyleID: styles[i], Value: number}
+			}
+		}
+		if in.report != nil && s == main {
+			pos += len(l.Columns)
+			for _, b := range in.report.Blocks {
+				if len(b.Fields) == 0 {
+					continue
+				}
+				for j, field := range b.Fields {
+					value := b.Rows[rank-1][j]
+					if value != nil && field.Type == "money" {
+						value = excelize.Cell{StyleID: formats[exportNumberFormat("totalCost", l.Decimals)], Value: value}
+					}
+					row[pos] = value
+					pos++
+				}
 			}
 		}
 		return s.append(row)
@@ -195,6 +218,13 @@ func openRankingSheet(f *excelize.File, name string, detail bool, in leaderboard
 	}
 	for _, c := range l.Columns {
 		titles = append(titles, c.Title)
+	}
+	if !detail && in.report != nil {
+		for _, b := range in.report.Blocks {
+			for _, field := range b.Fields {
+				titles = append(titles, field.Title.Localize(l.Locale))
+			}
+		}
 	}
 	if err = w.SetColWidth(1, len(titles), 20); err != nil {
 		return nil, err

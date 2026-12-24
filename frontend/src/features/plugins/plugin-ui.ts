@@ -1,6 +1,12 @@
 export const PLUGIN_UI_PROTOCOL = 'axonhub.plugin-ui';
 export const PLUGIN_UI_VERSION = 1;
 
+// Self-hosted HTTP sites also support getRandomValues.
+export function pluginSessionId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 const BRIDGE_MESSAGES = {
   INVALID_ARGUMENT: 'Invalid argument',
   NOT_READY: 'Not ready',

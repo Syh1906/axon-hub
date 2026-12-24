@@ -1308,6 +1308,15 @@ models:
   PluginUIPage:
     model:
       - github.com/looplj/axonhub/internal/server/plugin.UIPage
+  PluginGroupConfig:
+    model:
+      - github.com/looplj/axonhub/internal/server/plugin.GroupConfig
+  PluginGroupActionInput:
+    model:
+      - github.com/looplj/axonhub/internal/server/plugin.GroupAction
+  PluginGroupChangeInput:
+    model:
+      - github.com/looplj/axonhub/internal/server/plugin.GroupChange
   PluginUIAction:
     model:
       - github.com/looplj/axonhub/internal/server/plugin.UIAction

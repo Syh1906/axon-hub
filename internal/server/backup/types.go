@@ -71,6 +71,8 @@ type BackupAPIKey struct {
 }
 
 type BackupAPIKeyGroup struct {
+	SourceGroupID          int                 `json:"source_group_id,omitempty"`
+	SourceProjectID        int                 `json:"source_project_id,omitempty"`
 	GlobalRate             *decimal.Decimal    `json:"global_rate,omitempty"`
 	ChannelRates           []BackupChannelRate `json:"channel_rates"`
 	ProjectName            string              `json:"project_name"`

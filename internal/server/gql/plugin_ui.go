@@ -3,15 +3,40 @@ package gql
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
+	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/pkg/xerrors"
 	"github.com/looplj/axonhub/internal/scopes"
 	"github.com/looplj/axonhub/internal/server/plugin"
 )
+
+func (r *Resolver) editablePluginGroups(ctx context.Context, id, action, revision string) (plugin.GroupAction, error) {
+	if _, err := loggedInPluginUser(ctx); err != nil {
+		return plugin.GroupAction{}, err
+	}
+	project, err := r.apiKeyService.EditableGroupProject(contexts.WithPrimaryRead(ctx))
+	if err != nil {
+		return plugin.GroupAction{}, xerrors.NewCodedError("GROUP_ACCESS_UNAVAILABLE", "cannot verify group editing access").WithCause(err)
+	}
+	return plugin.GroupAction{ProjectID: project, PluginID: id, Key: action, Revision: revision}, nil
+}
+
+func (r *Resolver) pluginGroupSummary(ctx context.Context, groupRef int) (objects.JSONRawMessage, error) {
+	if _, err := loggedInPluginUser(ctx); err != nil {
+		return nil, err
+	}
+	if groupRef <= 0 || r.pluginManager.GroupCatalogRevision(objects.GroupSummarySlot) == "" {
+		return nil, nil
+	}
+	result, err := r.apiKeyService.ManagedGroupMonth(ctx, r.consumptionService, groupRef)
+	if err != nil {
+		return nil, err
+	}
+	return r.pluginManager.GroupReportJSON(ctx, objects.GroupSummarySlot, result), nil
+}
 
 func (r *Resolver) pluginUIEntries(ctx context.Context) (*plugin.UIEntries, error) {
 	if _, err := loggedInPluginUser(ctx); err != nil {
@@ -24,7 +49,7 @@ func (r *Resolver) pluginUIEntries(ctx context.Context) (*plugin.UIEntries, erro
 	return manager.UIEntries(), nil
 }
 
-func (r *Resolver) createPluginUISession(ctx context.Context, pluginID, entry string) (*plugin.UISession, error) {
+func (r *Resolver) createPluginUISession(ctx context.Context, pluginID, entry string, groupAction *plugin.GroupAction) (*plugin.UISession, error) {
 	user, err := loggedInPluginUser(ctx)
 	if err != nil {
 		return nil, err
@@ -44,15 +69,14 @@ func (r *Resolver) createPluginUISession(ctx context.Context, pluginID, entry st
 	if err != nil || secret == "" {
 		return nil, errors.New("plugin ui secret is unavailable")
 	}
-	token, err := manager.IssueUIToken(secret, pluginID, entry, user.ID, time.Now())
-	if err != nil {
-		return nil, err
+	if groupAction != nil {
+		target, err := r.editablePluginGroups(ctx, pluginID, groupAction.Key, groupAction.Revision)
+		if err != nil {
+			return nil, err
+		}
+		groupAction = &target
 	}
-	return &plugin.UISession{
-		Token:      token,
-		Config:     manager.MaskedUIConfig(pluginID),
-		CanWriteKV: canWriteKV,
-	}, nil
+	return manager.NewUISession(ctx, secret, pluginID, entry, user.ID, canWriteKV, groupAction)
 }
 
 func loggedInPluginUser(ctx context.Context) (*ent.User, error) {

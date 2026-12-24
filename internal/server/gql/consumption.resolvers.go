@@ -9,12 +9,25 @@ import (
 	"context"
 	"time"
 
+	"github.com/99designs/gqlgen/graphql"
+	"github.com/looplj/axonhub/internal/authz"
+	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
+	"github.com/looplj/axonhub/internal/server/plugin"
 )
 
 // ConsumptionRankedPage is the resolver for the consumptionRankedPage field.
 func (r *queryResolver) ConsumptionRankedPage(ctx context.Context, input biz.ConsumptionFilter, projectUsage bool, offset int, revision *string, sort *string, descending bool, providerMatches []string, asOf *time.Time) (*biz.ConsumptionRankedPage, error) {
-	return r.consumptionService.RankedPage(ctx, consumptionFields(ctx, input), projectUsage, offset, revision, sort, descending, providerMatches, asOf)
+	page, err := r.consumptionService.RankedPage(ctx, consumptionFields(ctx, input), projectUsage, offset, revision, sort, descending, providerMatches, asOf)
+	if err == nil && !projectUsage && page.Result != nil && plugin.IsGroupMonth(input, page.Result) && authz.RequireDirectUser(ctx) == nil {
+		for _, field := range graphql.CollectFieldsCtx(ctx, nil) {
+			if field.Name == "groupReport" {
+				page.GroupReport = r.pluginManager.GroupReportJSON(ctx, objects.GroupColumnsSlot, page.Result)
+				break
+			}
+		}
+	}
+	return page, err
 }
 
 // ConsumptionSlices is the resolver for the consumptionSlices field.

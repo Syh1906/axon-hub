@@ -1113,14 +1113,15 @@ type ComplexityRoot struct {
 	}
 
 	ConsumptionRankedPage struct {
-		NextOffset func(childComplexity int) int
-		Pending    func(childComplexity int) int
-		ReadyDays  func(childComplexity int) int
-		Refreshing func(childComplexity int) int
-		ResolvedAt func(childComplexity int) int
-		Result     func(childComplexity int) int
-		TotalCount func(childComplexity int) int
-		TotalDays  func(childComplexity int) int
+		GroupReport func(childComplexity int) int
+		NextOffset  func(childComplexity int) int
+		Pending     func(childComplexity int) int
+		ReadyDays   func(childComplexity int) int
+		Refreshing  func(childComplexity int) int
+		ResolvedAt  func(childComplexity int) int
+		Result      func(childComplexity int) int
+		TotalCount  func(childComplexity int) int
+		TotalDays   func(childComplexity int) int
 	}
 
 	ConsumptionResult struct {
@@ -1803,7 +1804,7 @@ type ComplexityRoot struct {
 		CreateChannelOverrideTemplate         func(childComplexity int, input ent.CreateChannelOverrideTemplateInput) int
 		CreateDataStorage                     func(childComplexity int, input ent.CreateDataStorageInput) int
 		CreateModel                           func(childComplexity int, input ent.CreateModelInput) int
-		CreatePluginUISession                 func(childComplexity int, pluginID string, entry string) int
+		CreatePluginUISession                 func(childComplexity int, pluginID string, entry string, groupAction *plugin.GroupAction) int
 		CreateProject                         func(childComplexity int, input ent.CreateProjectInput) int
 		CreatePrompt                          func(childComplexity int, input ent.CreatePromptInput) int
 		CreatePromptProtectionRule            func(childComplexity int, input ent.CreatePromptProtectionRuleInput) int
@@ -1858,6 +1859,7 @@ type ComplexityRoot struct {
 		SaveChannelModelPrices                func(childComplexity int, channelID objects.GUID, input []*biz.SaveChannelModelPriceInput, multiplier *decimal.Decimal, serviceTierBilling *objects.ServiceTierSettings, cacheWriteBilling *objects.CacheWriteBilling) int
 		SaveChannelUpstreamAccount            func(childComplexity int, channelID objects.GUID, input objects.SaveChannelUpstreamAccountInput) int
 		SaveKeyChannelRates                   func(childComplexity int, keyID *int, groupID *int, revision string, rules []*objects.KeyChannelRate, globalRate *objects.KeyGlobalRateInput) int
+		SavePluginGroupConfigs                func(childComplexity int, pluginID string, action string, revision string, changes []*plugin.GroupChange, validUntil *time.Time) int
 		SaveProxyPreset                       func(childComplexity int, input biz.ProxyPreset) int
 		SaveReplyRules                        func(childComplexity int, channelID *objects.GUID, config objects.JSONRawMessage) int
 		SetChannelKeySessionReuse             func(childComplexity int, channelID objects.GUID, enabled bool) int
@@ -2054,6 +2056,7 @@ type ComplexityRoot struct {
 		GrantedNetwork      func(childComplexity int) int
 		GrantedPermissions  func(childComplexity int) int
 		ID                  func(childComplexity int) int
+		ManifestGroupAccess func(childComplexity int) int
 		ManifestHooks       func(childComplexity int) int
 		ManifestNetwork     func(childComplexity int) int
 		ManifestPermissions func(childComplexity int) int
@@ -2076,6 +2079,14 @@ type ComplexityRoot struct {
 		Required    func(childComplexity int) int
 		Title       func(childComplexity int) int
 		Type        func(childComplexity int) int
+	}
+
+	PluginGroupConfig struct {
+		GroupID func(childComplexity int) int
+		Name    func(childComplexity int) int
+		Status  func(childComplexity int) int
+		Value   func(childComplexity int) int
+		Version func(childComplexity int) int
 	}
 
 	PluginInstallResult struct {
@@ -2132,13 +2143,14 @@ type ComplexityRoot struct {
 	}
 
 	PluginUIAction struct {
-		Effect   func(childComplexity int) int
-		Icon     func(childComplexity int) int
-		Key      func(childComplexity int) int
-		PluginID func(childComplexity int) int
-		Revision func(childComplexity int) int
-		Slot     func(childComplexity int) int
-		Title    func(childComplexity int) int
+		Effect        func(childComplexity int) int
+		Icon          func(childComplexity int) int
+		Key           func(childComplexity int) int
+		PluginID      func(childComplexity int) int
+		Revision      func(childComplexity int) int
+		Slot          func(childComplexity int) int
+		SupportsBatch func(childComplexity int) int
+		Title         func(childComplexity int) int
 	}
 
 	PluginUIActionEffect struct {
@@ -2147,8 +2159,9 @@ type ComplexityRoot struct {
 	}
 
 	PluginUIEntries struct {
-		Actions func(childComplexity int) int
-		Pages   func(childComplexity int) int
+		Actions                  func(childComplexity int) int
+		GroupLeaderboardRevision func(childComplexity int) int
+		Pages                    func(childComplexity int) int
 	}
 
 	PluginUIPage struct {
@@ -2161,6 +2174,7 @@ type ComplexityRoot struct {
 	PluginUISession struct {
 		CanWriteKV func(childComplexity int) int
 		Config     func(childComplexity int) int
+		ServerTime func(childComplexity int) int
 		Token      func(childComplexity int) int
 	}
 
@@ -2491,6 +2505,8 @@ type ComplexityRoot struct {
 		OnboardingInfo                  func(childComplexity int) int
 		PassThroughSettings             func(childComplexity int) int
 		PluginCountersArePerInstance    func(childComplexity int) int
+		PluginGroupConfigs              func(childComplexity int, pluginID string, action string, revision string, groupIDs []int) int
+		PluginGroupSummary              func(childComplexity int, groupRef int) int
 		PluginKVList                    func(childComplexity int, namespace *string, prefix *string, first *int, after *string) int
 		PluginKv                        func(childComplexity int, namespace *string, key string) int
 		PluginMarket                    func(childComplexity int) int
@@ -3014,6 +3030,7 @@ type ComplexityRoot struct {
 		CurrencyCode            func(childComplexity int) int
 		CurrencyDisplayDecimals func(childComplexity int) int
 		GroupName               func(childComplexity int) int
+		HasPluginSummary        func(childComplexity int) int
 		MaxRangeDays            func(childComplexity int) int
 		Timezone                func(childComplexity int) int
 	}
@@ -4005,7 +4022,8 @@ type MutationResolver interface {
 	DeletePlugin(ctx context.Context, id objects.GUID) (bool, error)
 	SetPluginKv(ctx context.Context, namespace *string, key string, value string, ttlSeconds *int) (*plugin.KVEntry, error)
 	DeletePluginKv(ctx context.Context, namespace *string, key string) (bool, error)
-	CreatePluginUISession(ctx context.Context, pluginID string, entry string) (*plugin.UISession, error)
+	CreatePluginUISession(ctx context.Context, pluginID string, entry string, groupAction *plugin.GroupAction) (*plugin.UISession, error)
+	SavePluginGroupConfigs(ctx context.Context, pluginID string, action string, revision string, changes []*plugin.GroupChange, validUntil *time.Time) ([]*plugin.GroupConfig, error)
 }
 type OIDCIdentityResolver interface {
 	ID(ctx context.Context, obj *ent.OIDCIdentity) (*objects.GUID, error)
@@ -4176,6 +4194,8 @@ type QueryResolver interface {
 	PluginMarket(ctx context.Context) ([]*plugin.MarketEntry, error)
 	PluginKv(ctx context.Context, namespace *string, key string) (*plugin.KVEntry, error)
 	PluginKVList(ctx context.Context, namespace *string, prefix *string, first *int, after *string) (*plugin.KVPage, error)
+	PluginGroupConfigs(ctx context.Context, pluginID string, action string, revision string, groupIDs []int) ([]*plugin.GroupConfig, error)
+	PluginGroupSummary(ctx context.Context, groupRef int) (objects.JSONRawMessage, error)
 	PluginUIEntries(ctx context.Context) (*plugin.UIEntries, error)
 }
 type RequestResolver interface {
@@ -8459,6 +8479,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.complexity.ConsumptionProject.Name(childComplexity), true
 
+	case "ConsumptionRankedPage.groupReport":
+		if e.complexity.ConsumptionRankedPage.GroupReport == nil {
+			break
+		}
+
+		return e.complexity.ConsumptionRankedPage.GroupReport(childComplexity), true
 	case "ConsumptionRankedPage.nextOffset":
 		if e.complexity.ConsumptionRankedPage.NextOffset == nil {
 			break
@@ -11428,7 +11454,7 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			return 0, false
 		}
 
-		return e.complexity.Mutation.CreatePluginUISession(childComplexity, args["pluginID"].(string), args["entry"].(string)), true
+		return e.complexity.Mutation.CreatePluginUISession(childComplexity, args["pluginID"].(string), args["entry"].(string), args["groupAction"].(*plugin.GroupAction)), true
 	case "Mutation.createProject":
 		if e.complexity.Mutation.CreateProject == nil {
 			break
@@ -12013,6 +12039,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Mutation.SaveKeyChannelRates(childComplexity, args["keyID"].(*int), args["groupID"].(*int), args["revision"].(string), args["rules"].([]*objects.KeyChannelRate), args["globalRate"].(*objects.KeyGlobalRateInput)), true
+	case "Mutation.savePluginGroupConfigs":
+		if e.complexity.Mutation.SavePluginGroupConfigs == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_savePluginGroupConfigs_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.complexity.Mutation.SavePluginGroupConfigs(childComplexity, args["pluginID"].(string), args["action"].(string), args["revision"].(string), args["changes"].([]*plugin.GroupChange), args["validUntil"].(*time.Time)), true
 	case "Mutation.saveProxyPreset":
 		if e.complexity.Mutation.SaveProxyPreset == nil {
 			break
@@ -13277,6 +13314,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Plugin.ID(childComplexity), true
+	case "Plugin.manifestGroupAccess":
+		if e.complexity.Plugin.ManifestGroupAccess == nil {
+			break
+		}
+
+		return e.complexity.Plugin.ManifestGroupAccess(childComplexity), true
 	case "Plugin.manifestHooks":
 		if e.complexity.Plugin.ManifestHooks == nil {
 			break
@@ -13392,6 +13435,37 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.PluginConfigField.Type(childComplexity), true
+
+	case "PluginGroupConfig.groupID":
+		if e.complexity.PluginGroupConfig.GroupID == nil {
+			break
+		}
+
+		return e.complexity.PluginGroupConfig.GroupID(childComplexity), true
+	case "PluginGroupConfig.name":
+		if e.complexity.PluginGroupConfig.Name == nil {
+			break
+		}
+
+		return e.complexity.PluginGroupConfig.Name(childComplexity), true
+	case "PluginGroupConfig.status":
+		if e.complexity.PluginGroupConfig.Status == nil {
+			break
+		}
+
+		return e.complexity.PluginGroupConfig.Status(childComplexity), true
+	case "PluginGroupConfig.value":
+		if e.complexity.PluginGroupConfig.Value == nil {
+			break
+		}
+
+		return e.complexity.PluginGroupConfig.Value(childComplexity), true
+	case "PluginGroupConfig.version":
+		if e.complexity.PluginGroupConfig.Version == nil {
+			break
+		}
+
+		return e.complexity.PluginGroupConfig.Version(childComplexity), true
 
 	case "PluginInstallResult.plugin":
 		if e.complexity.PluginInstallResult.Plugin == nil {
@@ -13611,6 +13685,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.PluginUIAction.Slot(childComplexity), true
+	case "PluginUIAction.supportsBatch":
+		if e.complexity.PluginUIAction.SupportsBatch == nil {
+			break
+		}
+
+		return e.complexity.PluginUIAction.SupportsBatch(childComplexity), true
 	case "PluginUIAction.title":
 		if e.complexity.PluginUIAction.Title == nil {
 			break
@@ -13637,6 +13717,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.PluginUIEntries.Actions(childComplexity), true
+	case "PluginUIEntries.groupLeaderboardRevision":
+		if e.complexity.PluginUIEntries.GroupLeaderboardRevision == nil {
+			break
+		}
+
+		return e.complexity.PluginUIEntries.GroupLeaderboardRevision(childComplexity), true
 	case "PluginUIEntries.pages":
 		if e.complexity.PluginUIEntries.Pages == nil {
 			break
@@ -13681,6 +13767,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.PluginUISession.Config(childComplexity), true
+	case "PluginUISession.serverTime":
+		if e.complexity.PluginUISession.ServerTime == nil {
+			break
+		}
+
+		return e.complexity.PluginUISession.ServerTime(childComplexity), true
 	case "PluginUISession.token":
 		if e.complexity.PluginUISession.Token == nil {
 			break
@@ -15366,6 +15458,28 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Query.PluginCountersArePerInstance(childComplexity), true
+	case "Query.pluginGroupConfigs":
+		if e.complexity.Query.PluginGroupConfigs == nil {
+			break
+		}
+
+		args, err := ec.field_Query_pluginGroupConfigs_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.complexity.Query.PluginGroupConfigs(childComplexity, args["pluginID"].(string), args["action"].(string), args["revision"].(string), args["groupIDs"].([]int)), true
+	case "Query.pluginGroupSummary":
+		if e.complexity.Query.PluginGroupSummary == nil {
+			break
+		}
+
+		args, err := ec.field_Query_pluginGroupSummary_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.complexity.Query.PluginGroupSummary(childComplexity, args["groupRef"].(int)), true
 	case "Query.pluginKVList":
 		if e.complexity.Query.PluginKVList == nil {
 			break
@@ -17871,6 +17985,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.SelfUsageMeta.GroupName(childComplexity), true
+	case "SelfUsageMeta.hasPluginSummary":
+		if e.complexity.SelfUsageMeta.HasPluginSummary == nil {
+			break
+		}
+
+		return e.complexity.SelfUsageMeta.HasPluginSummary(childComplexity), true
 	case "SelfUsageMeta.maxRangeDays":
 		if e.complexity.SelfUsageMeta.MaxRangeDays == nil {
 			break
@@ -21057,6 +21177,8 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputOverrideMatchInput,
 		ec.unmarshalInputOverrideOperationInput,
 		ec.unmarshalInputOverrideWhenInput,
+		ec.unmarshalInputPluginGroupActionInput,
+		ec.unmarshalInputPluginGroupChangeInput,
 		ec.unmarshalInputPriceOverrideInput,
 		ec.unmarshalInputPriceScheduleInput,
 		ec.unmarshalInputPriceTierInput,
@@ -22088,6 +22210,11 @@ func (ec *executionContext) field_Mutation_createPluginUISession_args(ctx contex
 		return nil, err
 	}
 	args["entry"] = arg1
+	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "groupAction", ec.unmarshalOPluginGroupActionInput2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐGroupAction)
+	if err != nil {
+		return nil, err
+	}
+	args["groupAction"] = arg2
 	return args, nil
 }
 
@@ -22845,6 +22972,37 @@ func (ec *executionContext) field_Mutation_saveKeyChannelRates_args(ctx context.
 		return nil, err
 	}
 	args["globalRate"] = arg4
+	return args, nil
+}
+
+func (ec *executionContext) field_Mutation_savePluginGroupConfigs_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "pluginID", ec.unmarshalNString2string)
+	if err != nil {
+		return nil, err
+	}
+	args["pluginID"] = arg0
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "action", ec.unmarshalNString2string)
+	if err != nil {
+		return nil, err
+	}
+	args["action"] = arg1
+	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "revision", ec.unmarshalNString2string)
+	if err != nil {
+		return nil, err
+	}
+	args["revision"] = arg2
+	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "changes", ec.unmarshalNPluginGroupChangeInput2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐGroupChangeᚄ)
+	if err != nil {
+		return nil, err
+	}
+	args["changes"] = arg3
+	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "validUntil", ec.unmarshalOTime2ᚖtimeᚐTime)
+	if err != nil {
+		return nil, err
+	}
+	args["validUntil"] = arg4
 	return args, nil
 }
 
@@ -25148,6 +25306,43 @@ func (ec *executionContext) field_Query_oidcIdentities_args(ctx context.Context,
 		return nil, err
 	}
 	args["where"] = arg5
+	return args, nil
+}
+
+func (ec *executionContext) field_Query_pluginGroupConfigs_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "pluginID", ec.unmarshalNString2string)
+	if err != nil {
+		return nil, err
+	}
+	args["pluginID"] = arg0
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "action", ec.unmarshalNString2string)
+	if err != nil {
+		return nil, err
+	}
+	args["action"] = arg1
+	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "revision", ec.unmarshalNString2string)
+	if err != nil {
+		return nil, err
+	}
+	args["revision"] = arg2
+	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "groupIDs", ec.unmarshalNInt2ᚕintᚄ)
+	if err != nil {
+		return nil, err
+	}
+	args["groupIDs"] = arg3
+	return args, nil
+}
+
+func (ec *executionContext) field_Query_pluginGroupSummary_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "groupRef", ec.unmarshalNInt2int)
+	if err != nil {
+		return nil, err
+	}
+	args["groupRef"] = arg0
 	return args, nil
 }
 
@@ -48181,6 +48376,35 @@ func (ec *executionContext) fieldContext_ConsumptionProject_name(_ context.Conte
 	return fc, nil
 }
 
+func (ec *executionContext) _ConsumptionRankedPage_groupReport(ctx context.Context, field graphql.CollectedField, obj *biz.ConsumptionRankedPage) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ConsumptionRankedPage_groupReport,
+		func(ctx context.Context) (any, error) {
+			return obj.GroupReport, nil
+		},
+		nil,
+		ec.marshalOJSONRawMessage2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐJSONRawMessage,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ConsumptionRankedPage_groupReport(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ConsumptionRankedPage",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type JSONRawMessage does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _ConsumptionRankedPage_totalCount(ctx context.Context, field graphql.CollectedField, obj *biz.ConsumptionRankedPage) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -69774,6 +69998,8 @@ func (ec *executionContext) fieldContext_Mutation_enablePlugin(ctx context.Conte
 				return ec.fieldContext_Plugin_manifestNetwork(ctx, field)
 			case "manifestHooks":
 				return ec.fieldContext_Plugin_manifestHooks(ctx, field)
+			case "manifestGroupAccess":
+				return ec.fieldContext_Plugin_manifestGroupAccess(ctx, field)
 			case "configFields":
 				return ec.fieldContext_Plugin_configFields(ctx, field)
 			case "config":
@@ -69851,6 +70077,8 @@ func (ec *executionContext) fieldContext_Mutation_disablePlugin(ctx context.Cont
 				return ec.fieldContext_Plugin_manifestNetwork(ctx, field)
 			case "manifestHooks":
 				return ec.fieldContext_Plugin_manifestHooks(ctx, field)
+			case "manifestGroupAccess":
+				return ec.fieldContext_Plugin_manifestGroupAccess(ctx, field)
 			case "configFields":
 				return ec.fieldContext_Plugin_configFields(ctx, field)
 			case "config":
@@ -69928,6 +70156,8 @@ func (ec *executionContext) fieldContext_Mutation_updatePluginSettings(ctx conte
 				return ec.fieldContext_Plugin_manifestNetwork(ctx, field)
 			case "manifestHooks":
 				return ec.fieldContext_Plugin_manifestHooks(ctx, field)
+			case "manifestGroupAccess":
+				return ec.fieldContext_Plugin_manifestGroupAccess(ctx, field)
 			case "configFields":
 				return ec.fieldContext_Plugin_configFields(ctx, field)
 			case "config":
@@ -70097,7 +70327,7 @@ func (ec *executionContext) _Mutation_createPluginUISession(ctx context.Context,
 		ec.fieldContext_Mutation_createPluginUISession,
 		func(ctx context.Context) (any, error) {
 			fc := graphql.GetFieldContext(ctx)
-			return ec.resolvers.Mutation().CreatePluginUISession(ctx, fc.Args["pluginID"].(string), fc.Args["entry"].(string))
+			return ec.resolvers.Mutation().CreatePluginUISession(ctx, fc.Args["pluginID"].(string), fc.Args["entry"].(string), fc.Args["groupAction"].(*plugin.GroupAction))
 		},
 		nil,
 		ec.marshalNPluginUISession2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐUISession,
@@ -70116,6 +70346,8 @@ func (ec *executionContext) fieldContext_Mutation_createPluginUISession(ctx cont
 			switch field.Name {
 			case "token":
 				return ec.fieldContext_PluginUISession_token(ctx, field)
+			case "serverTime":
+				return ec.fieldContext_PluginUISession_serverTime(ctx, field)
 			case "config":
 				return ec.fieldContext_PluginUISession_config(ctx, field)
 			case "canWriteKV":
@@ -70132,6 +70364,59 @@ func (ec *executionContext) fieldContext_Mutation_createPluginUISession(ctx cont
 	}()
 	ctx = graphql.WithFieldContext(ctx, fc)
 	if fc.Args, err = ec.field_Mutation_createPluginUISession_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Mutation_savePluginGroupConfigs(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Mutation_savePluginGroupConfigs,
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.resolvers.Mutation().SavePluginGroupConfigs(ctx, fc.Args["pluginID"].(string), fc.Args["action"].(string), fc.Args["revision"].(string), fc.Args["changes"].([]*plugin.GroupChange), fc.Args["validUntil"].(*time.Time))
+		},
+		nil,
+		ec.marshalNPluginGroupConfig2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐGroupConfigᚄ,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Mutation_savePluginGroupConfigs(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Mutation",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "groupID":
+				return ec.fieldContext_PluginGroupConfig_groupID(ctx, field)
+			case "name":
+				return ec.fieldContext_PluginGroupConfig_name(ctx, field)
+			case "version":
+				return ec.fieldContext_PluginGroupConfig_version(ctx, field)
+			case "value":
+				return ec.fieldContext_PluginGroupConfig_value(ctx, field)
+			case "status":
+				return ec.fieldContext_PluginGroupConfig_status(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type PluginGroupConfig", field.Name)
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_savePluginGroupConfigs_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
 		ec.Error(ctx, err)
 		return fc, err
 	}
@@ -72606,6 +72891,35 @@ func (ec *executionContext) fieldContext_Plugin_manifestHooks(_ context.Context,
 	return fc, nil
 }
 
+func (ec *executionContext) _Plugin_manifestGroupAccess(ctx context.Context, field graphql.CollectedField, obj *plugin.InstalledPlugin) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Plugin_manifestGroupAccess,
+		func(ctx context.Context) (any, error) {
+			return obj.ManifestGroupAccess, nil
+		},
+		nil,
+		ec.marshalNMap2map,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Plugin_manifestGroupAccess(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Plugin",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Map does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Plugin_configFields(ctx context.Context, field graphql.CollectedField, obj *plugin.InstalledPlugin) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -73034,6 +73348,151 @@ func (ec *executionContext) fieldContext_PluginConfigField_required(_ context.Co
 	return fc, nil
 }
 
+func (ec *executionContext) _PluginGroupConfig_groupID(ctx context.Context, field graphql.CollectedField, obj *plugin.GroupConfig) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PluginGroupConfig_groupID,
+		func(ctx context.Context) (any, error) {
+			return obj.GroupID, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PluginGroupConfig_groupID(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PluginGroupConfig",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PluginGroupConfig_name(ctx context.Context, field graphql.CollectedField, obj *plugin.GroupConfig) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PluginGroupConfig_name,
+		func(ctx context.Context) (any, error) {
+			return obj.Name, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PluginGroupConfig_name(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PluginGroupConfig",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PluginGroupConfig_version(ctx context.Context, field graphql.CollectedField, obj *plugin.GroupConfig) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PluginGroupConfig_version,
+		func(ctx context.Context) (any, error) {
+			return obj.Version, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PluginGroupConfig_version(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PluginGroupConfig",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PluginGroupConfig_value(ctx context.Context, field graphql.CollectedField, obj *plugin.GroupConfig) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PluginGroupConfig_value,
+		func(ctx context.Context) (any, error) {
+			return obj.Value, nil
+		},
+		nil,
+		ec.marshalOJSONRawMessage2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐJSONRawMessage,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_PluginGroupConfig_value(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PluginGroupConfig",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type JSONRawMessage does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PluginGroupConfig_status(ctx context.Context, field graphql.CollectedField, obj *plugin.GroupConfig) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PluginGroupConfig_status,
+		func(ctx context.Context) (any, error) {
+			return obj.Status, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PluginGroupConfig_status(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PluginGroupConfig",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _PluginInstallResult_plugin(ctx context.Context, field graphql.CollectedField, obj *plugin.InstallView) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -73084,6 +73543,8 @@ func (ec *executionContext) fieldContext_PluginInstallResult_plugin(_ context.Co
 				return ec.fieldContext_Plugin_manifestNetwork(ctx, field)
 			case "manifestHooks":
 				return ec.fieldContext_Plugin_manifestHooks(ctx, field)
+			case "manifestGroupAccess":
+				return ec.fieldContext_Plugin_manifestGroupAccess(ctx, field)
 			case "configFields":
 				return ec.fieldContext_Plugin_configFields(ctx, field)
 			case "config":
@@ -73953,6 +74414,35 @@ func (ec *executionContext) fieldContext_PluginRuntimeStatus_overriddenByPassThr
 	return fc, nil
 }
 
+func (ec *executionContext) _PluginUIAction_supportsBatch(ctx context.Context, field graphql.CollectedField, obj *plugin.UIAction) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PluginUIAction_supportsBatch,
+		func(ctx context.Context) (any, error) {
+			return obj.SupportsBatch, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PluginUIAction_supportsBatch(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PluginUIAction",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _PluginUIAction_pluginID(ctx context.Context, field graphql.CollectedField, obj *plugin.UIAction) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -74220,6 +74710,35 @@ func (ec *executionContext) fieldContext_PluginUIActionEffect_entry(_ context.Co
 	return fc, nil
 }
 
+func (ec *executionContext) _PluginUIEntries_groupLeaderboardRevision(ctx context.Context, field graphql.CollectedField, obj *plugin.UIEntries) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PluginUIEntries_groupLeaderboardRevision,
+		func(ctx context.Context) (any, error) {
+			return obj.GroupLeaderboardRevision, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PluginUIEntries_groupLeaderboardRevision(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PluginUIEntries",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _PluginUIEntries_pages(ctx context.Context, field graphql.CollectedField, obj *plugin.UIEntries) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -74283,6 +74802,8 @@ func (ec *executionContext) fieldContext_PluginUIEntries_actions(_ context.Conte
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "supportsBatch":
+				return ec.fieldContext_PluginUIAction_supportsBatch(ctx, field)
 			case "pluginID":
 				return ec.fieldContext_PluginUIAction_pluginID(ctx, field)
 			case "key":
@@ -74444,6 +74965,35 @@ func (ec *executionContext) fieldContext_PluginUISession_token(_ context.Context
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PluginUISession_serverTime(ctx context.Context, field graphql.CollectedField, obj *plugin.UISession) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PluginUISession_serverTime,
+		func(ctx context.Context) (any, error) {
+			return obj.ServerTime, nil
+		},
+		nil,
+		ec.marshalNTime2timeᚐTime,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PluginUISession_serverTime(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PluginUISession",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Time does not have child fields")
 		},
 	}
 	return fc, nil
@@ -84166,6 +84716,8 @@ func (ec *executionContext) fieldContext_Query_managedGroupUsageMeta(ctx context
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "hasPluginSummary":
+				return ec.fieldContext_SelfUsageMeta_hasPluginSummary(ctx, field)
 			case "groupName":
 				return ec.fieldContext_SelfUsageMeta_groupName(ctx, field)
 			case "apiKeyName":
@@ -84792,6 +85344,8 @@ func (ec *executionContext) fieldContext_Query_consumptionRankedPage(ctx context
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "groupReport":
+				return ec.fieldContext_ConsumptionRankedPage_groupReport(ctx, field)
 			case "totalCount":
 				return ec.fieldContext_ConsumptionRankedPage_totalCount(ctx, field)
 			case "readyDays":
@@ -85937,6 +86491,8 @@ func (ec *executionContext) fieldContext_Query_plugins(_ context.Context, field 
 				return ec.fieldContext_Plugin_manifestNetwork(ctx, field)
 			case "manifestHooks":
 				return ec.fieldContext_Plugin_manifestHooks(ctx, field)
+			case "manifestGroupAccess":
+				return ec.fieldContext_Plugin_manifestGroupAccess(ctx, field)
 			case "configFields":
 				return ec.fieldContext_Plugin_configFields(ctx, field)
 			case "config":
@@ -86171,6 +86727,100 @@ func (ec *executionContext) fieldContext_Query_pluginKVList(ctx context.Context,
 	return fc, nil
 }
 
+func (ec *executionContext) _Query_pluginGroupConfigs(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Query_pluginGroupConfigs,
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.resolvers.Query().PluginGroupConfigs(ctx, fc.Args["pluginID"].(string), fc.Args["action"].(string), fc.Args["revision"].(string), fc.Args["groupIDs"].([]int))
+		},
+		nil,
+		ec.marshalNPluginGroupConfig2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐGroupConfigᚄ,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Query_pluginGroupConfigs(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Query",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "groupID":
+				return ec.fieldContext_PluginGroupConfig_groupID(ctx, field)
+			case "name":
+				return ec.fieldContext_PluginGroupConfig_name(ctx, field)
+			case "version":
+				return ec.fieldContext_PluginGroupConfig_version(ctx, field)
+			case "value":
+				return ec.fieldContext_PluginGroupConfig_value(ctx, field)
+			case "status":
+				return ec.fieldContext_PluginGroupConfig_status(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type PluginGroupConfig", field.Name)
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Query_pluginGroupConfigs_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Query_pluginGroupSummary(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Query_pluginGroupSummary,
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.resolvers.Query().PluginGroupSummary(ctx, fc.Args["groupRef"].(int))
+		},
+		nil,
+		ec.marshalOJSONRawMessage2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐJSONRawMessage,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_Query_pluginGroupSummary(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Query",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type JSONRawMessage does not have child fields")
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Query_pluginGroupSummary_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Query_pluginUIEntries(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -86195,6 +86845,8 @@ func (ec *executionContext) fieldContext_Query_pluginUIEntries(_ context.Context
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "groupLeaderboardRevision":
+				return ec.fieldContext_PluginUIEntries_groupLeaderboardRevision(ctx, field)
 			case "pages":
 				return ec.fieldContext_PluginUIEntries_pages(ctx, field)
 			case "actions":
@@ -96547,6 +97199,35 @@ func (ec *executionContext) fieldContext_SelfUsageImageOutput_source(_ context.C
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _SelfUsageMeta_hasPluginSummary(ctx context.Context, field graphql.CollectedField, obj *biz.SelfUsageMeta) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_SelfUsageMeta_hasPluginSummary,
+		func(ctx context.Context) (any, error) {
+			return obj.HasPluginSummary, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_SelfUsageMeta_hasPluginSummary(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "SelfUsageMeta",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
 		},
 	}
 	return fc, nil
@@ -127997,6 +128678,81 @@ func (ec *executionContext) unmarshalInputOverrideWhenInput(ctx context.Context,
 	return it, nil
 }
 
+func (ec *executionContext) unmarshalInputPluginGroupActionInput(ctx context.Context, obj any) (plugin.GroupAction, error) {
+	var it plugin.GroupAction
+	asMap := map[string]any{}
+	for k, v := range obj.(map[string]any) {
+		asMap[k] = v
+	}
+
+	fieldsInOrder := [...]string{"key", "revision"}
+	for _, k := range fieldsInOrder {
+		v, ok := asMap[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "key":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("key"))
+			data, err := ec.unmarshalNString2string(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Key = data
+		case "revision":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("revision"))
+			data, err := ec.unmarshalNString2string(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Revision = data
+		}
+	}
+
+	return it, nil
+}
+
+func (ec *executionContext) unmarshalInputPluginGroupChangeInput(ctx context.Context, obj any) (plugin.GroupChange, error) {
+	var it plugin.GroupChange
+	asMap := map[string]any{}
+	for k, v := range obj.(map[string]any) {
+		asMap[k] = v
+	}
+
+	fieldsInOrder := [...]string{"groupID", "version", "value"}
+	for _, k := range fieldsInOrder {
+		v, ok := asMap[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "groupID":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("groupID"))
+			data, err := ec.unmarshalNInt2int(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.GroupID = data
+		case "version":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("version"))
+			data, err := ec.unmarshalNString2string(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Version = data
+		case "value":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("value"))
+			data, err := ec.unmarshalNJSONRawMessage2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐJSONRawMessage(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Value = data
+		}
+	}
+
+	return it, nil
+}
+
 func (ec *executionContext) unmarshalInputPriceOverrideInput(ctx context.Context, obj any) (objects.PriceOverride, error) {
 	var it objects.PriceOverride
 	asMap := map[string]any{}
@@ -153411,6 +154167,8 @@ func (ec *executionContext) _ConsumptionRankedPage(ctx context.Context, sel ast.
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("ConsumptionRankedPage")
+		case "groupReport":
+			out.Values[i] = ec._ConsumptionRankedPage_groupReport(ctx, field, obj)
 		case "totalCount":
 			out.Values[i] = ec._ConsumptionRankedPage_totalCount(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -159318,6 +160076,13 @@ func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "savePluginGroupConfigs":
+			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
+				return ec._Mutation_savePluginGroupConfigs(ctx, field)
+			})
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}
@@ -160259,6 +161024,11 @@ func (ec *executionContext) _Plugin(ctx context.Context, sel ast.SelectionSet, o
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "manifestGroupAccess":
+			out.Values[i] = ec._Plugin_manifestGroupAccess(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "configFields":
 			out.Values[i] = ec._Plugin_configFields(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -160354,6 +161124,62 @@ func (ec *executionContext) _PluginConfigField(ctx context.Context, sel ast.Sele
 			}
 		case "required":
 			out.Values[i] = ec._PluginConfigField_required(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
+var pluginGroupConfigImplementors = []string{"PluginGroupConfig"}
+
+func (ec *executionContext) _PluginGroupConfig(ctx context.Context, sel ast.SelectionSet, obj *plugin.GroupConfig) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, pluginGroupConfigImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("PluginGroupConfig")
+		case "groupID":
+			out.Values[i] = ec._PluginGroupConfig_groupID(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "name":
+			out.Values[i] = ec._PluginGroupConfig_name(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "version":
+			out.Values[i] = ec._PluginGroupConfig_version(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "value":
+			out.Values[i] = ec._PluginGroupConfig_value(ctx, field, obj)
+		case "status":
+			out.Values[i] = ec._PluginGroupConfig_status(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
@@ -160784,6 +161610,11 @@ func (ec *executionContext) _PluginUIAction(ctx context.Context, sel ast.Selecti
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("PluginUIAction")
+		case "supportsBatch":
+			out.Values[i] = ec._PluginUIAction_supportsBatch(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "pluginID":
 			out.Values[i] = ec._PluginUIAction_pluginID(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -160897,6 +161728,11 @@ func (ec *executionContext) _PluginUIEntries(ctx context.Context, sel ast.Select
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("PluginUIEntries")
+		case "groupLeaderboardRevision":
+			out.Values[i] = ec._PluginUIEntries_groupLeaderboardRevision(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "pages":
 			out.Values[i] = ec._PluginUIEntries_pages(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -160997,6 +161833,11 @@ func (ec *executionContext) _PluginUISession(ctx context.Context, sel ast.Select
 			out.Values[i] = graphql.MarshalString("PluginUISession")
 		case "token":
 			out.Values[i] = ec._PluginUISession_token(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "serverTime":
+			out.Values[i] = ec._PluginUISession_serverTime(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
@@ -166528,6 +167369,47 @@ func (ec *executionContext) _Query(ctx context.Context, sel ast.SelectionSet) gr
 			}
 
 			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return rrm(innerCtx) })
+		case "pluginGroupConfigs":
+			field := field
+
+			innerFunc := func(ctx context.Context, fs *graphql.FieldSet) (res graphql.Marshaler) {
+				defer func() {
+					if r := recover(); r != nil {
+						ec.Error(ctx, ec.Recover(ctx, r))
+					}
+				}()
+				res = ec._Query_pluginGroupConfigs(ctx, field)
+				if res == graphql.Null {
+					atomic.AddUint32(&fs.Invalids, 1)
+				}
+				return res
+			}
+
+			rrm := func(ctx context.Context) graphql.Marshaler {
+				return ec.OperationContext.RootResolverMiddleware(ctx,
+					func(ctx context.Context) graphql.Marshaler { return innerFunc(ctx, out) })
+			}
+
+			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return rrm(innerCtx) })
+		case "pluginGroupSummary":
+			field := field
+
+			innerFunc := func(ctx context.Context, _ *graphql.FieldSet) (res graphql.Marshaler) {
+				defer func() {
+					if r := recover(); r != nil {
+						ec.Error(ctx, ec.Recover(ctx, r))
+					}
+				}()
+				res = ec._Query_pluginGroupSummary(ctx, field)
+				return res
+			}
+
+			rrm := func(ctx context.Context) graphql.Marshaler {
+				return ec.OperationContext.RootResolverMiddleware(ctx,
+					func(ctx context.Context) graphql.Marshaler { return innerFunc(ctx, out) })
+			}
+
+			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return rrm(innerCtx) })
 		case "pluginUIEntries":
 			field := field
 
@@ -170810,6 +171692,11 @@ func (ec *executionContext) _SelfUsageMeta(ctx context.Context, sel ast.Selectio
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("SelfUsageMeta")
+		case "hasPluginSummary":
+			out.Values[i] = ec._SelfUsageMeta_hasPluginSummary(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "groupName":
 			out.Values[i] = ec._SelfUsageMeta_groupName(ctx, field, obj)
 		case "apiKeyName":
@@ -184159,6 +185046,80 @@ func (ec *executionContext) marshalNPluginConfigField2ᚕgithubᚗcomᚋlooplj�
 	return ret
 }
 
+func (ec *executionContext) unmarshalNPluginGroupChangeInput2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐGroupChangeᚄ(ctx context.Context, v any) ([]*plugin.GroupChange, error) {
+	var vSlice []any
+	vSlice = graphql.CoerceList(v)
+	var err error
+	res := make([]*plugin.GroupChange, len(vSlice))
+	for i := range vSlice {
+		ctx := graphql.WithPathContext(ctx, graphql.NewPathWithIndex(i))
+		res[i], err = ec.unmarshalNPluginGroupChangeInput2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐGroupChange(ctx, vSlice[i])
+		if err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
+}
+
+func (ec *executionContext) unmarshalNPluginGroupChangeInput2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐGroupChange(ctx context.Context, v any) (*plugin.GroupChange, error) {
+	res, err := ec.unmarshalInputPluginGroupChangeInput(ctx, v)
+	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalNPluginGroupConfig2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐGroupConfigᚄ(ctx context.Context, sel ast.SelectionSet, v []*plugin.GroupConfig) graphql.Marshaler {
+	ret := make(graphql.Array, len(v))
+	var wg sync.WaitGroup
+	isLen1 := len(v) == 1
+	if !isLen1 {
+		wg.Add(len(v))
+	}
+	for i := range v {
+		i := i
+		fc := &graphql.FieldContext{
+			Index:  &i,
+			Result: &v[i],
+		}
+		ctx := graphql.WithFieldContext(ctx, fc)
+		f := func(i int) {
+			defer func() {
+				if r := recover(); r != nil {
+					ec.Error(ctx, ec.Recover(ctx, r))
+					ret = nil
+				}
+			}()
+			if !isLen1 {
+				defer wg.Done()
+			}
+			ret[i] = ec.marshalNPluginGroupConfig2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐGroupConfig(ctx, sel, v[i])
+		}
+		if isLen1 {
+			f(i)
+		} else {
+			go f(i)
+		}
+
+	}
+	wg.Wait()
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
+}
+
+func (ec *executionContext) marshalNPluginGroupConfig2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐGroupConfig(ctx context.Context, sel ast.SelectionSet, v *plugin.GroupConfig) graphql.Marshaler {
+	if v == nil {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
+		}
+		return graphql.Null
+	}
+	return ec._PluginGroupConfig(ctx, sel, v)
+}
+
 func (ec *executionContext) marshalNPluginInstallResult2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐInstallView(ctx context.Context, sel ast.SelectionSet, v plugin.InstallView) graphql.Marshaler {
 	return ec._PluginInstallResult(ctx, sel, &v)
 }
@@ -192929,6 +193890,14 @@ func (ec *executionContext) marshalOPlugin2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋ
 		return graphql.Null
 	}
 	return ec._Plugin(ctx, sel, v)
+}
+
+func (ec *executionContext) unmarshalOPluginGroupActionInput2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐGroupAction(ctx context.Context, v any) (*plugin.GroupAction, error) {
+	if v == nil {
+		return nil, nil
+	}
+	res, err := ec.unmarshalInputPluginGroupActionInput(ctx, v)
+	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
 func (ec *executionContext) marshalOPluginKVEntry2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐKVEntry(ctx context.Context, sel ast.SelectionSet, v *plugin.KVEntry) graphql.Marshaler {

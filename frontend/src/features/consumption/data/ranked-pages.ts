@@ -6,9 +6,11 @@ import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/stores/authStore';
 import { modelResultSchema, resultSchema, type ConsumptionFilter, type ConsumptionMetrics, type ConsumptionResult } from './consumption';
 import { consumptionFreshTime, waitForSummary } from './consumption-slices';
+import { combineGroupReports, groupReportSchema, type GroupReport } from '@/features/plugins/data/group-report';
 
 export type RankSort = { key: keyof ConsumptionMetrics; direction: 'asc' | 'desc' } | null;
 type RankPage = {
+  groupReport?: GroupReport | null;
   totalCount: number;
   result: ConsumptionResult | null;
   nextOffset: number | null;
@@ -25,7 +27,8 @@ export function useRankedPages(
   view: 'usage' | 'leaderboard',
   currentProject: string | null,
   sort: RankSort,
-  enabled: boolean
+  enabled: boolean,
+  groupCatalog = ''
 ) {
   const { i18n } = useTranslation();
   const client = useQueryClient();
@@ -44,16 +47,17 @@ export function useRankedPages(
   }, [matchProvider, i18n, language]);
   const providers = useMemo(() => search ? providerLabels.filter(p => p.label.includes(search)).map(p => p.provider) : [], [providerLabels, search]);
   const scope = ['consumption', 'ranked', view, project, user?.id, user?.isOwner, user?.scopes, user?.projects, input, providers];
+  if (groupCatalog) scope.push(groupCatalog);
   const queryKey = [...scope, sort];
   const query = useInfiniteQuery<RankPage, Error, InfiniteData<RankPage>, readonly unknown[], Cursor>({
     queryKey,
-    meta: { channelLeaderboard: view === 'leaderboard' && input.dimension === 'CHANNEL' },
+    meta: { channelLeaderboard: view === 'leaderboard' && input.dimension === 'CHANNEL', groupReport: !!groupCatalog },
     // 同一份榜单换排序时保留表格和展开状态。项目、权限或筛选变化须等待对应结果。
     placeholderData: (previous, query) => query && hashKey(query.queryKey.slice(0, -1)) === hashKey(scope) ? previous : undefined,
     enabled: enabled && !!user && (view === 'leaderboard' || !!project),
     initialPageParam: { offset: 0 } as Cursor,
     queryFn: async ({ pageParam, signal }) => {
-      if (pageParam.offset > 0 && pageParam.revision && pageParam.asOf) {
+      if (!groupCatalog && pageParam.offset > 0 && pageParam.revision && pageParam.asOf) {
         // 首页已核对整榜版本。相同排序下，同一版本的后续页仍是原来的行和模型。
         const loaded = client.getQueryData<InfiniteData<RankPage, Cursor>>(queryKey);
         const index = loaded?.pageParams.findIndex((cursor) => cursor.offset === pageParam.offset && cursor.revision === pageParam.revision);
@@ -81,10 +85,12 @@ export function useRankedPages(
           : `entries { id name ${input.dimension === 'CHANNEL' ? 'channelRemark channelProvider channelTags duplicateName' : ''} metrics { ${metrics} } models { model metrics { ${metrics} } } }`;
       const document = `query RankedConsumption($input:ConsumptionFilter!, $usage:Boolean!, $offset:Int!, $revision:String, $sort:String, $desc:Boolean!, $providers:[String!], $asOf:Time) {
         consumptionRankedPage(input:$input,projectUsage:$usage,offset:$offset,revision:$revision,sort:$sort,descending:$desc,providerMatches:$providers,asOf:$asOf) {
+          ${groupCatalog ? 'groupReport' : ''}
           pending readyDays totalDays refreshing resolvedAt nextOffset totalCount result { revision resolvedAt generatedAt rangeStart rangeEnd timezone currencyCode ${entries} }
         }
       }`;
       const schema = z.object({
+        groupReport: groupReportSchema.nullish(),
         pending: z.boolean(),
         readyDays: z.number().int().nonnegative(),
         totalDays: z.number().int().nonnegative(),
@@ -165,9 +171,11 @@ export function useRankedPages(
     return { ...pages[0].result, resolvedAt: pages[0].resolvedAt, entries: pages.flatMap(page => page.result?.entries ?? []) };
   }, [query.data]);
   const first = query.data?.pages[0];
+  const groupReport = useMemo(() => groupCatalog && query.data?.pages[0]?.result
+    ? combineGroupReports(query.data.pages) : undefined, [groupCatalog, query.data]);
   const preparing = !!first && !first.result;
   return {
-    ...query, data, totalCount: first?.totalCount, providers,
+    ...query, data, groupReport, totalCount: first?.totalCount, providers,
     isLoading: query.isLoading || (preparing && !query.isError),
     preparation: preparing ? first : undefined,
     refreshing: first?.refreshing ?? false,

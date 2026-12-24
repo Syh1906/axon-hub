@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/ent"
+	"github.com/looplj/axonhub/internal/ent/apikeygroup"
 	entplugin "github.com/looplj/axonhub/internal/ent/plugin"
 	"github.com/looplj/axonhub/internal/ent/pluginstorage"
+	"github.com/looplj/axonhub/internal/ent/project"
+	"github.com/looplj/axonhub/internal/log"
 	runtimeplugin "github.com/looplj/axonhub/internal/server/plugin"
 )
 
@@ -93,6 +97,8 @@ func (svc *BackupService) restorePlugins(ctx context.Context, db *ent.Client, da
 			}
 			installed[source.ID] = target.ID
 		}
+		var references map[string]*BackupAPIKeyGroup
+		inactiveCounts := make(map[string]int)
 		for _, source := range data.PluginStorage {
 			if source == nil {
 				return struct{}{}, fmt.Errorf("invalid plugin storage in backup")
@@ -104,7 +110,43 @@ func (svc *BackupService) restorePlugins(ctx context.Context, db *ent.Client, da
 			if target == 0 {
 				continue
 			}
-			if err := db.PluginStorage.Create().SetInstallationID(target).SetNamespace(source.Namespace).SetKey(source.Key).
+			namespace, key := source.Namespace, source.Key
+			if namespace == runtimeplugin.GroupStorageNamespace && key != "revision" {
+				if references == nil {
+					references = map[string]*BackupAPIKeyGroup{}
+					for _, group := range data.APIKeyGroups {
+						if group == nil || group.SourceGroupID <= 0 || group.SourceProjectID <= 0 {
+							continue
+						}
+						id := runtimeplugin.GroupStorageKey(group.SourceProjectID, group.SourceGroupID)
+						if _, exists := references[id]; exists {
+							references[id] = nil
+						} else {
+							references[id] = group
+						}
+					}
+				}
+				mapped, err := restoredPluginGroupKey(hostCtx, db, references[key])
+				if err != nil {
+					return struct{}{}, err
+				}
+				if mapped == "" {
+					namespace = "@unmapped-key-group"
+					log.Warn(ctx, "plugin group configuration left inactive: missing or ambiguous project/group mapping", log.Int("installation_id", target), log.String("source_group", key))
+				} else {
+					key = mapped
+				}
+			}
+			if namespace == "@unmapped-key-group" {
+				// 同一编号可能来自多次恢复。保留每份配置，重新编号以免后缀逐次增长。
+				key, _, _ = strings.Cut(key, "#")
+				id := fmt.Sprintf("%d/%s", target, key)
+				inactiveCounts[id]++
+				if inactiveCounts[id] > 1 {
+					key = fmt.Sprintf("%s#%d", key, inactiveCounts[id])
+				}
+			}
+			if err := db.PluginStorage.Create().SetInstallationID(target).SetNamespace(namespace).SetKey(key).
 				SetValue(source.Value).SetNillableExpiresAt(source.ExpiresAt).Exec(hostCtx); err != nil {
 				return struct{}{}, err
 			}
@@ -112,4 +154,21 @@ func (svc *BackupService) restorePlugins(ctx context.Context, db *ent.Client, da
 		return struct{}{}, nil
 	})
 	return err
+}
+
+func restoredPluginGroupKey(ctx context.Context, db *ent.Client, source *BackupAPIKeyGroup) (string, error) {
+	if source == nil || source.ProjectName == "" || source.Name == "" {
+		return "", nil
+	}
+	group, err := db.APIKeyGroup.Query().Where(apikeygroup.HasProjectWith(project.NameEQ(source.ProjectName)), apikeygroup.NameEQ(source.Name)).WithProject().Only(ctx)
+	if ent.IsNotFound(err) || ent.IsNotSingular(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if group.Name != source.Name || group.Edges.Project == nil || group.Edges.Project.Name != source.ProjectName {
+		return "", nil
+	}
+	return runtimeplugin.GroupStorageKey(group.ProjectID, group.ID), nil
 }

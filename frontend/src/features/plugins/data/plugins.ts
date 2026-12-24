@@ -19,6 +19,7 @@ const PLUGIN_FIELDS = `
   manifestPermissions
   grantedNetwork
   manifestNetwork
+  manifestGroupAccess
   manifestHooks {
     request { enabled requestTypes }
     attempt { enabled apiFormats }
@@ -183,6 +184,8 @@ export interface PluginManifestHooks {
   attempt: PluginManifestAttemptHook | null;
 }
 
+type GroupItem = { key: string; title: string | Record<string, string> };
+
 export interface Plugin {
   id: string;
   pluginID: string;
@@ -197,6 +200,10 @@ export interface Plugin {
   grantedNetwork: string[];
   manifestNetwork: string[];
   manifestHooks: PluginManifestHooks;
+  manifestGroupAccess: {
+    actions?: (GroupItem & { supportsBatch: boolean })[];
+    fields?: (GroupItem & { slots: string[] | null; export?: boolean })[];
+  };
   configFields: PluginConfigField[];
   config: Record<string, unknown>;
   runtimeStatus: string;

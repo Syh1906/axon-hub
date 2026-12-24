@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react';
 import { Link } from '@tanstack/react-router';
-import { BarChart3, ChevronDown, ChevronRight, MoreHorizontal, Percent, Plus, RefreshCw, Settings2, Trash2, Wallet } from 'lucide-react';
+import { BarChart3, ChevronDown, ChevronRight, MoreHorizontal, Percent, Plus, Puzzle, RefreshCw, Settings2, Trash2, Wallet } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSelectedProjectId } from '@/stores/projectStore';
 import { currencyFractionDigits } from '@/utils/currency-display';
@@ -24,6 +24,9 @@ import { useApiKey } from '@/features/apikeys/data/apikeys';
 import { ChannelRateDialog } from './channel-rate-dialog';
 import { BudgetDialog } from '@/features/budgets/budget-dialog';
 import { useGeneralSettings } from '@/features/system/data/system';
+import { usePluginUIEntries } from '@/features/plugins/data/plugin-ui';
+import { GroupActionDialog, type GroupSelection } from '@/features/plugins/components/group-action-dialog';
+import { resolvePluginTitle } from '@/features/plugins/plugin-ui';
 import { CreateDialog } from './create-dialog';
 import { useManagedGroups, useManagementAPI, type Group, type Member } from './data';
 import { Choice, periods } from './editors';
@@ -70,6 +73,14 @@ function GroupPage() {
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [mode, setMode] = useState('normal');
   const [selectedGroups, setSelectedGroups] = useState<Map<number, Group>>(new Map());
+  const catalog = usePluginUIEntries(writable);
+  const actions = writable && !catalog.isError ? catalog.data?.pluginUIEntries.actions.filter(a => a.slot === 'key-group.actions') ?? [] : [];
+  const [pluginSelection, setPluginSelection] = useState<GroupSelection | null>(null);
+  const active = pluginSelection && actions.some(a => a.pluginID === pluginSelection.action.pluginID &&
+    a.key === pluginSelection.action.key && a.revision === pluginSelection.action.revision);
+  useEffect(() => {
+    if (pluginSelection && !active) setPluginSelection(null);
+  }, [pluginSelection, active]);
   const [selectedKeys, setSelectedKeys] = useState<Map<string, Member>>(new Map());
   const [create, setCreate] = useState<{ kind: 'group' | 'groups' | 'key' | 'keys'; ids?: number[] } | null>(null);
   const [edit, setEdit] = useState<Selection | null>(null);
@@ -254,6 +265,14 @@ function GroupPage() {
                   {t('kg.addKey')}
                 </Button>
               )}
+              {mode === 'group' && actions.filter(a => a.supportsBatch).map(action => (
+                <Button key={action.pluginID + ':' + action.key} size='sm' variant='outline'
+                  disabled={!selectedGroups.size || !query.data}
+                  onClick={() => setPluginSelection({ action, ids: [...selectedGroups.keys()], batch: true })}>
+                  <Puzzle className='size-4' />
+                  {resolvePluginTitle(action.title, i18n.language, action.key)}
+                </Button>
+              ))}
               {mode === 'key' && (
                 <Button
                   size='sm'
@@ -480,6 +499,14 @@ function GroupPage() {
                                     <Settings2 aria-hidden='true' />
                                     {t('kg.editSettings')}
                                   </DropdownMenuItem>
+                                  {actions.map(action => (
+                                    <DropdownMenuItem key={action.pluginID + ':' + action.key}
+                                      onSelect={() => setPluginSelection({ action, ids: [g.id], batch: false })}>
+                                      <Puzzle aria-hidden='true' />
+                                      {resolvePluginTitle(action.title, i18n.language, action.key)}
+                                      <Badge variant='secondary' className='ml-auto'>{t('plugins.groups.badge')}</Badge>
+                                    </DropdownMenuItem>
+                                  ))}
                                 </DropdownMenuGroup>
                               </DropdownMenuContent>
                             </DropdownMenu>
@@ -580,6 +607,14 @@ function GroupPage() {
           </div>
         </div>
       </Main>
+      {active && pluginSelection && project && (
+        <GroupActionDialog selection={pluginSelection} project={project} onClose={() => setPluginSelection(null)}
+          onSaved={ids => setSelectedGroups(previous => {
+            const next = new Map(previous);
+            ids.forEach(id => next.delete(id));
+            return next;
+          })} />
+      )}
       {create && <CreateDialog kind={create.kind} initialGroups={create.ids} onClose={() => setCreate(null)} />}
       {edit && (
         <ManageDialog

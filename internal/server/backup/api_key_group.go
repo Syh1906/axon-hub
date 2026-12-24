@@ -46,7 +46,11 @@ func (svc *BackupService) streamAPIKeyGroups(ctx context.Context, out *objWriter
 					rates = append(rates, BackupChannelRate{r.ChannelID, c.Name, r.Multiplier})
 				}
 			}
-			data, err := json.Marshal(BackupAPIKeyGroup{GlobalRate: group.GlobalRate, ChannelRates: rates, ProjectName: projectName, Name: group.Name, Note: group.Note, Enabled: group.Enabled, ShowChannelInSelfUsage: group.ShowChannelInSelfUsage})
+			record := BackupAPIKeyGroup{GlobalRate: group.GlobalRate, ChannelRates: rates, ProjectName: projectName, Name: group.Name, Note: group.Note, Enabled: group.Enabled, ShowChannelInSelfUsage: group.ShowChannelInSelfUsage}
+			if opts.IncludeSystemConfigs {
+				record.SourceGroupID, record.SourceProjectID = group.ID, group.ProjectID
+			}
+			data, err := json.Marshal(record)
 			return data, true, err
 		})
 }

@@ -28,6 +28,7 @@ type Plugin {
   manifestPermissions: [String!]!
   manifestNetwork: [String!]!
   manifestHooks: PluginManifestHooks!
+  manifestGroupAccess: Map!
   configFields: [PluginConfigField!]!
   config: Map!
   runtimeStatus: String!
@@ -134,6 +135,7 @@ type PluginUIActionEffect {
 }
 
 type PluginUIAction {
+  supportsBatch: Boolean!
   pluginID: String!
   key: String!
   slot: String!
@@ -144,20 +146,44 @@ type PluginUIAction {
 }
 
 type PluginUIEntries {
+  groupLeaderboardRevision: String!
   pages: [PluginUIPage!]!
   actions: [PluginUIAction!]!
 }
 
 type PluginUISession {
   token: String!
+  serverTime: Time!
   config: Map!
   canWriteKV: Boolean!
 }
 
+type PluginGroupConfig {
+  groupID: Int!
+  name: String!
+  version: String!
+  value: JSONRawMessage
+  status: String!
+}
+
+input PluginGroupActionInput {
+  key: String!
+  revision: String!
+}
+
+input PluginGroupChangeInput {
+  groupID: Int!
+  version: String!
+  value: JSONRawMessage!
+}
+
 extend type Query {
+  pluginGroupConfigs(pluginID: String!, action: String!, revision: String!, groupIDs: [Int!]!): [PluginGroupConfig!]!
+  pluginGroupSummary(groupRef: Int!): JSONRawMessage
   pluginUIEntries: PluginUIEntries!
 }
 
 extend type Mutation {
-  createPluginUISession(pluginID: String!, entry: String!): PluginUISession!
+  createPluginUISession(pluginID: String!, entry: String!, groupAction: PluginGroupActionInput): PluginUISession!
+  savePluginGroupConfigs(pluginID: String!, action: String!, revision: String!, changes: [PluginGroupChangeInput!]!, validUntil: Time): [PluginGroupConfig!]!
 }

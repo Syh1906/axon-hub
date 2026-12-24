@@ -20,7 +20,7 @@ export function PluginHeaderActions({ isMobile }: { isMobile: boolean }) {
   const [selected, setSelected] = useState<{ pluginID: string; key: string; href: string } | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   const menuTrigger = useRef<HTMLButtonElement>(null);
-  const actions = entries.data?.pluginUIEntries.actions ?? [];
+  const actions = entries.data?.pluginUIEntries.actions.filter((action) => action.slot === 'app.header.actions') ?? [];
   const active =
     selected?.href === href ? actions.find((action) => action.pluginID === selected.pluginID && action.key === selected.key) : undefined;
 

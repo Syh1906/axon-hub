@@ -27,6 +27,7 @@ type InstalledPlugin struct {
 	GrantedNetwork      []string
 	ManifestPermissions []string
 	ManifestHooks       ManifestHooks
+	ManifestGroupAccess map[string]any
 	ManifestNetwork     []string
 	ConfigFields        []ConfigField
 	Config              map[string]any
@@ -173,6 +174,7 @@ func (m *Manager) PresentInstall(result *InstallResult, zip []byte) (*InstallVie
 		}
 		installed.ManifestPermissions = cloneStrings(pkg.Manifest.Permissions)
 		installed.ManifestNetwork = cloneStrings(pkg.Manifest.NetworkGrants())
+		installed.ManifestGroupAccess = presentGroupAccess(pkg.Manifest.UI)
 	}
 	view.Plugin = &installed
 	return view, nil
@@ -202,11 +204,32 @@ func (m *Manager) presentRecord(row pluginRecord, statuses map[int]RuntimeStatus
 		ManifestPermissions: cloneStrings(row.Manifest.Permissions),
 		ManifestNetwork:     cloneStrings(row.Manifest.NetworkGrants()),
 		ManifestHooks:       presentHooks(row.Manifest.Hooks),
+		ManifestGroupAccess: presentGroupAccess(row.Manifest.UI),
 		ConfigFields:        configFields(row.Manifest.ConfigSchema),
 		Config:              maskConfig(row.Manifest.ConfigSchema, row.Config),
 		RuntimeStatus:       status,
 		RuntimeError:        reason,
 	}
+}
+
+func presentGroupAccess(ui *objects.PluginUI) map[string]any {
+	access := map[string]any{}
+	if ui == nil {
+		return access
+	}
+	var actions []map[string]any
+	for _, a := range ui.Actions {
+		if a.Slot == objects.GroupActionSlot {
+			actions = append(actions, map[string]any{"key": a.Key, "title": a.Title, "supportsBatch": a.SupportsBatch})
+		}
+	}
+	if len(actions) != 0 {
+		access["actions"] = actions
+	}
+	if ui.GroupReport != nil {
+		access["fields"] = ui.GroupReport.Fields
+	}
+	return access
 }
 
 func (m *Manager) statusByID() map[int]RuntimeStatusEntry {

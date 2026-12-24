@@ -18,6 +18,7 @@ import {
 import { cn } from '@/lib/utils';
 import type { Plugin, PluginUpgradePreview } from '../data/plugins';
 import type { PluginGrantMode } from '../hooks/use-plugin-grant-flow';
+import { resolvePluginTitle } from '../plugin-ui';
 import { PluginAvatar } from './plugin-visuals';
 
 interface PluginGrantDialogProps {
@@ -27,6 +28,7 @@ interface PluginGrantDialogProps {
   pluginID: string;
   pluginName: string;
   manifestHooks?: Plugin['manifestHooks'];
+  groupAccess?: Plugin['manifestGroupAccess'];
   permissions: string[];
   network: string[];
   initialGranted: string[];
@@ -61,6 +63,7 @@ export function PluginGrantDialog({
   pluginID,
   pluginName,
   manifestHooks,
+  groupAccess,
   permissions,
   network,
   initialGranted,
@@ -69,7 +72,19 @@ export function PluginGrantDialog({
   pending = false,
   onConfirm,
 }: PluginGrantDialogProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const fieldName = (item: { key: string; title: string | Record<string, string> }) =>
+    `${resolvePluginTitle(item.title, i18n.language, item.key)} (${item.key})`;
+  const fields = groupAccess?.fields ?? [];
+  const groupDetails: Record<string, string[]> = {
+    write_group_settings: (groupAccess?.actions ?? []).map(action =>
+      `${fieldName(action)} · ${t(action.supportsBatch ? 'plugins.groups.batch' : 'plugins.groups.single')}`),
+    show_group_summary: fields.filter(field => field.slots?.includes('key-group.usage.summary')).map(fieldName),
+    show_group_columns: [
+      t('plugins.groups.columns', { fields: fields.filter(field => field.slots?.includes('leaderboard.key-group.columns')).map(fieldName).join(', ') }),
+      t('plugins.groups.excel', { fields: fields.filter(field => field.export).map(fieldName).join(', ') || t('plugins.none') }),
+    ],
+  };
   const [selected, setSelected] = useState<string[]>([]);
   const [selectedNetwork, setSelectedNetwork] = useState<string[]>([]);
   const wasOpen = useRef(false);
@@ -184,7 +199,9 @@ export function PluginGrantDialog({
                   danger={writePermission}
                   isNew={newPermissions.has(permission)}
                   onCheckedChange={(checked) => setSelected((current) => toggle(current, permission, checked))}
-                  label={permission}
+                  details={groupDetails[permission]}
+                  label={Object.hasOwn(groupDetails, permission)
+                    ? t(`plugins.groups.${permission}`) : permission}
                   hint={writePermission ? t('plugins.grant.writeAccess') : undefined}
                 />
               );
@@ -287,6 +304,7 @@ function GrantSection({
 function GrantItem({
   id,
   label,
+  details,
   hint,
   checked,
   disabled,
@@ -296,6 +314,7 @@ function GrantItem({
 }: {
   id: string;
   label: string;
+  details?: string[];
   hint?: string;
   checked: boolean;
   disabled: boolean;
@@ -315,7 +334,10 @@ function GrantItem({
       )}
     >
       <Checkbox id={id} checked={checked} onCheckedChange={(value) => onCheckedChange(value === true)} disabled={disabled} />
-      <span className={cn('min-w-0 flex-1 font-mono text-sm break-all', danger && 'text-destructive')}>{label}</span>
+      <span className={cn('min-w-0 flex-1 text-sm break-words', !details && 'font-mono break-all', danger && 'text-destructive')}>
+        {label}
+        {details?.map(detail => <span key={detail} className='text-muted-foreground mt-1 block text-xs'>{detail}</span>)}
+      </span>
       {isNew && <Badge className='h-5'>{t('plugins.grant.new')}</Badge>}
       {hint && (
         <Badge variant='outline' className='border-destructive/40 text-destructive h-5'>

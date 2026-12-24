@@ -22,8 +22,8 @@ interface UIInit extends ThemeState {
   page: string | null; // 独立页面的 key；操作弹窗为 null
   panel: null; // 兼容旧字段，不开放 panels
   action: string | null; // T-17：操作 key，独立页面为 null
-  context: JSONObject; // T-17：全局操作为 {}
-  slot: "app.header.actions" | null; // T-17 操作插槽；独立页面为 null
+  context: JSONObject; // 分组弹窗包含选中组、币种、金额精度、报表时区及创建会话时的服务器时间
+  slot: "app.header.actions" | "key-group.actions" | null;
   config: JSONObject; // 不含 secret
   canWriteKV: boolean;
 }
@@ -63,7 +63,7 @@ interface AxonhubBridge {
 }
 ```
 
-上下文由宿主根据挂载位置构造：独立页面设置 page，action/slot 为 null；操作弹窗设置 action/slot，page/panel 为 null，context 为 {}，projectId 为 null。T-17 新增 action/context 字段，panel 兼容保留为 null。每个 iframe 独立签发 token、建立会话和 pending 调用表；同插件同 entry 的不同实例也不能复用凭据或串用消息。
+宿主为独立页面设置 page，action/slot 为 null。操作弹窗设置 action/slot，page/panel 为 null。全局操作的 context 为空对象，projectId 为 null。分组弹窗的 projectId 和目标组在打开时确定，`groups.save` 只接受本次选择中的组和原版本，`groups.close` 关闭本次弹窗。详见[分组配置保存规则](../../zh/development/plugins.md#保存选中分组的配置)。每个 iframe 独立签发 token、建立会话和待处理调用表。
 
 - ready 首次调用发送 hello，收到 init 后 resolve；重复调用返回同一个 Promise，不重复握手。握手超过总览预算则 reject `TIMEOUT`，宿主显示错误和重试；重试创建新的 iframe 会话。它不是顶层窗口登录 API。
 - onInit 注册监听，返回取消订阅函数。初始化成功后调用一次；初始化后才注册的监听在下一次微任务收到缓存的 init，取消后不再回调。onTheme 同样返回取消订阅函数，初始化后先交付当前值，之后在主题、配色或 `tokens` 变化时通知。回调收到只读快照，修改不影响宿主；回调抛错交给页面错误处理，不破坏其他回调。

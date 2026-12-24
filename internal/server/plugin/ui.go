@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -19,6 +20,9 @@ import (
 	"time"
 
 	_ "embed"
+
+	"github.com/looplj/axonhub/internal/authz"
+	"github.com/looplj/axonhub/internal/contexts"
 )
 
 const (
@@ -46,12 +50,13 @@ var pluginUIMIME = map[string]string{
 
 // uiTokenPayload is the canonical token body. Field order is the JSON order.
 type uiTokenPayload struct {
-	PluginID      string `json:"plugin_id"`
-	PackageSHA256 string `json:"package_sha256"`
-	Entry         string `json:"entry"`
-	UserID        int    `json:"user_id"`
-	Exp           int64  `json:"exp"`
-	Nonce         string `json:"nonce,omitempty"`
+	PluginID          string `json:"plugin_id"`
+	PackageSHA256     string `json:"package_sha256"`
+	Entry             string `json:"entry"`
+	UserID            int    `json:"user_id"`
+	Exp               int64  `json:"exp"`
+	Nonce             string `json:"nonce,omitempty"`
+	GroupInstallation int    `json:"group_installation,omitempty"`
 }
 
 // PluginUIRequest is one token-scoped UI resource read.
@@ -64,19 +69,50 @@ type PluginUIRequest struct {
 	Path      string
 }
 
+// NewUISession binds the selected groups, UI resources and masked config to
+// one loaded package, even if the manager reloads while the dialog opens.
+func (m *Manager) NewUISession(ctx context.Context, secret, pluginID, entry string, userID int, canWriteKV bool, group *GroupAction) (*UISession, error) {
+	row := m.Current().ByPluginID(pluginID)
+	var installation int
+	if group != nil {
+		action, err := declaredGroupAction(row, *group)
+		if err != nil {
+			return nil, err
+		}
+		if action.Effect.Entry != entry {
+			return nil, groupActionChanged()
+		}
+		err = authz.RunWithSystemBypassVoid(ctx, "plugin-group-session", func(host context.Context) error {
+			return m.checkGroupInstallation(contexts.WithPrimaryRead(host), row, false)
+		})
+		if err != nil {
+			return nil, err
+		}
+		installation = row.ID
+	}
+	now := m.now()
+	token, err := issueUIToken(row, secret, pluginID, entry, userID, installation, now)
+	if err != nil {
+		return nil, err
+	}
+	return &UISession{Token: token, ServerTime: now, Config: maskConfig(row.Manifest.ConfigSchema, row.Config), CanWriteKV: canWriteKV}, nil
+}
+
 // IssueUIToken signs a one-hour token for an active plugin page entry.
-// T-07 calls this from createPluginUISession. The token is the resource credential.
 func (m *Manager) IssueUIToken(secret, pluginID, entry string, userID int, now time.Time) (string, error) {
+	if m == nil {
+		return "", errors.New("plugin manager is unavailable")
+	}
+	return issueUIToken(m.Current().ByPluginID(pluginID), secret, pluginID, entry, userID, 0, now)
+}
+
+func issueUIToken(row *LoadedPlugin, secret, pluginID, entry string, userID, installation int, now time.Time) (string, error) {
 	if userID <= 0 {
 		return "", errors.New("plugin ui token user id must be positive")
 	}
 	if secret == "" {
 		return "", errors.New("plugin ui token secret is required")
 	}
-	if m == nil {
-		return "", errors.New("plugin manager is unavailable")
-	}
-	row := m.Current().ByPluginID(pluginID)
 	if row == nil || !row.Enabled || row.Status != RuntimeStatusActive {
 		return "", fmt.Errorf("plugin %q is not active", pluginID)
 	}
@@ -88,12 +124,13 @@ func (m *Manager) IssueUIToken(secret, pluginID, entry string, userID int, now t
 	}
 
 	body, err := json.Marshal(uiTokenPayload{
-		Nonce:         rand.Text(),
-		PluginID:      pluginID,
-		PackageSHA256: row.PackageSHA256,
-		Entry:         entry,
-		UserID:        userID,
-		Exp:           now.Add(uiTokenTTL).Unix(),
+		Nonce:             rand.Text(),
+		GroupInstallation: installation,
+		PluginID:          pluginID,
+		PackageSHA256:     row.PackageSHA256,
+		Entry:             entry,
+		UserID:            userID,
+		Exp:               now.Add(uiTokenTTL).Unix(),
 	})
 	if err != nil {
 		return "", fmt.Errorf("encode plugin ui token: %w", err)
@@ -170,6 +207,10 @@ func ServePluginUI(w http.ResponseWriter, r *http.Request, request PluginUIReque
 	}
 	row := request.Manager.Current().ByPluginID(payload.PluginID)
 	if row == nil || !row.Enabled || row.Status != RuntimeStatusActive || row.PackageSHA256 != payload.PackageSHA256 {
+		writePluginUIStatus(w, r, http.StatusForbidden)
+		return
+	}
+	if payload.GroupInstallation != 0 && (payload.GroupInstallation != row.ID || !slices.Contains(row.GrantedPermissions, GrantGroupSettings)) {
 		writePluginUIStatus(w, r, http.StatusForbidden)
 		return
 	}

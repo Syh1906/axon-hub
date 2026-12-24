@@ -1,6 +1,6 @@
 # 操作插槽
 
-[插件系统](README.md)的 UI 扩展能力。首版只开放全局工具栏 `app.header.actions`：插件向已登录布局右上角注册操作，点击后打开插件弹窗。渠道操作菜单留待后续，不实现内嵌 panel；`ui.panels` 继续拒绝。
+[插件系统](README.md)支持全局工具栏 `app.header.actions` 和分组操作 `key-group.actions`。两个入口点击后都打开插件弹窗。分组摘要和排行榜列使用[分组报表字段](../../zh/development/plugins.md#密钥分组扩展)，由宿主渲染。`ui.panels` 仍不开放。
 
 实施任务为总览 T-17，依赖 T-07、T-16，首版已实现。以下描述当前合同。
 
@@ -17,12 +17,12 @@
 
 | 组件 | 职责 |
 |------|------|
-| Slot registry | 稳定名称、允许的 effect、上下文合同；首版只有 `app.header.actions` |
+| Slot registry | 稳定名称、允许的 effect 和各位置可用的上下文 |
 | PluginActionItems | 原生按钮/菜单、标题回退、图标、稳定排序 |
 | PluginActionHost | 单个弹窗及当前 action；由公共布局持有，不挂在菜单项内部 |
 | PluginFrame / Bridge | 复用资源 token、sandbox、主题、GraphQL、fetch、错误隔离与重试 |
 
-每个新位置需要宿主显式挂载并构造上下文，公共加载和通信机制不重复实现。不通过 CSS selector 寻找任意 DOM，也不执行插件提供的 React 组件。首版将 Items 和 Host 封装在一个 `PluginHeaderActions` 组件中，待第二个插槽出现再提取公共渲染组件。
+宿主在指定位置挂载操作并构造上下文。`PluginHeaderActions` 负责工具栏，`GroupActionDialog` 接收分组行或批量勾选的分组。两者共用 `PluginFrame`，宿主不执行插件提供的 React 组件。
 
 ## 3. Manifest
 
@@ -41,7 +41,7 @@
 ```
 
 - `ui.actions` 可省略，出现时必须是数组。`key` 规则同 page，在 actions 内唯一；page 与 action 可以同 key，通过类型区分。
-- `slot` 首版只接受 `app.header.actions`。`channel.actions` 等未知位置拒绝安装，避免安装成功但入口不出现。
+- `slot` 接受 `app.header.actions` 和 `key-group.actions`。只有分组操作可以启用 `supportsBatch`，升级时新增批量能力需确认。
 - `title` 同 [manifest title](manifest.md#title)，保留字符串/多语言对象。
 - `icon` 可省略，默认 `puzzle`；允许 `puzzle`、`search`、`activity`、`settings`。
 - `effect` 必填，首版只接受 `{type: "dialog", entry: "ui/…html"}`。entry 校验、包内存在性、打包检查、资源访问规则与 page 一致。
@@ -53,14 +53,14 @@
 
 ## 4. 目录、资源与权限
 
-`pluginUIEntries` 增加 `actions`，每项包含 `pluginID`、`key`、`slot`、`title`、`icon`、`effect { type entry }` 和包版本标识 `revision`，不返回包、secret 或用户凭据。对登录用户可查，只返回启用且运行状态有效的插件。目录沿用现有管理操作失效刷新与窗口重新聚焦刷新机制，不新增实时推送。
+`pluginUIEntries` 的 `actions` 包含 `pluginID`、`key`、`slot`、`title`、`icon`、`supportsBatch`、`effect { type entry }` 和版本标识 `revision`。`groupLeaderboardRevision` 标识生效的榜单插件集合。目录只返回启用且运行状态有效的插件，分组操作还须获得 `write_group_settings`。目录沿用管理操作失效刷新与窗口重新聚焦刷新机制。
 
 后端统一 UI 能力判断与入口枚举：
 
-1. `createPluginUISession` 接受 manifest 声明的 page entry 或 action.effect.entry。
+1. `createPluginUISession` 接受 manifest 声明的 page entry 或 action.effect.entry。分组弹窗还提交 `groupAction { key, revision }` 和项目请求头，服务端核对编辑权、安装实例、包版本和操作入口后签发会话。
 2. GraphQL 与出站 fetch 端点同时接受 pages/actions 至少一项非空的插件；两者都没有、停用或不存在时仍为 404。
 3. 只有 actions 的插件也可读数据、按原权限读写本插件 KV、按 granted_network 出站。
-4. 不新增用户或插件权限。数据操作继续取用户与插件授权交集，自助操作限制、凭证保护和 KV 写资格不变。入口可见不代表有数据访问权限。
+4. 分组配置由宿主校验当前用户编辑权、插件授权、项目、分组归属与版本。分组授权不扩大普通 GraphQL、KV 或 fetch 的访问范围。
 
 UI entry token 绑定资源入口，不授予新数据权限。每次弹窗挂载独立签发 token，避免同 entry 的 page/action 被查询缓存合并；Bridge session 与 pending 调用也独立。
 
@@ -74,11 +74,11 @@ UI entry token 绑定资源入口，不授予新数据权限。每次弹窗挂�
 // 独立页面：page 为 key，action/slot 为 null，context 为 {}。
 // 工具栏弹窗：page/panel 为 null，action 为 key。
 action: string | null;
-slot: "app.header.actions" | null;
-context: {}; // 首版全局插槽无资源上下文
+slot: "app.header.actions" | "key-group.actions" | null;
+context: Record<string, unknown>;
 ```
 
-旧 `panel` 字段保留为 null，不开放 panels。ready/onInit/onTheme/graphql/fetch/navigate/toast 的签名与行为保持不变。navigate 被接受后关闭弹窗，防止遮挡目标页面；路由变化也关闭弹窗。首版不增加关闭/刷新宿主的 Bridge 方法。
+`panel` 保留为 null。navigate 被接受或路由变化时关闭弹窗。分组弹窗可调用 `groups.save` 保存选中组的配置，用 `groups.close` 关闭当前弹窗。切换项目、账号或分组操作版本后需要重新打开。
 
 - 同时只打开一个 action 弹窗；切换 action、关闭、语言切换、重试均销毁旧 iframe 会话、取消在途请求。语言切换重新初始化当前 action；全局插槽不因选中项目变化而重建。
 - 目录刷新发现插件停用、卸载或 action 消失时关闭；升级后 revision 变化时重新挂载，签发当前版本 token。

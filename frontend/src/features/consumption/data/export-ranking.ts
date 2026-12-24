@@ -9,6 +9,7 @@ export class ExportProblem extends Error {
 }
 
 export type ExportSelection = {
+  groupRevision?: string;
   filter: ConsumptionFilter;
   count: number;
   visibleEntries: ConsumptionEntry[];
@@ -36,7 +37,7 @@ async function requestRanking(
     method: 'POST', signal,
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      ...filter, sort: sort?.key, descending: sort?.direction === 'desc', providers, details, limit, countOnly,
+      ...filter, groupRevision: selection.groupRevision, sort: sort?.key, descending: sort?.direction === 'desc', providers, details, limit, countOnly,
       snapshot: { revision: snapshot.revision, days,
         currency: snapshot.currencyCode, timezone: snapshot.timezone, asOf: snapshot.resolvedAt },
       workbook: { locale, entity, scope, columns, decimals },
