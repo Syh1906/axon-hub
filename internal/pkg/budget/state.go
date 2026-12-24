@@ -17,7 +17,7 @@ type ResetHold struct {
 	Cycle    Amount   `json:"cycle"`
 }
 
-// 单独重置总额度不影响周期与固定额度之间的分配。
+// CycleVersions 只比较周期版本，单独重置总额不改变周期和固定额度的分配。
 func CycleVersions(versions map[Period]int64) [4]int64 {
 	return [4]int64{versions[FiveHour], versions[Daily], versions[Weekly], versions[Monthly]}
 }

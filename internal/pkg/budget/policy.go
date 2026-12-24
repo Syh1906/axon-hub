@@ -80,8 +80,8 @@ type Blocked struct {
 	Available Amount
 }
 
-// Cycle 是本版本可用于结算的最小周期余额。只有本版本可使用固定额度的
-// 请求能按结算顺序分配这部分余额，其他请求的周期份额已扣除。
+// Capacity 汇总所有周期和固定额度。Cycle 表示扣除旧请求保留份额后，
+// 本版本可按结算顺序分配的最小周期余额。
 type Capacity struct {
 	Cycle           Amount
 	CurrentReserved Amount

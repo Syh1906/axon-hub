@@ -430,8 +430,13 @@ func TestGroupFixedCreditAmountAndDisable(t *testing.T) {
 	f.applyCreditRow(t, f.creditRow(t, &FixedCreditInput{Balance: new("0.00000002"), ExpectedAvailable: "0"}))
 	view := f.creditView(t)
 	for _, invalid := range []FixedCreditInput{
-		{Disable: true}, {Balance: new("-1")}, {Balance: new("0"), Delta: new("1")}, {Delta: new("0")},
-		{Delta: new("-+0.00000001")}, {Delta: new("0.000000001")}, {Delta: new("-0.00000003")},
+		{Disable: true},
+		{Balance: new("-1")},
+		{Balance: new("0"), Delta: new("1")},
+		{Delta: new("0")},
+		{Delta: new("-+0.00000001")},
+		{Delta: new("0.000000001")},
+		{Delta: new("-0.00000003")},
 	} {
 		invalid.ExpectedAvailable = *view.FixedAvailable
 		_, err := invalid.resolve(view)
