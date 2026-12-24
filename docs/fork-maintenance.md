@@ -1,13 +1,17 @@
 # Fork 维护台账
 
-## 独立插件仓库与双来源市场（未发布）
+## rc1-fork.53 双来源插件市场与密钥分组扩展（2026-12-24）
+
+本版沿用 `v1.0.0-rc1` 基线。从 fork.52 升级无需数据库迁移或新增必填配置。宿主与业务插件独立发布，升级宿主不会自动安装插件。
+
+### 独立插件仓库与双来源市场
 
 - 同步上游时保留 [`.gitmodules`](../.gitmodules) 中的 `plugins/market`、对应的提交指针和 [Docker 排除规则](../.dockerignore)。核对[按需拉取](../plugins/README.md#联调独立仓库的插件)能检出指定提交。宿主运行和镜像构建均不依赖该目录。
 - [独立插件仓库](https://github.com/Syh1906/axon-hub-plugins)维护自己的索引和版本包。上游的 `plugins/registry.json` 和 `plugins/examples` 继续随上游同步。
 - [市场服务](../internal/server/plugin/market.go)按来源缓存索引。同步后核对 `pluginMarket` 仍只返回上游，`pluginMarketCatalog` 只需一次请求就能显示两方条目和失败来源。分别断开任一来源，用原有刷新入口验证恢复。
 - 检查 `syh1906.` 标识和独立仓库附件地址的限制。升级预览和确认都应携带原来源。已安装包的版本或摘要与该来源的历史记录不符时，禁止通过独立来源覆盖。回归用例见 [TestMarketSources](../internal/server/plugin/market_test.go) 和 [TestPluginMarket](../internal/server/gql/plugin_resolver_test.go)。不新增数据库字段。
 
-## 密钥分组插件扩展（未发布）
+### 密钥分组插件扩展
 
 - [分组扩展](zh/development/plugins.md#密钥分组扩展)沿用插件包、授权、弹窗和存储表。同步上游时检查 `internal/objects/plugin*.go` 的清单校验、`internal/server/plugin` 的授权和升级预览、GraphQL 字段与前端桥接。未授权时不显示入口，也不读取配置或执行报表脚本。
 - 核对单组与批量操作只写当前项目选中组。备份包含系统配置和密钥分组时，按项目和分组名称重建对应关系，无法唯一匹配的记录保持停用。无需新增数据库表。旧版本无法识别新清单字段，回退前应备份并移除使用新字段的插件。
