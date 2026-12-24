@@ -224,12 +224,12 @@ plugin_storage
 
 ### 市场
 
-只有一个索引，地址是代码常量 `plugin.MarketIndexURL`：`https://raw.githubusercontent.com/looplj/axonhub/unstable/plugins/registry.json`。文件在本仓库，改索引不用发 AxonHub 新版本。Owner 不能改地址，也不能加源。示例插件不在其中。
+宿主固定读取[上游索引](https://raw.githubusercontent.com/looplj/axonhub/unstable/plugins/registry.json)和 [Syh1906 索引](https://raw.githubusercontent.com/Syh1906/axon-hub-plugins/main/registry.json)。两者分别发布，索引更新不需要重新发布宿主。普通示例不自动上架。
 
-收录插件、发布新版本都改这个文件：
+两个索引共用同一格式。
 
-- `plugins` 数组的顺序就是展示顺序。
-- 包发布在插件作者自己的仓库（例如 GitHub Release），索引只记下载地址和 sha256。
+- 宿主并行获取两个索引，按上游、Syh1906 的顺序展示，各自保留 `plugins` 数组的原有顺序。每个来源独立缓存成功结果 5 分钟，并发请求共享一次获取。失败不写入缓存。
+- 上游保留原有 HTTPS 下载方式。`syh1906.` 前缀专用于独立来源，附件必须匹配独立仓库对应插件的发布路径。主仓库的子模块仅用于开发。
 
 索引：
 
@@ -291,13 +291,14 @@ System(webhook_notifier_config) 仍由现有 WebhookNotifier 读取。内置插�
    - 「多出」、授权收敛和配置迁移的定义见 [升级比较](manifest.md#6-升级比较)
 
 市场：
-1. pluginMarket：拉取上面的索引（5 分钟内存缓存），校验 schemaVersion，过滤兼容版本，对比已安装插件。默认得到空列表
-2. installPluginFromMarket(pluginID, version, grantedPermissions)：按条目下载，比对 sha256，交给 ParsePackage
-3. 之后与上传的第 3、4 步相同。升级确认时再调一次，重新下载并比对 sha256
+1. pluginMarketCatalog 返回 entries 和 failedSources。条目带有来源 UPSTREAM 或 SYH1906。旧查询 pluginMarket 只读上游。
+2. installPluginFromMarket 根据 source、pluginID 和 version 查找版本，省略来源时只查上游。核对下载摘要及清单中的标识和版本。
+3. 独立来源升级时在事务内核对已安装包和历史摘要。无法匹配时拒绝覆盖，管理员可核对后手动上传。
+4. 后续步骤与上传相同。升级确认时提交同一来源和版本，以及完整的 grantedPermissions 和 grantedNetwork。
 
 失败：
-- 校验失败、sha256 不一致、非 https、重定向、超时、超限：不写库
-- 索引不合法：市场页显示错误，本地上传不受影响
+- 校验失败、sha256 不一致、非 HTTPS、重定向目标不受信、超时或超限时不写库。
+- 单源失败时保留其余来源并提示重试。双源失败时显示加载错误，本地上传不受影响。
 - plugin_id 与内置插件相同：拒绝
 - 某实例编译或 UI 解压失败：该实例状态 error，其他实例不受影响。状态只反映当前实例，见妥协 3
 ```

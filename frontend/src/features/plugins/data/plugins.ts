@@ -110,21 +110,25 @@ const DELETE_PLUGIN_MUTATION = `
 
 const PLUGIN_MARKET_QUERY = `
   query PluginMarket {
-    pluginMarket {
-      id
-      name
-      description
-      version
-      axonhubVersion
-      installedVersion
-      updateFrom
+    pluginMarketCatalog {
+      failedSources
+      entries {
+        source
+        id
+        name
+        description
+        version
+        axonhubVersion
+        installedVersion
+        updateFrom
+      }
     }
   }
 `;
 
 const INSTALL_PLUGIN_FROM_MARKET_MUTATION = `
-  mutation InstallPluginFromMarket($pluginID: String!, $version: String!, $grantedPermissions: [String!], $grantedNetwork: [String!]) {
-    installPluginFromMarket(pluginID: $pluginID, version: $version, grantedPermissions: $grantedPermissions, grantedNetwork: $grantedNetwork) {
+  mutation InstallPluginFromMarket($source: PluginMarketSource!, $pluginID: String!, $version: String!, $grantedPermissions: [String!], $grantedNetwork: [String!]) {
+    installPluginFromMarket(source: $source, pluginID: $pluginID, version: $version, grantedPermissions: $grantedPermissions, grantedNetwork: $grantedNetwork) {
       plugin {
         ${PLUGIN_FIELDS}
       }
@@ -244,7 +248,10 @@ export interface PluginsQueryResult {
   pluginRuntimeStatuses: PluginRuntimeStatus[];
 }
 
+export type PluginMarketSource = 'UPSTREAM' | 'SYH1906';
+
 export interface PluginMarketEntry {
+  source: PluginMarketSource;
   id: string;
   name: string;
   description: string;
@@ -255,7 +262,10 @@ export interface PluginMarketEntry {
 }
 
 export interface PluginMarketQueryResult {
-  pluginMarket: PluginMarketEntry[];
+  pluginMarketCatalog: {
+    entries: PluginMarketEntry[];
+    failedSources: PluginMarketSource[];
+  };
 }
 
 export function usePlugins() {
@@ -327,7 +337,7 @@ export function useInstallPlugin() {
 
 export function usePluginMarket(enabled = true) {
   return useQuery({
-    queryKey: ['pluginMarket'],
+    queryKey: ['pluginMarket', 'catalog'],
     enabled,
     queryFn: ({ signal }) => graphqlRequest<PluginMarketQueryResult>(PLUGIN_MARKET_QUERY, undefined, undefined, { signal }),
     staleTime: 30_000,
@@ -339,17 +349,20 @@ export function useInstallPluginFromMarket() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({
+      source,
       pluginID,
       version,
       grantedPermissions,
       grantedNetwork,
     }: {
+      source: PluginMarketSource;
       pluginID: string;
       version: string;
       grantedPermissions: string[] | null;
       grantedNetwork: string[] | null;
     }) =>
       graphqlRequest<{ installPluginFromMarket: PluginInstallResult }>(INSTALL_PLUGIN_FROM_MARKET_MUTATION, {
+        source,
         pluginID,
         version,
         grantedPermissions,

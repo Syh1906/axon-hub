@@ -111,7 +111,10 @@ func (h *LeaderboardExportHandler) Download(c *gin.Context) {
 	}
 	month := plugin.IsGroupMonth(filter, ranking)
 	if month {
-		in.report, err = h.plugins.GroupReport(ctx, objects.GroupColumnsSlot, ranking, true, in.GroupRevision)
+		in.report, err = h.plugins.GroupReport(ctx, objects.GroupColumnsSlot, ranking, &plugin.GroupExport{
+			Revision: in.GroupRevision,
+			Locale:   in.Workbook.label("zh", "en"),
+		})
 		if err != nil {
 			if errors.Is(err, biz.ErrRankingChanged) {
 				c.JSON(http.StatusConflict, gin.H{"code": "refresh"})

@@ -114,7 +114,7 @@ func TestPluginGroupReadAfterWrite(t *testing.T) {
 	action := plugin.GroupAction{PluginID: a.PluginID, Key: a.Key, Revision: a.Revision, ProjectID: f.project}
 	start := time.Now().UTC()
 	monthly := &biz.ConsumptionResult{Timezone: "UTC", RangeStart: &start, Entries: []*biz.ConsumptionEntry{{ID: objects.GUID{ID: g.ID}}}}
-	before, err := f.manager.GroupReport(ctx, objects.GroupColumnsSlot, monthly, false, "")
+	before, err := f.manager.GroupReport(ctx, objects.GroupColumnsSlot, monthly, nil)
 	require.NoError(t, err)
 	change := &plugin.GroupChange{GroupID: g.ID, Value: objects.JSONRawMessage(`{"reference":20}`)}
 	_, err = f.manager.SaveGroupConfigs(ctx, action, []*plugin.GroupChange{change}, nil)
@@ -123,7 +123,7 @@ func TestPluginGroupReadAfterWrite(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, string(change.Value), string(read[0].Value))
 	require.ErrorIs(t, f.manager.CheckGroupRevision(ctx, objects.GroupColumnsSlot, before.Revision), biz.ErrRankingChanged)
-	_, err = f.manager.GroupReport(ctx, objects.GroupColumnsSlot, monthly, true, before.Revision)
+	_, err = f.manager.GroupReport(ctx, objects.GroupColumnsSlot, monthly, &plugin.GroupExport{Revision: before.Revision, Locale: "zh"})
 	require.ErrorIs(t, err, biz.ErrRankingChanged)
 }
 

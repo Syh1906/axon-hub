@@ -1835,7 +1835,7 @@ type ComplexityRoot struct {
 		EnablePlugin                          func(childComplexity int, id objects.GUID, grantedPermissions []string, grantedNetwork []string) int
 		EnableSelectedChannelAPIKeys          func(childComplexity int, channelID objects.GUID, keys []string) int
 		InstallPlugin                         func(childComplexity int, file graphql.Upload, grantedPermissions []string, grantedNetwork []string) int
-		InstallPluginFromMarket               func(childComplexity int, pluginID string, version string, grantedPermissions []string, grantedNetwork []string) int
+		InstallPluginFromMarket               func(childComplexity int, pluginID string, version string, source plugin.MarketSource, grantedPermissions []string, grantedNetwork []string) int
 		InterruptRequest                      func(childComplexity int, requestID objects.GUID) int
 		LoadAPIKeyProfileTemplate             func(childComplexity int, input LoadAPIKeyProfileTemplateInput) int
 		PreviewKeyManagement                  func(childComplexity int, rows []*biz.KeyManagementRow) int
@@ -2122,12 +2122,18 @@ type ComplexityRoot struct {
 		RequestTypes func(childComplexity int) int
 	}
 
+	PluginMarketCatalog struct {
+		Entries       func(childComplexity int) int
+		FailedSources func(childComplexity int) int
+	}
+
 	PluginMarketEntry struct {
 		AxonhubVersion   func(childComplexity int) int
 		Description      func(childComplexity int) int
 		ID               func(childComplexity int) int
 		InstalledVersion func(childComplexity int) int
 		Name             func(childComplexity int) int
+		Source           func(childComplexity int) int
 		UpdateFrom       func(childComplexity int) int
 		Version          func(childComplexity int) int
 	}
@@ -2510,6 +2516,7 @@ type ComplexityRoot struct {
 		PluginKVList                    func(childComplexity int, namespace *string, prefix *string, first *int, after *string) int
 		PluginKv                        func(childComplexity int, namespace *string, key string) int
 		PluginMarket                    func(childComplexity int) int
+		PluginMarketCatalog             func(childComplexity int) int
 		PluginRuntimeStatuses           func(childComplexity int) int
 		PluginUIEntries                 func(childComplexity int) int
 		Plugins                         func(childComplexity int) int
@@ -4015,7 +4022,7 @@ type MutationResolver interface {
 	SaveAPIKeyBudget(ctx context.Context, kind string, ownerID int, input biz.BudgetSettingsInput) (*biz.BudgetView, error)
 	ResetAPIKeyBudget(ctx context.Context, kind string, ownerID int, input biz.BudgetResetInput) (*biz.BudgetView, error)
 	InstallPlugin(ctx context.Context, file graphql.Upload, grantedPermissions []string, grantedNetwork []string) (*plugin.InstallView, error)
-	InstallPluginFromMarket(ctx context.Context, pluginID string, version string, grantedPermissions []string, grantedNetwork []string) (*plugin.InstallView, error)
+	InstallPluginFromMarket(ctx context.Context, pluginID string, version string, source plugin.MarketSource, grantedPermissions []string, grantedNetwork []string) (*plugin.InstallView, error)
 	EnablePlugin(ctx context.Context, id objects.GUID, grantedPermissions []string, grantedNetwork []string) (*plugin.InstalledPlugin, error)
 	DisablePlugin(ctx context.Context, id objects.GUID) (*plugin.InstalledPlugin, error)
 	UpdatePluginSettings(ctx context.Context, id objects.GUID, priority int, config map[string]any) (*plugin.InstalledPlugin, error)
@@ -4192,6 +4199,7 @@ type QueryResolver interface {
 	PluginRuntimeStatuses(ctx context.Context) ([]*plugin.RuntimeStatusView, error)
 	PluginCountersArePerInstance(ctx context.Context) (bool, error)
 	PluginMarket(ctx context.Context) ([]*plugin.MarketEntry, error)
+	PluginMarketCatalog(ctx context.Context) (*plugin.MarketListing, error)
 	PluginKv(ctx context.Context, namespace *string, key string) (*plugin.KVEntry, error)
 	PluginKVList(ctx context.Context, namespace *string, prefix *string, first *int, after *string) (*plugin.KVPage, error)
 	PluginGroupConfigs(ctx context.Context, pluginID string, action string, revision string, groupIDs []int) ([]*plugin.GroupConfig, error)
@@ -11795,7 +11803,7 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			return 0, false
 		}
 
-		return e.complexity.Mutation.InstallPluginFromMarket(childComplexity, args["pluginID"].(string), args["version"].(string), args["grantedPermissions"].([]string), args["grantedNetwork"].([]string)), true
+		return e.complexity.Mutation.InstallPluginFromMarket(childComplexity, args["pluginID"].(string), args["version"].(string), args["source"].(plugin.MarketSource), args["grantedPermissions"].([]string), args["grantedNetwork"].([]string)), true
 	case "Mutation.interruptRequest":
 		if e.complexity.Mutation.InterruptRequest == nil {
 			break
@@ -13563,6 +13571,19 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.complexity.PluginManifestRequestHook.RequestTypes(childComplexity), true
 
+	case "PluginMarketCatalog.entries":
+		if e.complexity.PluginMarketCatalog.Entries == nil {
+			break
+		}
+
+		return e.complexity.PluginMarketCatalog.Entries(childComplexity), true
+	case "PluginMarketCatalog.failedSources":
+		if e.complexity.PluginMarketCatalog.FailedSources == nil {
+			break
+		}
+
+		return e.complexity.PluginMarketCatalog.FailedSources(childComplexity), true
+
 	case "PluginMarketEntry.axonhubVersion":
 		if e.complexity.PluginMarketEntry.AxonhubVersion == nil {
 			break
@@ -13593,6 +13614,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.PluginMarketEntry.Name(childComplexity), true
+	case "PluginMarketEntry.source":
+		if e.complexity.PluginMarketEntry.Source == nil {
+			break
+		}
+
+		return e.complexity.PluginMarketEntry.Source(childComplexity), true
 	case "PluginMarketEntry.updateFrom":
 		if e.complexity.PluginMarketEntry.UpdateFrom == nil {
 			break
@@ -15508,6 +15535,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Query.PluginMarket(childComplexity), true
+	case "Query.pluginMarketCatalog":
+		if e.complexity.Query.PluginMarketCatalog == nil {
+			break
+		}
+
+		return e.complexity.Query.PluginMarketCatalog(childComplexity), true
 	case "Query.pluginRuntimeStatuses":
 		if e.complexity.Query.PluginRuntimeStatuses == nil {
 			break
@@ -22595,16 +22628,21 @@ func (ec *executionContext) field_Mutation_installPluginFromMarket_args(ctx cont
 		return nil, err
 	}
 	args["version"] = arg1
-	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "grantedPermissions", ec.unmarshalOString2ᚕstringᚄ)
+	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "source", ec.unmarshalNPluginMarketSource2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketSource)
 	if err != nil {
 		return nil, err
 	}
-	args["grantedPermissions"] = arg2
-	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "grantedNetwork", ec.unmarshalOString2ᚕstringᚄ)
+	args["source"] = arg2
+	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "grantedPermissions", ec.unmarshalOString2ᚕstringᚄ)
 	if err != nil {
 		return nil, err
 	}
-	args["grantedNetwork"] = arg3
+	args["grantedPermissions"] = arg3
+	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "grantedNetwork", ec.unmarshalOString2ᚕstringᚄ)
+	if err != nil {
+		return nil, err
+	}
+	args["grantedNetwork"] = arg4
 	return args, nil
 }
 
@@ -69908,7 +69946,7 @@ func (ec *executionContext) _Mutation_installPluginFromMarket(ctx context.Contex
 		ec.fieldContext_Mutation_installPluginFromMarket,
 		func(ctx context.Context) (any, error) {
 			fc := graphql.GetFieldContext(ctx)
-			return ec.resolvers.Mutation().InstallPluginFromMarket(ctx, fc.Args["pluginID"].(string), fc.Args["version"].(string), fc.Args["grantedPermissions"].([]string), fc.Args["grantedNetwork"].([]string))
+			return ec.resolvers.Mutation().InstallPluginFromMarket(ctx, fc.Args["pluginID"].(string), fc.Args["version"].(string), fc.Args["source"].(plugin.MarketSource), fc.Args["grantedPermissions"].([]string), fc.Args["grantedNetwork"].([]string))
 		},
 		nil,
 		ec.marshalNPluginInstallResult2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐInstallView,
@@ -74003,6 +74041,111 @@ func (ec *executionContext) fieldContext_PluginManifestRequestHook_requestTypes(
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PluginMarketCatalog_entries(ctx context.Context, field graphql.CollectedField, obj *plugin.MarketListing) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PluginMarketCatalog_entries,
+		func(ctx context.Context) (any, error) {
+			return obj.Entries, nil
+		},
+		nil,
+		ec.marshalNPluginMarketEntry2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketEntryᚄ,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PluginMarketCatalog_entries(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PluginMarketCatalog",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "source":
+				return ec.fieldContext_PluginMarketEntry_source(ctx, field)
+			case "id":
+				return ec.fieldContext_PluginMarketEntry_id(ctx, field)
+			case "name":
+				return ec.fieldContext_PluginMarketEntry_name(ctx, field)
+			case "description":
+				return ec.fieldContext_PluginMarketEntry_description(ctx, field)
+			case "version":
+				return ec.fieldContext_PluginMarketEntry_version(ctx, field)
+			case "axonhubVersion":
+				return ec.fieldContext_PluginMarketEntry_axonhubVersion(ctx, field)
+			case "installedVersion":
+				return ec.fieldContext_PluginMarketEntry_installedVersion(ctx, field)
+			case "updateFrom":
+				return ec.fieldContext_PluginMarketEntry_updateFrom(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type PluginMarketEntry", field.Name)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PluginMarketCatalog_failedSources(ctx context.Context, field graphql.CollectedField, obj *plugin.MarketListing) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PluginMarketCatalog_failedSources,
+		func(ctx context.Context) (any, error) {
+			return obj.FailedSources, nil
+		},
+		nil,
+		ec.marshalNPluginMarketSource2ᚕgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketSourceᚄ,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PluginMarketCatalog_failedSources(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PluginMarketCatalog",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type PluginMarketSource does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PluginMarketEntry_source(ctx context.Context, field graphql.CollectedField, obj *plugin.MarketEntry) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PluginMarketEntry_source,
+		func(ctx context.Context) (any, error) {
+			return obj.Source, nil
+		},
+		nil,
+		ec.marshalNPluginMarketSource2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketSource,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PluginMarketEntry_source(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PluginMarketEntry",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type PluginMarketSource does not have child fields")
 		},
 	}
 	return fc, nil
@@ -86606,6 +86749,8 @@ func (ec *executionContext) fieldContext_Query_pluginMarket(_ context.Context, f
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "source":
+				return ec.fieldContext_PluginMarketEntry_source(ctx, field)
 			case "id":
 				return ec.fieldContext_PluginMarketEntry_id(ctx, field)
 			case "name":
@@ -86622,6 +86767,41 @@ func (ec *executionContext) fieldContext_Query_pluginMarket(_ context.Context, f
 				return ec.fieldContext_PluginMarketEntry_updateFrom(ctx, field)
 			}
 			return nil, fmt.Errorf("no field named %q was found under type PluginMarketEntry", field.Name)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Query_pluginMarketCatalog(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Query_pluginMarketCatalog,
+		func(ctx context.Context) (any, error) {
+			return ec.resolvers.Query().PluginMarketCatalog(ctx)
+		},
+		nil,
+		ec.marshalNPluginMarketCatalog2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketListing,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Query_pluginMarketCatalog(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Query",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "entries":
+				return ec.fieldContext_PluginMarketCatalog_entries(ctx, field)
+			case "failedSources":
+				return ec.fieldContext_PluginMarketCatalog_failedSources(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type PluginMarketCatalog", field.Name)
 		},
 	}
 	return fc, nil
@@ -161467,6 +161647,50 @@ func (ec *executionContext) _PluginManifestRequestHook(ctx context.Context, sel 
 	return out
 }
 
+var pluginMarketCatalogImplementors = []string{"PluginMarketCatalog"}
+
+func (ec *executionContext) _PluginMarketCatalog(ctx context.Context, sel ast.SelectionSet, obj *plugin.MarketListing) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, pluginMarketCatalogImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("PluginMarketCatalog")
+		case "entries":
+			out.Values[i] = ec._PluginMarketCatalog_entries(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "failedSources":
+			out.Values[i] = ec._PluginMarketCatalog_failedSources(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
 var pluginMarketEntryImplementors = []string{"PluginMarketEntry"}
 
 func (ec *executionContext) _PluginMarketEntry(ctx context.Context, sel ast.SelectionSet, obj *plugin.MarketEntry) graphql.Marshaler {
@@ -161478,6 +161702,11 @@ func (ec *executionContext) _PluginMarketEntry(ctx context.Context, sel ast.Sele
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("PluginMarketEntry")
+		case "source":
+			out.Values[i] = ec._PluginMarketEntry_source(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "id":
 			out.Values[i] = ec._PluginMarketEntry_id(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -167316,6 +167545,28 @@ func (ec *executionContext) _Query(ctx context.Context, sel ast.SelectionSet) gr
 					}
 				}()
 				res = ec._Query_pluginMarket(ctx, field)
+				if res == graphql.Null {
+					atomic.AddUint32(&fs.Invalids, 1)
+				}
+				return res
+			}
+
+			rrm := func(ctx context.Context) graphql.Marshaler {
+				return ec.OperationContext.RootResolverMiddleware(ctx,
+					func(ctx context.Context) graphql.Marshaler { return innerFunc(ctx, out) })
+			}
+
+			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return rrm(innerCtx) })
+		case "pluginMarketCatalog":
+			field := field
+
+			innerFunc := func(ctx context.Context, fs *graphql.FieldSet) (res graphql.Marshaler) {
+				defer func() {
+					if r := recover(); r != nil {
+						ec.Error(ctx, ec.Recover(ctx, r))
+					}
+				}()
+				res = ec._Query_pluginMarketCatalog(ctx, field)
 				if res == graphql.Null {
 					atomic.AddUint32(&fs.Invalids, 1)
 				}
@@ -185210,6 +185461,20 @@ func (ec *executionContext) marshalNPluginManifestHooks2githubᚗcomᚋloopljᚋ
 	return ec._PluginManifestHooks(ctx, sel, &v)
 }
 
+func (ec *executionContext) marshalNPluginMarketCatalog2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketListing(ctx context.Context, sel ast.SelectionSet, v plugin.MarketListing) graphql.Marshaler {
+	return ec._PluginMarketCatalog(ctx, sel, &v)
+}
+
+func (ec *executionContext) marshalNPluginMarketCatalog2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketListing(ctx context.Context, sel ast.SelectionSet, v *plugin.MarketListing) graphql.Marshaler {
+	if v == nil {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
+		}
+		return graphql.Null
+	}
+	return ec._PluginMarketCatalog(ctx, sel, v)
+}
+
 func (ec *executionContext) marshalNPluginMarketEntry2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketEntryᚄ(ctx context.Context, sel ast.SelectionSet, v []*plugin.MarketEntry) graphql.Marshaler {
 	ret := make(graphql.Array, len(v))
 	var wg sync.WaitGroup
@@ -185262,6 +185527,93 @@ func (ec *executionContext) marshalNPluginMarketEntry2ᚖgithubᚗcomᚋlooplj�
 		return graphql.Null
 	}
 	return ec._PluginMarketEntry(ctx, sel, v)
+}
+
+func (ec *executionContext) unmarshalNPluginMarketSource2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketSource(ctx context.Context, v any) (plugin.MarketSource, error) {
+	tmp, err := graphql.UnmarshalString(v)
+	res := unmarshalNPluginMarketSource2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketSource[tmp]
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalNPluginMarketSource2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketSource(ctx context.Context, sel ast.SelectionSet, v plugin.MarketSource) graphql.Marshaler {
+	_ = sel
+	res := graphql.MarshalString(marshalNPluginMarketSource2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketSource[v])
+	if res == graphql.Null {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
+		}
+	}
+	return res
+}
+
+var (
+	unmarshalNPluginMarketSource2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketSource = map[string]plugin.MarketSource{
+		"UPSTREAM": plugin.MarketUpstream,
+		"SYH1906":  plugin.MarketSyh1906,
+	}
+	marshalNPluginMarketSource2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketSource = map[plugin.MarketSource]string{
+		plugin.MarketUpstream: "UPSTREAM",
+		plugin.MarketSyh1906:  "SYH1906",
+	}
+)
+
+func (ec *executionContext) unmarshalNPluginMarketSource2ᚕgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketSourceᚄ(ctx context.Context, v any) ([]plugin.MarketSource, error) {
+	var vSlice []any
+	vSlice = graphql.CoerceList(v)
+	var err error
+	res := make([]plugin.MarketSource, len(vSlice))
+	for i := range vSlice {
+		ctx := graphql.WithPathContext(ctx, graphql.NewPathWithIndex(i))
+		res[i], err = ec.unmarshalNPluginMarketSource2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketSource(ctx, vSlice[i])
+		if err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
+}
+
+func (ec *executionContext) marshalNPluginMarketSource2ᚕgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketSourceᚄ(ctx context.Context, sel ast.SelectionSet, v []plugin.MarketSource) graphql.Marshaler {
+	ret := make(graphql.Array, len(v))
+	var wg sync.WaitGroup
+	isLen1 := len(v) == 1
+	if !isLen1 {
+		wg.Add(len(v))
+	}
+	for i := range v {
+		i := i
+		fc := &graphql.FieldContext{
+			Index:  &i,
+			Result: &v[i],
+		}
+		ctx := graphql.WithFieldContext(ctx, fc)
+		f := func(i int) {
+			defer func() {
+				if r := recover(); r != nil {
+					ec.Error(ctx, ec.Recover(ctx, r))
+					ret = nil
+				}
+			}()
+			if !isLen1 {
+				defer wg.Done()
+			}
+			ret[i] = ec.marshalNPluginMarketSource2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐMarketSource(ctx, sel, v[i])
+		}
+		if isLen1 {
+			f(i)
+		} else {
+			go f(i)
+		}
+
+	}
+	wg.Wait()
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
 }
 
 func (ec *executionContext) marshalNPluginRuntimeStatus2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐRuntimeStatusViewᚄ(ctx context.Context, sel ast.SelectionSet, v []*plugin.RuntimeStatusView) graphql.Marshaler {

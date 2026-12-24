@@ -48,12 +48,18 @@ type groupInput struct {
 	Config    objects.JSONRawMessage `json:"config"`
 }
 
+type GroupExport struct {
+	Revision string
+	Locale   string
+}
+
 type groupBatch struct {
-	Month    string       `json:"month"`
-	Currency string       `json:"currency"`
-	Timezone string       `json:"timezone"`
-	AsOf     time.Time    `json:"asOf"`
-	Groups   []groupInput `json:"groups"`
+	Month        string       `json:"month"`
+	Currency     string       `json:"currency"`
+	Timezone     string       `json:"timezone"`
+	AsOf         time.Time    `json:"asOf"`
+	Groups       []groupInput `json:"groups"`
+	ExportLocale string       `json:"exportLocale,omitempty"`
 }
 
 func IsGroupMonth(input biz.ConsumptionFilter, result *biz.ConsumptionResult) bool {
@@ -75,7 +81,7 @@ func IsGroupMonth(input biz.ConsumptionFilter, result *biz.ConsumptionResult) bo
 }
 
 func (m *Manager) GroupReportJSON(ctx context.Context, slot string, result *biz.ConsumptionResult) objects.JSONRawMessage {
-	report, err := m.GroupReport(ctx, slot, result, false, "")
+	report, err := m.GroupReport(ctx, slot, result, nil)
 	if err == nil && report == nil {
 		return nil
 	}
@@ -132,11 +138,11 @@ func (m *Manager) CheckGroupRevision(ctx context.Context, slot, expected string)
 	return nil
 }
 
-func (m *Manager) GroupReport(ctx context.Context, slot string, result *biz.ConsumptionResult, export bool, expected string) (*GroupReport, error) {
+func (m *Manager) GroupReport(ctx context.Context, slot string, result *biz.ConsumptionResult, export *GroupExport) (*GroupReport, error) {
 	gen := m.Current()
 	plugins := gen.groupPlugins(slot)
 	if len(plugins) == 0 {
-		if expected != "" {
+		if export != nil && export.Revision != "" {
 			return nil, biz.ErrRankingChanged
 		}
 		return nil, nil
@@ -159,7 +165,7 @@ func (m *Manager) GroupReport(ctx context.Context, slot string, result *biz.Cons
 		if err != nil {
 			return struct{}{}, err
 		}
-		if export && expected != revision {
+		if export != nil && export.Revision != revision {
 			return struct{}{}, biz.ErrRankingChanged
 		}
 		report.Revision = revision
@@ -167,7 +173,7 @@ func (m *Manager) GroupReport(ctx context.Context, slot string, result *biz.Cons
 			spec := p.Manifest.UI.GroupReport
 			b := GroupBlock{PluginID: p.PluginID, Version: p.Version + " / " + versions[i], Title: spec.Title}
 			for _, f := range spec.Fields {
-				if export && f.Export || !export && slices.Contains(f.Slots, slot) {
+				if export != nil && f.Export || export == nil && slices.Contains(f.Slots, slot) {
 					b.Fields = append(b.Fields, f)
 				}
 			}
@@ -192,6 +198,9 @@ func (m *Manager) GroupReport(ctx context.Context, slot string, result *biz.Cons
 						groups[j].Config = configs[key].Value
 					}
 					input := groupBatch{Month: report.Month, Currency: report.Currency, AsOf: report.AsOf, Timezone: result.Timezone, Groups: groups}
+					if export != nil {
+						input.ExportLocale = export.Locale
+					}
 					var rows [][]any
 					rows, err = evaluateGroupBatch(host, p, input, b.Fields)
 					if err == nil {
@@ -199,7 +208,7 @@ func (m *Manager) GroupReport(ctx context.Context, slot string, result *biz.Cons
 						continue
 					}
 				}
-				if export {
+				if export != nil {
 					return struct{}{}, fmt.Errorf("plugin %s group report: %w", p.PluginID, err)
 				}
 				log.Warn(ctx, "plugin group report failed", log.String("plugin_id", p.PluginID), log.Cause(err))

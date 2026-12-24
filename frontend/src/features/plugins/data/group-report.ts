@@ -12,7 +12,13 @@ export const groupReportSchema = z.object({
     pluginID: z.string(),
     title,
     unavailable: z.boolean().optional(),
-    fields: z.array(z.object({ key: z.string(), title, type: z.enum(['money', 'number', 'text']) })),
+    fields: z.array(z.object({
+      key: z.string(),
+      title,
+      type: z.enum(['money', 'number', 'text']),
+      summaryDetailOf: z.string().optional(),
+      highlightPositive: z.boolean().optional(),
+    })),
     rows: z.array(z.array(z.union([z.number(), z.string(), z.null()]))).nullable(),
   })),
 });

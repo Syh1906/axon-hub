@@ -46,7 +46,7 @@ func (r *mutationResolver) InstallPlugin(ctx context.Context, file graphql.Uploa
 }
 
 // InstallPluginFromMarket is the resolver for the installPluginFromMarket field.
-func (r *mutationResolver) InstallPluginFromMarket(ctx context.Context, pluginID string, version string, grantedPermissions []string, grantedNetwork []string) (*plugin.InstallView, error) {
+func (r *mutationResolver) InstallPluginFromMarket(ctx context.Context, pluginID string, version string, source plugin.MarketSource, grantedPermissions []string, grantedNetwork []string) (*plugin.InstallView, error) {
 	if err := requirePluginOwner(ctx); err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func (r *mutationResolver) InstallPluginFromMarket(ctx context.Context, pluginID
 		network := append([]string(nil), grantedNetwork...)
 		submittedNetwork = &network
 	}
-	result, data, err := manager.InstallFromMarket(ctx, pluginID, version, submitted, submittedNetwork)
+	result, data, err := manager.InstallFromMarketSource(ctx, source, pluginID, version, submitted, submittedNetwork)
 	if err != nil {
 		return nil, err
 	}
@@ -239,6 +239,18 @@ func (r *queryResolver) PluginMarket(ctx context.Context) ([]*plugin.MarketEntry
 		return nil, err
 	}
 	return manager.MarketCatalog(ctx)
+}
+
+// PluginMarketCatalog is the resolver for the pluginMarketCatalog field.
+func (r *queryResolver) PluginMarketCatalog(ctx context.Context) (*plugin.MarketListing, error) {
+	if err := requirePluginRead(ctx); err != nil {
+		return nil, err
+	}
+	manager, err := r.pluginManagerOrErr()
+	if err != nil {
+		return nil, err
+	}
+	return manager.CombinedMarketCatalog(ctx)
 }
 
 // PluginKv is the resolver for the pluginKV field.

@@ -191,7 +191,7 @@ export default function PluginsManagement({ tab, onTabChange }: PluginsManagemen
               busy={flow.busy}
               onInstall={(entry, intent) =>
                 flow.install(
-                  { kind: 'market', pluginID: entry.id, version: entry.version },
+                  { kind: 'market', source: entry.source, pluginID: entry.id, version: entry.version },
                   intent === 'upgrade' ? t('plugins.market.upgraded') : t('plugins.market.success')
                 )
               }

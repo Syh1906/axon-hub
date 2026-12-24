@@ -651,6 +651,7 @@ var pluginMutationFieldSnapshot = []string{
 	"saveChannelModelPrices",
 	"saveChannelUpstreamAccount",
 	"saveKeyChannelRates",
+	"savePluginGroupConfigs",
 	"saveProxyPreset",
 	"saveReplyRules",
 	"setChannelKeySessionReuse",

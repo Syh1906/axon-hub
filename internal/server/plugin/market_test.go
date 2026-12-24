@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -441,6 +442,176 @@ func TestMarket(t *testing.T) {
 		require.Equal(t, grant, upgraded.Plugin.GrantedPermissions)
 		require.Equal(t, "1.1.0", onlyPlugin(t, db).Version)
 		require.Equal(t, 2, hits.get(pkgPath))
+	})
+}
+
+func TestMarketSources(t *testing.T) {
+	ctx := pluginCtx()
+	const id = "syh1906.demo"
+	const ownPath = "/Syh1906/axon-hub-plugins/main/registry.json"
+	const release = "/Syh1906/axon-hub-plugins/releases/download/demo-v"
+	const nextPath = release + "1.1.0/demo-1.1.0.axplugin"
+	pack := func(version string, permissions ...string) []byte {
+		return uiZip(t, func(_ *testing.T, manifest map[string]any) {
+			manifest["id"] = id
+			manifest["version"] = version
+			manifest["permissions"] = permissions
+		}, nil)
+	}
+	old := pack("1.0.0", "read_channels", "webhook")
+	next := pack("1.1.0", "read_channels", "webhook", "write_channels")
+	previous := marketVersionSpec("1.0.0", "https://github.com"+release+"1.0.0/demo-1.0.0.axplugin", sha256Hex(old), "^1.0.0")
+	upgrade := marketVersionSpec("1.1.0", "https://github.com"+nextPath, sha256Hex(next), "^1.0.0")
+	own := marketPlugin(id, "Demo", "", previous, upgrade)
+	upstream := marketPlugin("acme.notes", "Notes", "", marketVersionSpec("1.0.0", marketPackageURL("notes"), sha256Hex(old), "^1.0.0"))
+	upPath := marketIndexPath(t)
+
+	t.Run("source ownership applies to legacy, combined and direct installation", func(t *testing.T) {
+		wrongRepo := marketVersionSpec("2.0.0", "https://github.com/other/repo/releases/download/demo-v2.0.0/demo-2.0.0.axplugin", sha256Hex(next), "^1.0.0")
+		manager, db, hits := newMarket(t, map[string]marketRoute{
+			upPath:   {body: marketIndex(t, own, upstream)},
+			ownPath:  {body: marketIndex(t, upstream, marketPlugin(id, "Demo", "", previous, upgrade, wrongRepo))},
+			nextPath: {body: next},
+		})
+		legacy, err := manager.MarketCatalog(ctx)
+		require.NoError(t, err)
+		require.Len(t, legacy, 1)
+		require.Equal(t, "acme.notes", legacy[0].ID)
+		require.Zero(t, hits.get(ownPath))
+		list, err := manager.CombinedMarketCatalog(ctx)
+		require.NoError(t, err)
+		require.Empty(t, list.FailedSources)
+		require.Len(t, list.Entries, 2)
+		require.Equal(t, MarketUpstream, list.Entries[0].Source)
+		require.Equal(t, MarketSyh1906, list.Entries[1].Source)
+		require.Equal(t, "1.1.0", list.Entries[1].Version)
+		_, _, err = manager.InstallFromMarket(ctx, id, "1.1.0", nil, nil)
+		require.ErrorContains(t, err, "not available")
+		_, _, err = manager.InstallFromMarketSource(ctx, MarketSyh1906, id, "2.0.0", nil, nil)
+		require.ErrorContains(t, err, "not available")
+		_, _, err = manager.InstallFromMarketSource(ctx, "other", id, "1.1.0", nil, nil)
+		require.ErrorContains(t, err, "unknown")
+		require.Zero(t, countPlugins(t, db))
+		require.Zero(t, hits.get(nextPath))
+	})
+
+	t.Run("partial failure and empty success recover independently", func(t *testing.T) {
+		manager, _, hits := newMarket(t, map[string]marketRoute{
+			upPath: {status: http.StatusBadGateway}, ownPath: {body: []byte(`{"schemaVersion":1,"plugins":[]}`)},
+		})
+		list, err := manager.CombinedMarketCatalog(ctx)
+		require.NoError(t, err)
+		require.Empty(t, list.Entries)
+		require.Equal(t, []MarketSource{MarketUpstream}, list.FailedSources)
+		hits.set(upPath, marketRoute{body: marketIndex(t, upstream)})
+		list, err = manager.CombinedMarketCatalog(ctx)
+		require.NoError(t, err)
+		require.Empty(t, list.FailedSources)
+		require.Len(t, list.Entries, 1)
+		require.Equal(t, 2, hits.get(upPath))
+		require.Equal(t, 1, hits.get(ownPath))
+	})
+
+	t.Run("duplicate release isolates its source and both failures are visible", func(t *testing.T) {
+		manager, _, hits := newMarket(t, map[string]marketRoute{
+			upPath: {status: http.StatusServiceUnavailable}, ownPath: {body: marketIndex(t, marketPlugin(id, "Demo", "", previous, previous))},
+		})
+		_, err := manager.CombinedMarketCatalog(ctx)
+		require.ErrorContains(t, err, "UPSTREAM: market fetch returned status 503")
+		require.ErrorContains(t, err, "SYH1906: duplicate market version")
+		hits.set(upPath, marketRoute{body: marketIndex(t, upstream)})
+		list, err := manager.CombinedMarketCatalog(ctx)
+		require.NoError(t, err)
+		require.Equal(t, []MarketSource{MarketSyh1906}, list.FailedSources)
+		require.Len(t, list.Entries, 1)
+		require.Equal(t, MarketUpstream, list.Entries[0].Source)
+	})
+
+	t.Run("a local package with the same id and version cannot be overwritten", func(t *testing.T) {
+		manager, db, _ := newMarket(t, map[string]marketRoute{
+			upPath: {body: marketIndex(t, upstream)}, ownPath: {body: marketIndex(t, own)}, nextPath: {body: next},
+		})
+		other := pack("1.0.0", "read_channels", "webhook", "write_channels")
+		installUI(t, manager, other)
+		list, err := manager.CombinedMarketCatalog(ctx)
+		require.NoError(t, err)
+		require.Len(t, list.Entries, 2)
+		require.Nil(t, list.Entries[1].UpdateFrom)
+		_, _, err = manager.InstallFromMarketSource(ctx, MarketSyh1906, id, "1.1.0", nil, nil)
+		require.ErrorContains(t, err, "does not match a published package")
+		require.Equal(t, sha256Hex(other), onlyPlugin(t, db).PackageSha256)
+	})
+
+	t.Run("independent release verifies digest, grants and local availability", func(t *testing.T) {
+		manager, db, hits := newMarket(t, map[string]marketRoute{
+			upPath: {status: http.StatusBadGateway}, ownPath: {body: marketIndex(t, own)}, nextPath: {body: old},
+			release + "1.0.0/demo-1.0.0.axplugin": {body: old},
+		})
+		install := func(version string, grant *[]string) (*InstallResult, error) {
+			result, _, err := manager.InstallFromMarketSource(ctx, MarketSyh1906, id, version, grant, nil)
+			return result, err
+		}
+		_, err := install("1.1.0", nil)
+		require.ErrorContains(t, err, "sha256")
+		require.Zero(t, countPlugins(t, db))
+		first, err := install("1.0.0", nil)
+		require.NoError(t, err)
+		require.NoError(t, manager.Enable(ctx, first.Plugin.ID, []string{"read_channels", "webhook"}, nil))
+		require.Zero(t, hits.get(upPath))
+		list, err := manager.CombinedMarketCatalog(ctx)
+		require.NoError(t, err)
+		require.Len(t, list.Entries, 1)
+		require.Equal(t, "1.0.0", *list.Entries[0].UpdateFrom)
+		hits.set(nextPath, marketRoute{body: next})
+		preview, err := install("1.1.0", nil)
+		require.NoError(t, err)
+		require.NotNil(t, preview.Preview)
+		require.Equal(t, []string{"write_channels"}, preview.Preview.Permissions)
+		require.Equal(t, "1.0.0", onlyPlugin(t, db).Version)
+		applied, err := install("1.1.0", &[]string{"read_channels", "webhook", "write_channels"})
+		require.NoError(t, err)
+		require.True(t, applied.Plugin.Enabled)
+		require.Equal(t, sha256Hex(next), onlyPlugin(t, db).PackageSha256)
+		hits.set(ownPath, marketRoute{status: http.StatusBadGateway})
+		manager.SetMarketClock(func() time.Time { return time.Date(2026, 11, 7, 1, 0, 0, 0, time.UTC) })
+		_, err = manager.CombinedMarketCatalog(ctx)
+		require.Error(t, err)
+		record, err := manager.Get(ctx, first.Plugin.ID)
+		require.NoError(t, err)
+		require.True(t, record.Enabled)
+		require.NoError(t, manager.Disable(ctx, first.Plugin.ID))
+	})
+
+	t.Run("a canceled caller does not cancel a shared fetch", func(t *testing.T) {
+		manager, _, hits := newMarket(t, map[string]marketRoute{upPath: {body: marketIndex(t, upstream)}})
+		transport := manager.marketClient().Transport
+		releaseFetch := make(chan struct{})
+		manager.SetMarketClient(&http.Client{Transport: marketRoundTrip(func(req *http.Request) (*http.Response, error) {
+			<-releaseFetch
+			return transport.RoundTrip(req)
+		})})
+		canceled, cancel := context.WithCancel(ctx)
+		first := manager.loadMarketIndex(canceled, MarketUpstream)
+		other := manager.loadMarketIndex(ctx, MarketUpstream)
+		cancel()
+		_, err := awaitMarketIndex(canceled, first)
+		close(releaseFetch)
+		require.ErrorIs(t, err, context.Canceled)
+		index, err := awaitMarketIndex(ctx, other)
+		require.NoError(t, err)
+		require.Len(t, index.offers, 1)
+		require.Equal(t, 1, hits.get(upPath))
+	})
+
+	t.Run("an older release can prove origin even when no longer installable", func(t *testing.T) {
+		legacy := maps.Clone(previous)
+		legacy["axonhubVersion"] = "<1.0.0"
+		index, err := parseMarketIndex(MarketSyh1906, marketIndex(t, marketPlugin(id, "Demo", "", legacy, upgrade)), "1.0.0")
+		require.NoError(t, err)
+		_, installable := index.find(id, "1.0.0")
+		require.False(t, installable)
+		require.True(t, index.canUpgrade(id, "1.0.0", sha256Hex(old)))
+		require.False(t, index.canUpgrade(id, "1.0.0", sha256Hex(next)))
 	})
 }
 

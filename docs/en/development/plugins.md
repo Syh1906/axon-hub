@@ -368,7 +368,11 @@ Settings belong to one installation, project and group. Ordinary KV cannot acces
 
 Declare a `title` and 1 to 16 `fields` in `ui.groupReport`. Give each field a unique `key`, a `title`, a `type` (`money`, `number` or `text`) and its `slots`. The ranking worksheet includes each `export: true` field once per group. Export-only fields may use `slots: []` if the plugin also declares a visible leaderboard column.
 
-Export a synchronous `groupReport({ month, currency, timezone, asOf, groups })` function from the root [plugin.js](../../../plugins/examples/group-reference/plugin.js). The month uses `YYYY-MM`. Each group includes `projectID`, `groupID`, the billed `cost` as a decimal string, the count of `unpriced` requests and the plugin's `config`. Return `[{ groupID, values }]` in input order. Map field keys to numbers, text up to 512 bytes or null for missing values. Flag incomplete costs when requests are unpriced.
+Summary fields appear as separate metrics by default. Set `summaryDetailOf` to the `key` of a top-level metric in the same summary to show a detail below it. Details cannot refer to other details. Top-level numeric and money metrics can set `highlightPositive: true` to highlight values above zero. Both options affect only the summary layout. Exported fields keep their own columns.
+
+Export a synchronous `groupReport({ month, currency, timezone, asOf, groups, exportLocale })` function from the root [plugin.js](../../../plugins/examples/group-reference/plugin.js). The month uses `YYYY-MM`. Each group includes `projectID`, `groupID`, the billed `cost` as a decimal string, the count of `unpriced` requests and the plugin's `config`. Return `[{ groupID, values }]` in input order. Map field keys to numbers, text up to 512 bytes or null for missing values. Flag incomplete costs when requests are unpriced.
+
+Only workbook exports include `exportLocale`. Use its value (`zh` or `en`) to localize text. Keep monetary calculations and precision consistent across languages and display settings.
 
 Each batch has up to 64 groups, a 250 ms execution limit and a 512 KiB output limit. Host APIs are unavailable during computation. The UI and export use the same function. On failure, the page keeps native statistics and flags unavailable results. Refresh the ranking before exporting if the plugin or settings changed.
 
@@ -563,7 +567,17 @@ The owner enables a plugin with a subset of `permissions` and a subset of `netwo
 
 ## Publishing
 
-The index URL is [https://raw.githubusercontent.com/looplj/axonhub/unstable/plugins/registry.json](https://raw.githubusercontent.com/looplj/axonhub/unstable/plugins/registry.json). AxonHub fetches that URL, so changing the index does not require an AxonHub release. The example plugins are not listed in the market.
+The plugin market combines two fixed sources, **Upstream** and **Syh1906**. Check the source at the bottom left of each card. If one source is unavailable, the other still supports installs and upgrades. Use the refresh button next to search to retry. Each successful index is cached for five minutes. Installed plugins and manual uploads keep working during an outage.
+
+### Independent repository
+
+Syh1906 reads the [axon-hub-plugins index](https://github.com/Syh1906/axon-hub-plugins/blob/main/registry.json). Use `syh1906.<directory-name>` for IDs and follow the [per-plugin release guide](https://github.com/Syh1906/axon-hub-plugins/blob/main/docs/manuals/release.md). For local testing, [check out the optional submodule](../../../plugins/README.md#联调独立仓库的插件). Updating the index does not require changing the submodule pointer.
+
+This source only accepts release assets from its repository that match the plugin ID and version. Before upgrading, the host checks the installed version and file digest against the release history. A local package with different contents or a delisted version has no matching upgrade action. Verify its origin and configuration compatibility before uploading a replacement manually.
+
+### Upstream market
+
+AxonHub fetches the [upstream index](https://raw.githubusercontent.com/looplj/axonhub/unstable/plugins/registry.json) online. Updating the index does not require an AxonHub release. The example plugins are not listed in the market.
 
 Publish the zip on your own HTTPS URL, such as a GitHub Release. `sha256` is 64 lowercase hex characters of the raw zip bytes:
 
@@ -571,7 +585,7 @@ Publish the zip on your own HTTPS URL, such as a GitHub Release. `sha256` is 64 
 shasum -a 256 temperature-cap-1.0.0.axplugin
 ```
 
-To list it, open a pull request that adds one plugin object to the `plugins` array. Each `versions` item needs `version`, `url`, `sha256`, and `axonhubVersion`:
+To list your plugin upstream, open a pull request against [looplj/axonhub](https://github.com/looplj/axonhub) that adds one plugin object to the `plugins` array in `plugins/registry.json`. Each `versions` item needs `version`, `url`, `sha256`, and `axonhubVersion`.
 
 ```json
 {

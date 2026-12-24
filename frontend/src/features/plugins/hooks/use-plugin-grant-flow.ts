@@ -9,10 +9,12 @@ import {
   usePlugins,
   type Plugin,
   type PluginInstallResult,
+  type PluginMarketSource,
   type PluginUpgradePreview,
 } from '../data/plugins';
 
-export type PluginInstallSource = { kind: 'file'; file: File } | { kind: 'market'; pluginID: string; version: string };
+export type PluginInstallSource =
+  { kind: 'file'; file: File } | { kind: 'market'; source: PluginMarketSource; pluginID: string; version: string };
 
 export type PluginGrantMode = 'install' | 'upgrade' | 'edit';
 
@@ -41,7 +43,13 @@ export function usePluginGrantFlow() {
   const submit = (source: PluginInstallSource, grantedPermissions: string[] | null, grantedNetwork: string[] | null) =>
     source.kind === 'file'
       ? installPlugin.mutateAsync({ file: source.file, grantedPermissions, grantedNetwork })
-      : installFromMarket.mutateAsync({ pluginID: source.pluginID, version: source.version, grantedPermissions, grantedNetwork });
+      : installFromMarket.mutateAsync({
+          source: source.source,
+          pluginID: source.pluginID,
+          version: source.version,
+          grantedPermissions,
+          grantedNetwork,
+        });
 
   const showPreview = (result: PluginInstallResult, source: PluginInstallSource) => {
     if (!result.upgradePreview || !result.plugin) {

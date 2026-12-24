@@ -3,11 +3,12 @@ extend type Query {
   pluginRuntimeStatuses: [PluginRuntimeStatus!]!
   pluginCountersArePerInstance: Boolean!
   pluginMarket: [PluginMarketEntry!]!
+  pluginMarketCatalog: PluginMarketCatalog!
 }
 
 extend type Mutation {
   installPlugin(file: Upload!, grantedPermissions: [String!], grantedNetwork: [String!]): PluginInstallResult!
-  installPluginFromMarket(pluginID: String!, version: String!, grantedPermissions: [String!], grantedNetwork: [String!]): PluginInstallResult!
+  installPluginFromMarket(pluginID: String!, version: String!, source: PluginMarketSource! = UPSTREAM, grantedPermissions: [String!], grantedNetwork: [String!]): PluginInstallResult!
   enablePlugin(id: ID!, grantedPermissions: [String!]!, grantedNetwork: [String!]!): Plugin!
   disablePlugin(id: ID!): Plugin!
   updatePluginSettings(id: ID!, priority: Int!, config: Map!): Plugin!
@@ -89,7 +90,18 @@ type PluginInstallResult {
   upgradePreview: PluginUpgradePreview
 }
 
+enum PluginMarketSource {
+  UPSTREAM
+  SYH1906
+}
+
+type PluginMarketCatalog {
+  entries: [PluginMarketEntry!]!
+  failedSources: [PluginMarketSource!]!
+}
+
 type PluginMarketEntry {
+  source: PluginMarketSource!
   id: String!
   name: String!
   description: String!

@@ -18,11 +18,13 @@ type PluginGroupReport struct {
 }
 
 type PluginGroupField struct {
-	Key    string      `json:"key"`
-	Title  PluginTitle `json:"title"`
-	Type   string      `json:"type"`
-	Slots  []string    `json:"slots"`
-	Export bool        `json:"export,omitempty"`
+	Key               string      `json:"key"`
+	Title             PluginTitle `json:"title"`
+	Type              string      `json:"type"`
+	Slots             []string    `json:"slots"`
+	Export            bool        `json:"export,omitempty"`
+	SummaryDetailOf   string      `json:"summaryDetailOf,omitempty"`
+	HighlightPositive bool        `json:"highlightPositive,omitempty"`
 }
 
 func (r *PluginGroupReport) HasSlot(slot string) bool {
@@ -68,6 +70,17 @@ func (r *PluginGroupReport) validate() error {
 		}
 		if f.Export && !r.HasSlot(GroupColumnsSlot) {
 			return fmt.Errorf("group export requires a leaderboard column")
+		}
+		if (f.SummaryDetailOf != "" || f.HighlightPositive) && !slices.Contains(f.Slots, GroupSummarySlot) {
+			return fmt.Errorf("group field %q requires a summary slot for summary presentation", f.Key)
+		}
+		if f.HighlightPositive && (f.Type == "text" || f.SummaryDetailOf != "") {
+			return fmt.Errorf("highlightPositive requires a numeric summary metric on %q", f.Key)
+		}
+		if f.SummaryDetailOf != "" && !slices.ContainsFunc(r.Fields, func(parent PluginGroupField) bool {
+			return parent.Key == f.SummaryDetailOf && parent.SummaryDetailOf == "" && slices.Contains(parent.Slots, GroupSummarySlot)
+		}) {
+			return fmt.Errorf("group field %q must reference a top-level summary metric in summaryDetailOf", f.Key)
 		}
 	}
 	return nil

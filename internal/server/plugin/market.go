@@ -11,31 +11,49 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/samber/lo"
+	"golang.org/x/sync/singleflight"
 
+	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/build"
+	"github.com/looplj/axonhub/internal/ent"
+	entplugin "github.com/looplj/axonhub/internal/ent/plugin"
+	"github.com/looplj/axonhub/internal/log"
+	"github.com/looplj/axonhub/internal/objects"
 )
 
+type MarketSource string
+
 const (
-	// MarketIndexURL is the only plugin market index. It is not configurable.
-	// The file lives in this repository, so publishing an entry does not require an AxonHub release.
-	MarketIndexURL = "https://raw.githubusercontent.com/looplj/axonhub/unstable/plugins/registry.json"
+	MarketUpstream MarketSource = "UPSTREAM"
+	MarketSyh1906  MarketSource = "SYH1906"
+
+	MarketIndexURL        = "https://raw.githubusercontent.com/looplj/axonhub/unstable/plugins/registry.json"
+	Syh1906MarketIndexURL = "https://raw.githubusercontent.com/Syh1906/axon-hub-plugins/main/registry.json"
+	marketIDPrefix        = "syh1906."
 
 	marketIndexMaxBytes = 1 << 20
 	marketIndexTTL      = 5 * time.Minute
 	marketFetchTimeout  = 15 * time.Second
 )
 
-// MarketEntry is one compatible plugin from the official index.
+type MarketListing struct {
+	Entries       []*MarketEntry
+	FailedSources []MarketSource
+}
+
+// MarketEntry is one compatible plugin from a fixed index.
 // Only the highest compatible version is offered. UpdateFrom is the installed
 // version when that version is older than the offer, or when it is not valid
 // semver and differs from the offer. Equal versions and newer installs leave
 // UpdateFrom empty. InstalledVersion is empty when the plugin is not installed.
 type MarketEntry struct {
+	Source           MarketSource
 	ID               string
 	Name             string
 	Description      string
@@ -48,7 +66,7 @@ type MarketEntry struct {
 // marketIndexCache is a successful index response. Failures are not stored.
 type marketIndexCache struct {
 	fetchedAt time.Time
-	body      []byte
+	index     *marketIndexData
 }
 
 type marketVersion struct {
@@ -67,12 +85,15 @@ type marketOffer struct {
 }
 
 type marketIndexData struct {
+	source   MarketSource
 	offers   []*marketOffer
 	versions map[string][]marketVersion
+	// 原版本不再兼容当前宿主时，仍需核对已安装包的来源。
+	published map[string]map[string]string
 }
 
 // SetMarketClient injects the HTTP client used for the index and packages.
-// A nil client uses the default transport. Callers cannot change MarketIndexURL.
+// A nil client uses the default transport.
 func (m *Manager) SetMarketClient(client *http.Client) {
 	m.marketMu.Lock()
 	defer m.marketMu.Unlock()
@@ -86,45 +107,85 @@ func (m *Manager) SetMarketClock(now func() time.Time) {
 	m.marketNow = now
 }
 
-// MarketCatalog returns compatible plugins in index order.
+// MarketCatalog preserves the upstream-only query for older clients.
 func (m *Manager) MarketCatalog(ctx context.Context) ([]*MarketEntry, error) {
-	index, err := m.readMarketIndex(ctx)
+	listing, err := m.marketCatalog(ctx, MarketUpstream)
 	if err != nil {
 		return nil, err
+	}
+	return listing.Entries, nil
+}
+
+func (m *Manager) CombinedMarketCatalog(ctx context.Context) (*MarketListing, error) {
+	return m.marketCatalog(ctx, MarketUpstream, MarketSyh1906)
+}
+
+func (m *Manager) marketCatalog(ctx context.Context, sources ...MarketSource) (*MarketListing, error) {
+	// 同时发起请求，按固定来源顺序展示，避免网络延迟改变卡片位置。
+	pending := make([]<-chan singleflight.Result, len(sources))
+	for i, source := range sources {
+		pending[i] = m.loadMarketIndex(ctx, source)
 	}
 	installed, err := m.installedMarketVersions(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]*MarketEntry, 0, len(index.offers))
-	for _, offer := range index.offers {
-		entry := &MarketEntry{
-			ID:             offer.ID,
-			Name:           offer.Name,
-			Description:    offer.Description,
-			Version:        offer.Best.Version,
-			AxonhubVersion: offer.Best.AxonhubVersion,
+	listing := &MarketListing{}
+	var failures []error
+	for i, result := range pending {
+		index, err := awaitMarketIndex(ctx, result)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			failures = append(failures, fmt.Errorf("%s: %w", sources[i], err))
+			listing.FailedSources = append(listing.FailedSources, sources[i])
+			continue
 		}
-		if current, ok := installed[offer.ID]; ok {
-			entry.InstalledVersion = lo.ToPtr(current)
-			entry.UpdateFrom = marketUpdateFrom(current, offer.Best.Version)
+		for _, offer := range index.offers {
+			entry := &MarketEntry{
+				Source:         index.source,
+				ID:             offer.ID,
+				Name:           offer.Name,
+				Description:    offer.Description,
+				Version:        offer.Best.Version,
+				AxonhubVersion: offer.Best.AxonhubVersion,
+			}
+			if current, ok := installed[offer.ID]; ok {
+				entry.InstalledVersion = lo.ToPtr(current.Version)
+				if index.canUpgrade(current.PluginID, current.Version, current.PackageSha256) {
+					entry.UpdateFrom = marketUpdateFrom(current.Version, offer.Best.Version)
+				}
+			}
+			listing.Entries = append(listing.Entries, entry)
 		}
-		out = append(out, entry)
 	}
-	return out, nil
+	if len(failures) == len(sources) {
+		return nil, errors.Join(failures...)
+	}
+	for _, failure := range failures {
+		log.Warn(ctx, "plugin market source unavailable", log.Cause(failure))
+	}
+	return listing, nil
 }
 
-// InstallFromMarket downloads one compatible index version and installs it.
-// version must be present in the index, not only the highest offer.
-// The returned bytes are the downloaded archive, including when Install returns a preview.
-func (m *Manager) InstallFromMarket(ctx context.Context, pluginID, version string, submitted *[]string, submittedNetwork *[]string) (*InstallResult, []byte, error) {
-	index, err := m.readMarketIndex(ctx)
+func (data *marketIndexData) canUpgrade(id, version, digest string) bool {
+	return data.source == MarketUpstream || (digest != "" && data.published[id][version] == digest)
+}
+
+func (m *Manager) InstallFromMarket(ctx context.Context, pluginID, version string, submitted, submittedNetwork *[]string) (*InstallResult, []byte, error) {
+	return m.InstallFromMarketSource(ctx, MarketUpstream, pluginID, version, submitted, submittedNetwork)
+}
+
+// InstallFromMarketSource resolves the exact version in the selected index, including on grant confirmation.
+func (m *Manager) InstallFromMarketSource(ctx context.Context, source MarketSource, pluginID, version string, submitted, submittedNetwork *[]string) (*InstallResult, []byte, error) {
+	index, err := awaitMarketIndex(ctx, m.loadMarketIndex(ctx, source))
 	if err != nil {
 		return nil, nil, err
 	}
 	match, ok := index.find(pluginID, version)
 	if !ok {
-		return nil, nil, fmt.Errorf("plugin %q version %q is not available in the market index", pluginID, version)
+		return nil, nil, fmt.Errorf("plugin %q version %q is not available in the market index %s", pluginID, version, source)
 	}
 	body, err := m.fetchMarket(ctx, match.URL, MaxPackageBytes)
 	if err != nil {
@@ -141,55 +202,64 @@ func (m *Manager) InstallFromMarket(ctx context.Context, pluginID, version strin
 	if pkg.Manifest.ID != pluginID || pkg.Manifest.Version != match.Version {
 		return nil, nil, fmt.Errorf("market package manifest does not match plugin %q version %q", pluginID, version)
 	}
-	result, err := m.Install(ctx, body, submitted, submittedNetwork)
+	result, err := m.installPackage(ctx, body, pkg, submitted, submittedNetwork, index)
 	if err != nil {
 		return nil, nil, err
 	}
 	return result, body, nil
 }
 
-func (m *Manager) readMarketIndex(ctx context.Context) (*marketIndexData, error) {
-	body, err := m.loadMarketIndex(ctx)
-	if err != nil {
-		return nil, err
+func awaitMarketIndex(ctx context.Context, pending <-chan singleflight.Result) (*marketIndexData, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case result := <-pending:
+		if result.Err != nil {
+			return nil, result.Err
+		}
+		return result.Val.(*marketIndexData), nil
 	}
-	return parseMarketIndex(body, build.Version)
 }
 
-func (m *Manager) loadMarketIndex(ctx context.Context) ([]byte, error) {
-	if body, ok := m.cachedMarketIndex(m.marketTime()); ok {
-		return body, nil
-	}
-	body, err := m.fetchMarket(ctx, MarketIndexURL, marketIndexMaxBytes)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := parseMarketIndex(body, build.Version); err != nil {
-		return nil, err
-	}
-	m.storeMarketIndex(m.marketTime(), body)
-	return body, nil
-}
+func (m *Manager) loadMarketIndex(ctx context.Context, source MarketSource) <-chan singleflight.Result {
+	return m.marketFlight.DoChan(string(source), func() (any, error) {
+		var address string
+		switch source {
+		case MarketUpstream:
+			address = MarketIndexURL
+		case MarketSyh1906:
+			address = Syh1906MarketIndexURL
+		default:
+			return nil, fmt.Errorf("unknown plugin market source %q", source)
+		}
 
-func (m *Manager) cachedMarketIndex(now time.Time) ([]byte, bool) {
-	m.marketMu.Lock()
-	defer m.marketMu.Unlock()
-	if m.marketCache == nil || now.Before(m.marketCache.fetchedAt) {
-		return nil, false
-	}
-	if now.Sub(m.marketCache.fetchedAt) >= marketIndexTTL {
-		return nil, false
-	}
-	return append([]byte(nil), m.marketCache.body...), true
-}
+		m.marketMu.Lock()
+		cached, ok := m.marketCache[source]
+		m.marketMu.Unlock()
+		if age := m.marketTime().Sub(cached.fetchedAt); ok && age >= 0 && age < marketIndexTTL {
+			return cached.index, nil
+		}
 
-func (m *Manager) storeMarketIndex(now time.Time, body []byte) {
-	m.marketMu.Lock()
-	defer m.marketMu.Unlock()
-	m.marketCache = &marketIndexCache{
-		fetchedAt: now,
-		body:      append([]byte(nil), body...),
-	}
+		// 多个页面共享同一次读取，各调用方可独立取消等待。
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), marketFetchTimeout)
+		defer cancel()
+		body, err := m.fetchMarket(fetchCtx, address, marketIndexMaxBytes)
+		if err != nil {
+			return nil, err
+		}
+		index, err := parseMarketIndex(source, body, build.Version)
+		if err != nil {
+			return nil, err
+		}
+		entry := marketIndexCache{fetchedAt: m.marketTime(), index: index}
+		m.marketMu.Lock()
+		if m.marketCache == nil {
+			m.marketCache = make(map[MarketSource]marketIndexCache)
+		}
+		m.marketCache[source] = entry
+		m.marketMu.Unlock()
+		return index, nil
+	})
 }
 
 func (m *Manager) marketTime() time.Time {
@@ -282,17 +352,19 @@ func validateMarketURL(raw string) error {
 	return nil
 }
 
-func (m *Manager) installedMarketVersions(ctx context.Context) (map[string]string, error) {
-	rows, err := m.queryRecords(ctx)
+func (m *Manager) installedMarketVersions(ctx context.Context) (map[string]*ent.Plugin, error) {
+	ctx = authz.WithSystemBypass(ctx, pluginBypassReason)
+	rows, err := m.client(ctx).Plugin.Query().
+		Select(entplugin.FieldPluginID, entplugin.FieldVersion, entplugin.FieldPackageSha256).All(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query installed plugin versions: %w", err)
 	}
-	installed := make(map[string]string, len(rows))
+	installed := make(map[string]*ent.Plugin, len(rows))
 	for _, row := range rows {
 		if _, exists := installed[row.PluginID]; exists {
 			continue
 		}
-		installed[row.PluginID] = row.Version
+		installed[row.PluginID] = row
 	}
 	return installed, nil
 }
@@ -312,7 +384,10 @@ func marketUpdateFrom(installed, offered string) *string {
 	return nil
 }
 
-func parseMarketIndex(body []byte, runtime string) (*marketIndexData, error) {
+var marketSlugPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+var marketReleasePattern = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
+
+func parseMarketIndex(source MarketSource, body []byte, runtime string) (*marketIndexData, error) {
 	var envelope struct {
 		SchemaVersion json.RawMessage `json:"schemaVersion"`
 		Plugins       json.RawMessage `json:"plugins"`
@@ -328,16 +403,42 @@ func parseMarketIndex(body []byte, runtime string) (*marketIndexData, error) {
 		return nil, errors.New("market index plugins must be an array")
 	}
 	data := &marketIndexData{
-		versions: map[string][]marketVersion{},
+		source:    source,
+		versions:  map[string][]marketVersion{},
+		published: make(map[string]map[string]string),
 	}
 	for _, rawPlugin := range plugins {
 		id, name, description, versions, keep := decodeMarketPlugin(rawPlugin)
-		if !keep {
+		slug, reserved := strings.CutPrefix(id, marketIDPrefix)
+		if !keep || reserved != (source == MarketSyh1906) {
 			continue
 		}
+		if reserved {
+			if len(id) > objects.MaxPluginIDLength || !marketSlugPattern.MatchString(slug) {
+				continue
+			}
+			if data.published[id] != nil {
+				return nil, fmt.Errorf("duplicate market plugin %q", id)
+			}
+			data.published[id] = make(map[string]string)
+		}
 		for _, rawVersion := range versions {
-			parsed, sem, accept := acceptMarketVersion(rawVersion, runtime)
+			parsed, sem, accept := decodeMarketVersion(rawVersion)
 			if !accept {
+				continue
+			}
+			if reserved {
+				version := parsed.Version
+				expected := fmt.Sprintf("https://github.com/Syh1906/axon-hub-plugins/releases/download/%s-v%s/%s-%s.axplugin", slug, version, slug, version)
+				if !marketReleasePattern.MatchString(version) || parsed.URL != expected {
+					continue
+				}
+				if _, exists := data.published[id][version]; exists {
+					return nil, fmt.Errorf("duplicate market version %q for plugin %q", version, id)
+				}
+				data.published[id][version] = parsed.SHA256
+			}
+			if err := checkAxonhubVersion(parsed.AxonhubVersion, runtime); err != nil {
 				continue
 			}
 			offer := data.offerFor(id, name, description)
@@ -418,7 +519,7 @@ func decodeMarketPlugin(raw json.RawMessage) (string, string, string, []json.Raw
 	return id, name, plugin.Description, versions, true
 }
 
-func acceptMarketVersion(raw json.RawMessage, runtime string) (marketVersion, *semver.Version, bool) {
+func decodeMarketVersion(raw json.RawMessage) (marketVersion, *semver.Version, bool) {
 	var item struct {
 		Version        string `json:"version"`
 		URL            string `json:"url"`
@@ -440,9 +541,6 @@ func acceptMarketVersion(raw json.RawMessage, runtime string) (marketVersion, *s
 	}
 	parsed, err := semver.NewVersion(item.Version)
 	if err != nil {
-		return marketVersion{}, nil, false
-	}
-	if err := checkAxonhubVersion(item.AxonhubVersion, runtime); err != nil {
 		return marketVersion{}, nil, false
 	}
 	return marketVersion{

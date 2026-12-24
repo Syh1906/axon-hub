@@ -1,0 +1,3 @@
+[submodule "axon-hub-plugins"]
+	path = plugins/market
+	url = https://github.com/Syh1906/axon-hub-plugins.git

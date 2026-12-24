@@ -27,3 +27,6 @@ verification-scratch
 .builds
 docs
 design-qa.md
+
+# 插件独立打包和发布，宿主镜像不需要子模块源码。
+plugins/market

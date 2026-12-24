@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,29 +105,29 @@ func TestGroupConfigAndReports(t *testing.T) {
 	for _, id := range []int{first.ID, other.ID, second.ID} {
 		result.Entries = append(result.Entries, &biz.ConsumptionEntry{ID: objects.GUID{ID: id}, Metrics: biz.ConsumptionMetrics{TotalCost: 10.25}})
 	}
-	summary, err := m.GroupReport(ctx, objects.GroupSummarySlot, result, false, "")
+	summary, err := m.GroupReport(ctx, objects.GroupSummarySlot, result, nil)
 	require.NoError(t, err)
 	require.False(t, summary.Unavailable)
 	require.Equal(t, [][]any{{10.25, 0.0}, {10.25, nil}, {10.25, 1.0}}, summary.Blocks[0].Rows)
-	report, err := m.GroupReport(ctx, objects.GroupColumnsSlot, result, false, "")
+	report, err := m.GroupReport(ctx, objects.GroupColumnsSlot, result, nil)
 	require.NoError(t, err)
 	require.Equal(t, [][]any{{0.0}, {nil}, {1.0}}, report.Blocks[0].Rows)
 	require.Equal(t, "参考值", report.Blocks[0].Fields[0].Title.Localize("zh"))
 	result.Entries[2].Metrics.UnpricedRequestCount = 2
 	incomplete := *result
 	incomplete.Entries = result.Entries[2:]
-	summary, err = m.GroupReport(ctx, objects.GroupSummarySlot, &incomplete, false, "")
+	summary, err = m.GroupReport(ctx, objects.GroupSummarySlot, &incomplete, nil)
 	require.NoError(t, err)
 	require.Equal(t, 2, summary.Unpriced)
 	require.Equal(t, [][]any{{nil, 1.0}}, summary.Blocks[0].Rows)
-	workbook, err := m.GroupReport(ctx, objects.GroupColumnsSlot, result, true, report.Revision)
+	workbook, err := m.GroupReport(ctx, objects.GroupColumnsSlot, result, &GroupExport{Revision: report.Revision, Locale: "zh"})
 	require.NoError(t, err)
 	require.Equal(t, [][]any{{0.0, 0.0}, {nil, 0.0}, {1.0, 2.0}}, workbook.Blocks[0].Rows)
 	payload[0].Version = saved[0].Version
 	payload[0].Value = objects.JSONRawMessage(`{"reference":4}`)
 	_, err = m.SaveGroupConfigs(ctx, target, payload[:1], nil)
 	require.NoError(t, err)
-	_, err = m.GroupReport(ctx, objects.GroupColumnsSlot, result, true, report.Revision)
+	_, err = m.GroupReport(ctx, objects.GroupColumnsSlot, result, &GroupExport{Revision: report.Revision, Locale: "zh"})
 	require.ErrorIs(t, err, biz.ErrRankingChanged)
 	require.NoError(t, m.Disable(ctx, installed.ID))
 	_, err = m.SaveGroupConfigs(ctx, target, payload[:1], nil)
@@ -176,10 +177,10 @@ func TestGroupReportBatchBoundaries(t *testing.T) {
 	for i := len(ids) - 1; i >= 0; i-- {
 		result.Entries = append(result.Entries, &biz.ConsumptionEntry{ID: objects.GUID{ID: ids[i]}})
 	}
-	page, err := m.GroupReport(ctx, objects.GroupColumnsSlot, result, false, "")
+	page, err := m.GroupReport(ctx, objects.GroupColumnsSlot, result, nil)
 	require.NoError(t, err)
 	require.Len(t, page.Blocks[0].Rows, len(ids))
-	export, err := m.GroupReport(ctx, objects.GroupColumnsSlot, result, true, page.Revision)
+	export, err := m.GroupReport(ctx, objects.GroupColumnsSlot, result, &GroupExport{Revision: page.Revision, Locale: "en"})
 	require.NoError(t, err)
 	for i, row := range page.Blocks[0].Rows {
 		require.Equal(t, float64(100-i), row[0])
@@ -203,14 +204,39 @@ func TestGroupReportIsolation(t *testing.T) {
 	result := &biz.ConsumptionResult{Timezone: "UTC", RangeStart: &start, Entries: []*biz.ConsumptionEntry{
 		{ID: objects.GUID{ID: group.ID}, Metrics: biz.ConsumptionMetrics{TotalCost: 9.5}},
 	}}
-	page, err := m.GroupReport(ctx, objects.GroupColumnsSlot, result, false, "")
+	page, err := m.GroupReport(ctx, objects.GroupColumnsSlot, result, nil)
 	require.NoError(t, err)
 	require.True(t, page.Unavailable)
 	require.True(t, page.Blocks[0].Unavailable)
 	require.Empty(t, page.Blocks[0].Rows)
 	require.Equal(t, 9.5, result.Entries[0].Metrics.TotalCost)
-	_, err = m.GroupReport(ctx, objects.GroupColumnsSlot, result, true, page.Revision)
+	_, err = m.GroupReport(ctx, objects.GroupColumnsSlot, result, &GroupExport{Revision: page.Revision, Locale: "zh"})
 	require.ErrorContains(t, err, "fixture.timeout")
+}
+
+func TestGroupSummaryPresentation(t *testing.T) {
+	const raw = `{"schemaVersion":1,"id":"fixture.summary","name":"Summary","version":"1.0.0",
+		"axonhubVersion":"*","pluginApiVersion":1,"permissions":["show_group_summary","show_group_columns"],
+		"ui":{"groupReport":{"title":"Test","fields":[
+			{"key":"value","title":"Value","type":"number","slots":["key-group.usage.summary"],"highlightPositive":true},
+			{"key":"unit","title":"Unit","type":"text","slots":["key-group.usage.summary"],"summaryDetailOf":"value"},
+			{"key":"label","title":"Label","type":"text","slots":["leaderboard.key-group.columns"],"export":true}
+		]}}}`
+	manifest, err := ParseManifest([]byte(raw), "v1.0.0")
+	require.NoError(t, err)
+	fields := manifest.UI.GroupReport.Fields
+	require.True(t, fields[0].HighlightPositive)
+	require.Equal(t, "value", fields[1].SummaryDetailOf)
+	for _, invalid := range []struct{ from, to string }{
+		{`"summaryDetailOf":"value"`, `"summaryDetailOf":"unit"`},
+		{`"summaryDetailOf":"value"`, `"summaryDetailOf":"label"`},
+		{`"summaryDetailOf":"value"`, `"summaryDetailOf":"missing"`},
+		{`"type":"number"`, `"type":"text"`},
+		{`"export":true`, `"export":true,"highlightPositive":true`},
+	} {
+		_, err = ParseManifest([]byte(strings.Replace(raw, invalid.from, invalid.to, 1)), "v1.0.0")
+		require.Error(t, err, invalid.to)
+	}
 }
 
 func TestGroupActionManifest(t *testing.T) {

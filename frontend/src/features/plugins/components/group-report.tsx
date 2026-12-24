@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { cn } from '@/lib/utils';
 import { currencyFractionDigits } from '@/utils/currency-display';
 import { Badge } from '@/components/ui/badge';
 import { resolvePluginTitle } from '../plugin-ui';
@@ -33,15 +34,28 @@ export function GroupSummary({ report, decimals, timezone }: { report: GroupRepo
             {report.asOf && <> · {t('plugins.groups.asOf', { time: new Date(report.asOf).toLocaleString(i18n.language, { timeZone: timezone }) })}</>}
           </span>
         </div>
-        <dl className='grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(150px,1fr))]'>
-          {block.fields.map((field, i) => (
-            <div className='min-w-0' key={field.key}>
-              <dt className='text-muted-foreground text-sm'>{resolvePluginTitle(field.title, i18n.language, field.key)}</dt>
-              <dd className='mt-1 text-xl font-semibold tabular-nums'>
-                <GroupValue value={block.rows?.[0]?.[i]} type={field.type} currency={report.currency!} decimals={decimals} />
-              </dd>
-            </div>
-          ))}
+        <dl className={cn('grid gap-4', block.fields.some(field => field.summaryDetailOf)
+          ? '[grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr))]'
+          : '[grid-template-columns:repeat(auto-fit,minmax(150px,1fr))]')}>
+          {block.fields.map((field, i) => {
+            if (field.summaryDetailOf) return null;
+            const value = block.rows?.[0]?.[i];
+            const highlight = field.highlightPositive && typeof value === 'number' && value > 0;
+            return (
+              <div className='min-w-0' key={field.key}>
+                <dt className='text-muted-foreground text-sm'>{resolvePluginTitle(field.title, i18n.language, field.key)}</dt>
+                <dd className={cn('mt-1 text-xl font-semibold tabular-nums [overflow-wrap:anywhere]', highlight && 'text-primary')}>
+                  <GroupValue value={value} type={field.type} currency={report.currency!} decimals={decimals} />
+                </dd>
+                {block.fields.map((detail, j) => detail.summaryDetailOf === field.key && (
+                  <dd key={detail.key} className='text-muted-foreground mt-1 mr-3 inline-block max-w-full align-top text-xs tabular-nums [overflow-wrap:anywhere]'>
+                    {resolvePluginTitle(detail.title, i18n.language, detail.key)}{' '}
+                    <GroupValue value={block.rows?.[0]?.[j]} type={detail.type} currency={report.currency!} decimals={decimals} />
+                  </dd>
+                ))}
+              </div>
+            );
+          })}
         </dl>
       </section>
     ))}

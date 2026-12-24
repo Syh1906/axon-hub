@@ -1,8 +1,17 @@
 'use client';
 
 import { useState } from 'react';
-import { IconArrowUp, IconCircleCheckFilled, IconDownload, IconLoader2, IconBuildingStore, IconSearch } from '@tabler/icons-react';
+import {
+  IconAlertTriangle,
+  IconArrowUp,
+  IconCircleCheckFilled,
+  IconDownload,
+  IconLoader2,
+  IconBuildingStore,
+  IconSearch,
+} from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { usePluginMarket, type PluginMarketEntry } from '../data/plugins';
 import { matchesPluginSearch, PluginAvatar, PluginEmptyState, PluginGrid, PluginGridSkeleton } from './plugin-visuals';
@@ -23,7 +32,9 @@ export function PluginMarket({ search, canManage, busy, onInstall }: PluginMarke
   const marketQuery = usePluginMarket();
   const [activeID, setActiveID] = useState<string | null>(null);
 
-  const entries = marketQuery.data?.pluginMarket ?? [];
+  const catalog = marketQuery.data?.pluginMarketCatalog;
+  const entries = catalog?.entries ?? [];
+  const failedSource = catalog?.failedSources[0];
   const visible = entries.filter((entry) => matchesPluginSearch(search, entry.name, entry.id, entry.description));
 
   const begin = async (entry: PluginMarketEntry, intent: 'install' | 'upgrade') => {
@@ -52,41 +63,61 @@ export function PluginMarket({ search, canManage, busy, onInstall }: PluginMarke
       />
     );
   }
+  const warning = failedSource && (
+    <Alert className='border-primary/30 bg-primary/5'>
+      <IconAlertTriangle className='text-primary' />
+      <AlertDescription className='text-foreground'>
+        {t('plugins.market.partial', {
+          failed: t(`plugins.market.source.${failedSource}`),
+          available: t(failedSource === 'UPSTREAM' ? 'plugins.market.source.SYH1906' : 'plugins.market.source.UPSTREAM'),
+        })}
+      </AlertDescription>
+    </Alert>
+  );
   if (entries.length === 0) {
-    return <PluginEmptyState icon={<IconBuildingStore />} title={t('plugins.market.empty')} />;
-  }
-  if (visible.length === 0) {
-    return <PluginEmptyState icon={<IconSearch />} title={t('plugins.noMatch')} />;
+    return warning || <PluginEmptyState icon={<IconBuildingStore />} title={t('plugins.market.empty')} />;
   }
 
   return (
-    <PluginGrid>
-      {visible.map((entry) => (
-        <div
-          key={entry.id}
-          data-testid='plugin-market-entry'
-          className='bg-card flex flex-col overflow-hidden rounded-2xl border shadow-xs transition-all hover:shadow-md'
-        >
-          <div className='flex flex-1 flex-col gap-3 p-4'>
-            <div className='flex items-start gap-3'>
-              <PluginAvatar id={entry.id} name={entry.name} />
-              <div className='min-w-0 flex-1'>
-                <div className='truncate font-semibold'>{entry.name || entry.id}</div>
-                <div className='text-muted-foreground truncate font-mono text-xs'>{entry.id}</div>
+    <div className='flex flex-col gap-4'>
+      {warning}
+      {visible.length === 0 ? (
+        <PluginEmptyState icon={<IconSearch />} title={t('plugins.noMatch')} />
+      ) : (
+        <PluginGrid>
+          {visible.map((entry) => (
+            <div
+              key={entry.id}
+              data-testid='plugin-market-entry'
+              className='bg-card flex flex-col overflow-hidden rounded-2xl border shadow-xs transition-all hover:shadow-md'
+            >
+              <div className='flex flex-1 flex-col gap-3 p-4'>
+                <div className='flex items-start gap-3'>
+                  <PluginAvatar id={entry.id} name={entry.name} />
+                  <div className='min-w-0 flex-1'>
+                    <div className='truncate font-semibold'>{entry.name || entry.id}</div>
+                    <div className='text-muted-foreground truncate font-mono text-xs'>{entry.id}</div>
+                  </div>
+                  <span className='text-muted-foreground bg-muted shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[11px]'>
+                    {entry.version}
+                  </span>
+                </div>
+                <p className='text-muted-foreground line-clamp-3 min-h-10 text-sm'>{entry.description}</p>
               </div>
-              <span className='text-muted-foreground bg-muted shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[11px]'>{entry.version}</span>
+              <div className='bg-muted/30 flex min-h-[52px] items-center gap-3 border-t px-4 py-2.5'>
+                <div className='text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs'>
+                  <span>{t(`plugins.market.source.${entry.source}`)}</span>
+                  <MarketState entry={entry} />
+                </div>
+                <div className='ml-auto'>
+                  <MarketAction entry={entry} canManage={canManage} busy={busy} active={activeID === entry.id} onBegin={begin} />
+                </div>
+              </div>
             </div>
-            <p className='text-muted-foreground line-clamp-3 min-h-10 text-sm'>{entry.description}</p>
-          </div>
-          <div className='bg-muted/30 flex min-h-[52px] items-center gap-3 border-t px-4 py-2.5'>
-            <MarketState entry={entry} />
-            <div className='ml-auto'>
-              <MarketAction entry={entry} canManage={canManage} busy={busy} active={activeID === entry.id} onBegin={begin} />
-            </div>
-          </div>
-        </div>
-      ))}
-    </PluginGrid>
+          ))}
+        </PluginGrid>
+      )}
+    </div>
   );
 }
 

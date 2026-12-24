@@ -1296,6 +1296,15 @@ models:
   PluginInstallResult:
     model:
       - github.com/looplj/axonhub/internal/server/plugin.InstallView
+  PluginMarketSource:
+    model: github.com/looplj/axonhub/internal/server/plugin.MarketSource
+    enum_values:
+      UPSTREAM:
+        value: github.com/looplj/axonhub/internal/server/plugin.MarketUpstream
+      SYH1906:
+        value: github.com/looplj/axonhub/internal/server/plugin.MarketSyh1906
+  PluginMarketCatalog:
+    model: github.com/looplj/axonhub/internal/server/plugin.MarketListing
   PluginMarketEntry:
     model:
       - github.com/looplj/axonhub/internal/server/plugin.MarketEntry

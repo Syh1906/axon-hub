@@ -368,7 +368,11 @@ export function onEvent(ctx, event) {
 
 在 `ui.groupReport` 声明 `title` 和 1 至 16 个 `fields`。每个字段用唯一的 `key`、`title`、`type`（`money`、`number` 或 `text`）和 `slots` 指定内容和展示位置。`export: true` 会把字段写入 Excel 排行榜，每个分组写一次。仅导出的字段可用 `slots: []`，同一插件须至少声明一列可见榜单字段。
 
-根目录的 [plugin.js](../../../plugins/examples/group-reference/plugin.js) 导出同步函数 `groupReport({ month, currency, timezone, asOf, groups })`。`month` 为 `YYYY-MM`。每组含 `projectID`、`groupID`、十进制计费金额字符串 `cost`、未计价请求数 `unpriced` 和本插件的 `config`。按输入顺序返回 `[{ groupID, values }]`，`values` 以字段 key 为键。金额和数值返回数字，文本最多 512 字节，缺失值返回 null。未计价请求可能使费用不完整，插件应明确标注。
+用量摘要默认将每个字段单独展示。设置 `summaryDetailOf` 可将该字段作为明细放在同一摘要的指定主指标下方。填写主指标的 `key`，不能指向另一条明细。数值或金额主指标可设置 `highlightPositive: true`，在值大于零时突出显示。这两项仅影响摘要排版，导出时各字段仍占独立列。
+
+根目录的 [plugin.js](../../../plugins/examples/group-reference/plugin.js) 导出同步函数 `groupReport({ month, currency, timezone, asOf, groups, exportLocale })`。`month` 为 `YYYY-MM`。每组含 `projectID`、`groupID`、十进制计费金额字符串 `cost`、未计价请求数 `unpriced` 和本插件的 `config`。按输入顺序返回 `[{ groupID, values }]`，`values` 以字段 key 为键。金额和数值返回数字，文本最多 512 字节，缺失值返回 null。未计价请求可能使费用不完整，插件应明确标注。
+
+仅导出时提供 `exportLocale`，值为 `zh` 或 `en`，可用于生成与工作簿语言一致的文本。计算金额时应使用相同的规则和精度，避免语言或显示位数改变核验结果。
 
 每批最多 64 组，执行时间上限 250 毫秒，返回值最多 512 KiB。计算时不能调用宿主接口。页面和导出复用同一计算函数。计算失败时页面保留原有统计并提示扩展不可用。插件或配置版本变化后，刷新榜单再导出。
 
@@ -563,7 +567,17 @@ Owner 启用插件时，授予的是 `permissions` 的子集和 `network` 的子
 
 ## 发布
 
-索引地址是 [https://raw.githubusercontent.com/looplj/axonhub/unstable/plugins/registry.json](https://raw.githubusercontent.com/looplj/axonhub/unstable/plugins/registry.json)。AxonHub 每次按这个 URL 拉取，所以改索引不用发新版本。示例插件不在市场里。
+「插件市场」合并显示「上游」和「Syh1906」两个固定来源。打开页面后，可在卡片左下角核对来源。一个来源暂时不可用时，其余插件仍可安装和升级，点搜索框旁的刷新按钮重试。成功读取的索引会独立缓存 5 分钟。市场故障不影响已安装插件运行和手动上传。
+
+### 独立仓库
+
+「Syh1906」读取 [axon-hub-plugins 的索引](https://github.com/Syh1906/axon-hub-plugins/blob/main/registry.json)。插件标识使用 `syh1906.<目录名>`，由该仓库[按插件发布](https://github.com/Syh1906/axon-hub-plugins/blob/main/docs/manuals/release.md)。联调时可[按需拉取子模块](../../../plugins/README.md#联调独立仓库的插件)。更新索引不用调整主项目的子模块指针。
+
+独立来源只接受该仓库中与标识和版本匹配的 Release 附件。升级时会用已安装版本和文件摘要核对历史记录。若从本地上传了同名但内容不同的包，或旧版已下架，市场不提供自动匹配的升级入口。请先确认来源和配置兼容性，再手动上传。
+
+### 上游市场
+
+AxonHub 在线读取[上游索引](https://raw.githubusercontent.com/looplj/axonhub/unstable/plugins/registry.json)。更新索引无需重新发布 AxonHub。示例插件不在市场里。
 
 把 zip 发布到你自己的 HTTPS 地址，例如 GitHub Release。sha256 是 zip 原始字节的 64 位小写十六进制：
 
@@ -571,7 +585,7 @@ Owner 启用插件时，授予的是 `permissions` 的子集和 `network` 的子
 shasum -a 256 temperature-cap-1.0.0.axplugin
 ```
 
-要让它出现在市场里，向本仓库提交 PR，在 `plugins` 数组里加上一条插件。`versions` 里每一项都要有 `version`、`url`、`sha256` 和 `axonhubVersion`：
+要在上游市场发布插件，请向 [looplj/axonhub](https://github.com/looplj/axonhub) 提交 PR，在 `plugins/registry.json` 的 `plugins` 数组中添加一条记录。`versions` 的每一项都需要 `version`、`url`、`sha256` 和 `axonhubVersion`。
 
 ```json
 {

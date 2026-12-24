@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -424,18 +425,36 @@ func TestPluginMarket(t *testing.T) {
 	    }]
 	  }]
 	}`
-	hits := 0
+	const catalogQuery = `query { pluginMarketCatalog { failedSources entries { source id version installedVersion } } }`
+	const ownID = "syh1906.demo"
+	const asset = "https://github.com/Syh1906/axon-hub-plugins/releases/download/demo-v1.0.0/demo-1.0.0.axplugin"
+	bundle := pluginEndpointZip(t, ownID, []string{}, true)
+	ownIndex := fmt.Sprintf(`{"schemaVersion":1,"plugins":[{"id":"%s","name":"Demo","versions":[
+		{"version":"1.0.0","url":"%s","sha256":"%x","axonhubVersion":"^1.0.0"}]}]}`, ownID, asset, sha256.Sum256(bundle))
+	hits, ownHits := 0, 0
 	manager.SetMarketClient(&http.Client{
 		Transport: pluginRoundTrip(func(r *http.Request) (*http.Response, error) {
-			if r.URL.String() != plugin.MarketIndexURL {
+			var body []byte
+			switch r.URL.String() {
+			case plugin.MarketIndexURL:
+				hits++
+				body = []byte(index)
+			case plugin.Syh1906MarketIndexURL:
+				ownHits++
+				if ownHits == 1 {
+					return nil, fmt.Errorf("market offline")
+				}
+				body = []byte(ownIndex)
+			case asset:
+				body = bundle
+			default:
 				return nil, fmt.Errorf("unexpected market url %s", r.URL)
 			}
-			hits++
 			return &http.Response{
 				StatusCode:    http.StatusOK,
 				Header:        make(http.Header),
-				Body:          io.NopCloser(bytes.NewReader([]byte(index))),
-				ContentLength: int64(len(index)),
+				Body:          io.NopCloser(bytes.NewReader(body)),
+				ContentLength: int64(len(body)),
 				Request:       r,
 			}, nil
 		}),
@@ -486,6 +505,8 @@ func TestPluginMarket(t *testing.T) {
 	current = writer
 	denied, _ = post(pluginMarketQuery, nil)
 	require.Contains(t, errorText(denied), "read_plugins")
+	denied, _ = post(catalogQuery, nil)
+	require.Contains(t, errorText(denied), "read_plugins")
 
 	current = reader
 	listed, raw := post(pluginMarketQuery, nil)
@@ -502,6 +523,22 @@ func TestPluginMarket(t *testing.T) {
 	require.Nil(t, entry["installedVersion"])
 	require.Nil(t, entry["updateFrom"])
 	require.Equal(t, 1, hits)
+	require.Zero(t, ownHits)
+
+	catalog := func() map[string]any {
+		t.Helper()
+		result, raw := post(catalogQuery, nil)
+		require.NotContains(t, result, "errors", raw)
+		return result["data"].(map[string]any)["pluginMarketCatalog"].(map[string]any)
+	}
+	partial := catalog()
+	require.Equal(t, []any{"SYH1906"}, partial["failedSources"])
+	require.Equal(t, "UPSTREAM", partial["entries"].([]any)[0].(map[string]any)["source"])
+	recovered := catalog()
+	require.Equal(t, []any{}, recovered["failedSources"])
+	require.Len(t, recovered["entries"], 2)
+	require.Equal(t, "SYH1906", recovered["entries"].([]any)[1].(map[string]any)["source"])
+	require.Equal(t, 2, ownHits)
 
 	current = reader
 	denied, _ = post(installPluginFromMarketMutation, map[string]any{
@@ -517,6 +554,20 @@ func TestPluginMarket(t *testing.T) {
 	})
 	require.Contains(t, errorText(denied), "owner access required")
 	require.Equal(t, 1, hits)
+
+	const sourced = `mutation Install($source: PluginMarketSource!) {
+		installPluginFromMarket(source: $source, pluginID: "syh1906.demo", version: "1.0.0") { plugin { pluginID enabled } }
+	}`
+	denied, _ = post(sourced, map[string]any{"source": "SYH1906"})
+	require.Contains(t, errorText(denied), "owner access required")
+	current = &ent.User{ID: 1, IsOwner: true}
+	legacy, _ := post(installPluginFromMarketMutation, map[string]any{"pluginID": ownID, "version": "1.0.0"})
+	require.Contains(t, errorText(legacy), "UPSTREAM")
+	result, raw := post(sourced, map[string]any{"source": "SYH1906"})
+	require.NotContains(t, result, "errors", raw)
+	installed := result["data"].(map[string]any)["installPluginFromMarket"].(map[string]any)["plugin"]
+	require.Equal(t, map[string]any{"pluginID": ownID, "enabled": false}, installed)
+	require.Equal(t, "1.0.0", catalog()["entries"].([]any)[1].(map[string]any)["installedVersion"])
 }
 
 type pluginRoundTrip func(*http.Request) (*http.Response, error)

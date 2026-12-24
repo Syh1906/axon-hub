@@ -24,6 +24,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/samber/lo"
 	"go.uber.org/fx"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/ent"
@@ -182,12 +183,13 @@ type Manager struct {
 	callNow func() time.Time
 
 	// marketHTTP, when set, fetches the market index and packages.
-	// Nil uses http.DefaultTransport. The index URL stays MarketIndexURL.
+	// Nil uses http.DefaultTransport. Index addresses are fixed by the host.
 	marketHTTP *http.Client
 	// marketNow is the clock for the market index cache. Nil means time.Now.
-	marketNow   func() time.Time
-	marketMu    sync.Mutex
-	marketCache *marketIndexCache
+	marketNow    func() time.Time
+	marketMu     sync.Mutex
+	marketCache  map[MarketSource]marketIndexCache
+	marketFlight singleflight.Group
 
 	execMu sync.Mutex
 	execs  map[int]*pluginExec
@@ -528,7 +530,10 @@ func (m *Manager) Install(ctx context.Context, zip []byte, submitted *[]string, 
 	if err != nil {
 		return nil, err
 	}
+	return m.installPackage(ctx, zip, pkg, submitted, submittedNetwork, nil)
+}
 
+func (m *Manager) installPackage(ctx context.Context, zip []byte, pkg *Package, submitted, submittedNetwork *[]string, market *marketIndexData) (*InstallResult, error) {
 	ctx = authz.WithSystemBypass(ctx, pluginBypassReason)
 	rows, err := m.queryRecords(ctx, entplugin.PluginIDEQ(pkg.Manifest.ID))
 	if err != nil {
@@ -540,7 +545,7 @@ func (m *Manager) Install(ctx context.Context, zip []byte, submitted *[]string, 
 	if len(rows) > 1 {
 		return nil, fmt.Errorf("plugin %q has more than one active row", pkg.Manifest.ID)
 	}
-	return m.upgradePlugin(ctx, rows[0], zip, pkg, submitted, submittedNetwork)
+	return m.upgradePlugin(ctx, rows[0], zip, pkg, submitted, submittedNetwork, market)
 }
 
 func (m *Manager) insertPlugin(ctx context.Context, zip []byte, pkg *Package, submittedNetwork *[]string) (*InstallResult, error) {
@@ -583,7 +588,7 @@ func (m *Manager) insertPlugin(ctx context.Context, zip []byte, pkg *Package, su
 	return &InstallResult{Plugin: saved}, nil
 }
 
-func (m *Manager) upgradePlugin(ctx context.Context, current pluginRecord, zip []byte, pkg *Package, submitted *[]string, submittedNetwork *[]string) (*InstallResult, error) {
+func (m *Manager) upgradePlugin(ctx context.Context, current pluginRecord, zip []byte, pkg *Package, submitted, submittedNetwork *[]string, market *marketIndexData) (*InstallResult, error) {
 	var (
 		saved   *ent.Plugin
 		preview *UpgradePreview
@@ -592,6 +597,9 @@ func (m *Manager) upgradePlugin(ctx context.Context, current pluginRecord, zip [
 		row, err := m.oneRecord(txCtx, current.ID)
 		if err != nil {
 			return err
+		}
+		if market != nil && !market.canUpgrade(row.PluginID, row.Version, row.PackageSHA256) {
+			return fmt.Errorf("installed plugin %q does not match a published package from %s", row.PluginID, market.source)
 		}
 		plan, err := PrepareUpgrade(&row.Manifest, &pkg.Manifest, row.Granted, row.GrantedNetwork, row.Config, submitted, submittedNetwork)
 		if err != nil {
@@ -608,7 +616,11 @@ func (m *Manager) upgradePlugin(ctx context.Context, current pluginRecord, zip [
 			saved = row.entity()
 			return errUpgradePreview
 		}
-		updated, err := m.client(txCtx).Plugin.UpdateOneID(row.ID).
+		update := m.client(txCtx).Plugin.UpdateOneID(row.ID)
+		if market != nil && market.source == MarketSyh1906 {
+			update.Where(entplugin.PackageSha256EQ(row.PackageSHA256))
+		}
+		updated, err := update.
 			SetName(pkg.Manifest.Name).
 			SetVersion(pkg.Manifest.Version).
 			SetDescription(pkg.Manifest.Description).
