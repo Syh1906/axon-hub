@@ -150,7 +150,7 @@ function BudgetForm({
   return (
     <>
       <div className='min-h-0 space-y-5 overflow-y-auto px-6 py-5'>
-        <p className='bg-muted rounded-md p-3 text-sm'>{t(target.kind === 'group' ? 'budgets.groupHelp' : 'budgets.keyHelp')}</p>
+        <p className='bg-muted rounded-md p-3 text-sm'>{t(view.unlimited ? 'budgets.noLimitSettings' : target.kind === 'group' ? 'budgets.groupHelp' : 'budgets.keyHelp')}</p>
         {!view.accountingStartedAt && <p className='text-muted-foreground text-xs'>{t('budgets.firstActivation')}</p>}
         <div className='flex flex-wrap items-center justify-between gap-3'>
           <h3 className='font-semibold'>{t('budgets.amountLimits')}</h3>

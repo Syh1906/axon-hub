@@ -89,6 +89,75 @@ func TestBudgetPipelineRejectsBeforeTransportAndSettlesActualCost(t *testing.T) 
 	require.Equal(t, "0.00000000", view.Windows[0].Reserved)
 }
 
+func TestBudgetPipelineUnlimitedKeyStillRecordsUsage(t *testing.T) {
+	ctx, db, ch, requests, system, usage, key := setupBudgetRequest(t)
+	group := db.APIKeyGroup.Create().SetProjectID(key.ProjectID).SetName("shared").SaveX(ctx)
+	key = key.Update().SetGroupRef(group.ID).SaveX(ctx)
+	ctx = contexts.WithAPIKey(ctx, key)
+	account := db.BudgetAccount.Query().OnlyX(ctx)
+	account.State.Unlimited = true
+	account.Update().SetState(account.State).ExecX(ctx)
+	state := budget.NewState()
+	state.Policy.StartedAt = time.Now().Add(-time.Second)
+	state.Policy.FixedBalance = new(budget.Amount(100000000))
+	state.Policy.Rules = []budget.Rule{{Period: budget.Total, Mode: budget.Fixed}}
+	shared := db.BudgetAccount.Create().SetProjectID(key.ProjectID).SetOwnerKind(budgetaccount.OwnerKindGroup).SetOwnerID(group.ID).SetState(state).SaveX(ctx)
+	executor := &mockExecutor{response: &httpclient.Response{StatusCode: 200, Body: buildMockOpenAIResponse("budget-response", "gpt-4", "hello", 10, 20), Headers: http.Header{"Content-Type": []string{"application/json"}}}}
+	processor := &ChatCompletionOrchestrator{
+		channelSelector: &staticChannelSelector{candidates: channelsToTestCandidates([]*biz.Channel{ch}, "gpt-4")},
+		Inbound:         openai.NewInboundTransformer(), RequestService: requests, ChannelService: usage.ChannelService,
+		PromptProvider: &stubPromptProvider{}, SystemService: system, UsageLogService: usage,
+		PipelineFactory: pipeline.NewFactory(executor), ModelMapper: NewModelMapper(), channelLimiterManager: NewChannelLimiterManager(),
+	}
+	_, err := processor.Process(ctx, buildTestRequest("gpt-4", "hello", false))
+	require.NoError(t, err)
+	require.True(t, executor.requestCalled)
+	log := db.UsageLog.Query().OnlyX(ctx)
+	require.Equal(t, group.ID, *log.BillingGroupID)
+	require.InDelta(t, 0.6, *log.TotalCost, 0.00000001)
+	require.Zero(t, db.BudgetCharge.Query().CountX(ctx))
+	require.Zero(t, db.BudgetPosting.Query().CountX(ctx))
+	shared = db.BudgetAccount.GetX(ctx, shared.ID)
+	require.Equal(t, budget.Amount(100000000), *shared.State.Policy.FixedBalance)
+	require.Zero(t, shared.Reserved)
+}
+
+func TestBudgetImplicitOutputAdaptsToRemainingBalance(t *testing.T) {
+	ctx, db, ch, requests, system, usage, key := setupBudgetRequest(t)
+	price := objects.ModelPrice{Items: []objects.ModelPriceItem{
+		{ItemCode: objects.PriceItemCodeUsage, Pricing: objects.Pricing{Mode: objects.PricingModeUsagePerUnit, UsagePerUnit: new(decimal.NewFromInt(10))}},
+		{ItemCode: objects.PriceItemCodeCompletion, Pricing: objects.Pricing{Mode: objects.PricingModeUsagePerUnit, UsagePerUnit: new(decimal.NewFromInt(40))}},
+	}}
+	db.ChannelModelPrice.Update().SetPrice(price).ExecX(ctx)
+	db.Model.Create().SetDeveloper("test").SetModelID("gpt-4").SetName("Budget").SetIcon("test").SetGroup("test").SetStatus(model.StatusEnabled).
+		SetModelCard(&objects.ModelCard{Limit: objects.ModelCardLimit{Output: 128000}}).SetSettings(&objects.ModelSettings{}).SaveX(ctx)
+	usage.ChannelService.PreloadModelPricesForTest(ctx, ch)
+	executor := &mockExecutor{response: &httpclient.Response{StatusCode: 200, Body: buildMockOpenAIResponse("budget-response", "gpt-4", "hello", 80000, 500)}}
+	processor := &ChatCompletionOrchestrator{
+		channelSelector: &staticChannelSelector{candidates: channelsToTestCandidates([]*biz.Channel{ch}, "gpt-4")},
+		Inbound:         openai.NewInboundTransformer(), RequestService: requests, ChannelService: usage.ChannelService,
+		PromptProvider: &stubPromptProvider{}, SystemService: system, UsageLogService: usage,
+		PipelineFactory: pipeline.NewFactory(executor), ModelMapper: NewModelMapper(), channelLimiterManager: NewChannelLimiterManager(),
+	}
+	send := func(limit string) error {
+		body := fmt.Appendf(nil, `{"model":"gpt-4",%s"messages":[{"role":"user","content":"%s"}]}`, limit, strings.Repeat("x", 239700))
+		_, err := processor.Process(ctx, &httpclient.Request{Headers: http.Header{"Content-Type": []string{"application/json"}}, Body: body})
+		return err
+	}
+	require.ErrorContains(t, send(`"max_tokens":8192,`), "insufficient_budget")
+	require.False(t, executor.requestCalled)
+	require.Zero(t, db.BudgetCharge.Query().CountX(ctx))
+	require.NoError(t, send(""))
+	require.True(t, executor.requestCalled)
+	charge := db.BudgetCharge.Query().OnlyX(ctx)
+	require.EqualValues(t, 100000000, charge.Estimate)
+	require.EqualValues(t, 82000000, *charge.Actual)
+	view, err := usage.BudgetService.View(ctx, key.ProjectID, "key", key.ID, "UTC")
+	require.NoError(t, err)
+	require.Equal(t, "0.18000000", view.Windows[0].Available)
+	require.Equal(t, "0.00000000", view.Windows[0].Reserved)
+}
+
 func TestBudgetResponsesToolImagesReachTransport(t *testing.T) {
 	ctx, db, ch, requests, system, usage, key := setupBudgetRequest(t)
 	price := objects.ModelPrice{Items: []objects.ModelPriceItem{

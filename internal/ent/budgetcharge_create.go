@@ -117,6 +117,20 @@ func (_c *BudgetChargeCreate) SetEstimate(v int64) *BudgetChargeCreate {
 	return _c
 }
 
+// SetFixedEligible sets the "fixed_eligible" field.
+func (_c *BudgetChargeCreate) SetFixedEligible(v bool) *BudgetChargeCreate {
+	_c.mutation.SetFixedEligible(v)
+	return _c
+}
+
+// SetNillableFixedEligible sets the "fixed_eligible" field if the given value is not nil.
+func (_c *BudgetChargeCreate) SetNillableFixedEligible(v *bool) *BudgetChargeCreate {
+	if v != nil {
+		_c.SetFixedEligible(*v)
+	}
+	return _c
+}
+
 // SetActual sets the "actual" field.
 func (_c *BudgetChargeCreate) SetActual(v int64) *BudgetChargeCreate {
 	_c.mutation.SetActual(v)
@@ -302,6 +316,10 @@ func (_c *BudgetChargeCreate) defaults() error {
 		v := budgetcharge.DefaultUpdatedAt()
 		_c.mutation.SetUpdatedAt(v)
 	}
+	if _, ok := _c.mutation.FixedEligible(); !ok {
+		v := budgetcharge.DefaultFixedEligible
+		_c.mutation.SetFixedEligible(v)
+	}
 	if _, ok := _c.mutation.Status(); !ok {
 		v := budgetcharge.DefaultStatus
 		_c.mutation.SetStatus(v)
@@ -328,6 +346,9 @@ func (_c *BudgetChargeCreate) check() error {
 	}
 	if _, ok := _c.mutation.Estimate(); !ok {
 		return &ValidationError{Name: "estimate", err: errors.New(`ent: missing required field "BudgetCharge.estimate"`)}
+	}
+	if _, ok := _c.mutation.FixedEligible(); !ok {
+		return &ValidationError{Name: "fixed_eligible", err: errors.New(`ent: missing required field "BudgetCharge.fixed_eligible"`)}
 	}
 	if _, ok := _c.mutation.KeyVersions(); !ok {
 		return &ValidationError{Name: "key_versions", err: errors.New(`ent: missing required field "BudgetCharge.key_versions"`)}
@@ -417,6 +438,10 @@ func (_c *BudgetChargeCreate) createSpec() (*BudgetCharge, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.Estimate(); ok {
 		_spec.SetField(budgetcharge.FieldEstimate, field.TypeInt64, value)
 		_node.Estimate = value
+	}
+	if value, ok := _c.mutation.FixedEligible(); ok {
+		_spec.SetField(budgetcharge.FieldFixedEligible, field.TypeBool, value)
+		_node.FixedEligible = value
 	}
 	if value, ok := _c.mutation.Actual(); ok {
 		_spec.SetField(budgetcharge.FieldActual, field.TypeInt64, value)
@@ -769,6 +794,9 @@ func (u *BudgetChargeUpsertOne) UpdateNewValues() *BudgetChargeUpsertOne {
 		}
 		if _, exists := u.create.mutation.Estimate(); exists {
 			s.SetIgnore(budgetcharge.FieldEstimate)
+		}
+		if _, exists := u.create.mutation.FixedEligible(); exists {
+			s.SetIgnore(budgetcharge.FieldFixedEligible)
 		}
 		if _, exists := u.create.mutation.KeyVersions(); exists {
 			s.SetIgnore(budgetcharge.FieldKeyVersions)
@@ -1254,6 +1282,9 @@ func (u *BudgetChargeUpsertBulk) UpdateNewValues() *BudgetChargeUpsertBulk {
 			}
 			if _, exists := b.mutation.Estimate(); exists {
 				s.SetIgnore(budgetcharge.FieldEstimate)
+			}
+			if _, exists := b.mutation.FixedEligible(); exists {
+				s.SetIgnore(budgetcharge.FieldFixedEligible)
 			}
 			if _, exists := b.mutation.KeyVersions(); exists {
 				s.SetIgnore(budgetcharge.FieldKeyVersions)

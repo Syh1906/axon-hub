@@ -1160,6 +1160,9 @@ models:
   GroupWindowGrantInput:
     model:
       - github.com/looplj/axonhub/internal/server/biz.GroupWindowGrantInput
+  FixedCreditInput:
+    model:
+      - github.com/looplj/axonhub/internal/server/biz.FixedCreditInput
   KeyBudgetPatch:
     model:
       - github.com/looplj/axonhub/internal/server/biz.KeyBudgetPatch

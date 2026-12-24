@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import Decimal from 'decimal.js-light';
-import { Pencil, RotateCcw } from 'lucide-react';
+import { ArrowRight, Pencil, RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Separator } from '@/components/ui/separator';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -24,7 +25,7 @@ import { useManagementAPI, type Group, type ManagementRow } from './data';
 import { localExpiry as toLocal, expiryInstant } from './quick-edit-date';
 import { useSubmission } from './submission';
 
-type EditKind = 'name' | 'note' | 'expiry' | BudgetPeriod;
+type EditKind = 'name' | 'note' | 'expiry' | 'fixed' | 'mode' | BudgetPeriod;
 export type QuickEditTarget = {
   kind: 'group' | 'key';
   name: string;
@@ -185,7 +186,10 @@ export function QuickEdit({
       <PopoverTrigger asChild>
         <button
           disabled={disabled}
-          className='hover:bg-muted focus-visible:ring-ring inline-flex max-w-full items-center gap-1 rounded px-1 py-1 text-left outline-none focus-visible:ring-2 disabled:cursor-default'
+          className={cn(
+            'hover:bg-muted focus-visible:ring-ring inline-flex max-w-full items-center gap-1 rounded px-1 py-1 text-left outline-none focus-visible:ring-2 disabled:cursor-default',
+            kind === 'fixed' && 'data-[state=open]:bg-primary/10 px-2'
+          )}
         >
           {children}
           {(kind === 'name' || kind === 'note') && !disabled && <Pencil className='text-muted-foreground size-3 shrink-0' />}
@@ -225,6 +229,11 @@ function QuickForm({
   const { data: settings } = useGeneralSettings();
   const basic = kind === 'name' || kind === 'note';
   const expiry = kind === 'expiry';
+  const fixed = kind === 'fixed';
+  const keyMode = kind === 'mode';
+  const [unlimited, setUnlimited] = useState(snapshot.budget?.unlimited ?? false);
+  const balance = snapshot.budget?.fixedAvailable;
+  const [disableCredit, setDisableCredit] = useState(false);
   const initialWindow = snapshot.budget?.windows.find((w) => w.period === kind);
   const [name, setName] = useState(snapshot.name);
   const [note, setNote] = useState(snapshot.note ?? '');
@@ -238,33 +247,52 @@ function QuickForm({
     if (temporary && !grantView && detail.data && !detail.isFetching && !detail.isError) setGrantView(detail.data);
   }, [temporary, grantView, detail.data, detail.isFetching, detail.isError]);
   const window = temporary ? grantView?.windows.find((w) => w.period === kind) : initialWindow;
+  const view = temporary ? grantView : snapshot.budget;
+  const pendingSplit =
+    snapshot.kind === 'group' &&
+    kind !== 'total' &&
+    view?.fixedAvailable != null &&
+    (Number(view.fixedReserved) > 0 || view.windows.some((w) => Number(w.reserved) > 0));
   const sliding = window && isSliding(window);
   const until = sliding ? window.nextReleaseAt : window?.windowEnd;
   const grantConflict = !!window?.temporaryUntil && (!until || Date.parse(window.temporaryUntil) !== Date.parse(until));
   const showReset = canReset && initialWindow && Number(initialWindow.limit) > 0;
   const scheduleChangesFirst = !!until && !!window?.pendingAt && Date.parse(window.pendingAt) < Date.parse(until);
-  const [amount, setAmount] = useState(initialWindow?.limit ?? '0');
+  const [amount, setAmount] = useState(fixed ? (balance == null ? '' : new Decimal(balance).toFixed()) : (initialWindow?.limit ?? '0'));
   const [date, setDate] = useState(toLocal(snapshot.budget?.expiresAt ?? null));
   const [never, setNever] = useState(!snapshot.budget?.expiresAt);
   const parsedExpiry = expiryInstant(date, snapshot.budget?.expiresAt);
   const validExpiry = Number.isFinite(parsedExpiry.getTime());
-  const validAmount = /^\d+(\.\d{1,8})?$/.test(amount);
-  const limit = validAmount ? new Decimal(amount).plus(mode === 'set' ? '0' : (window?.limit ?? '0')).toFixed() : null;
+  const validAmount = (fixed && mode === 'add' ? /^[+-]?\d+(\.\d{1,8})?$/ : /^\d+(\.\d{1,8})?$/).test(amount);
+  const base = fixed ? balance : window?.limit;
+  const parsedAmount = validAmount ? new Decimal(amount.replace(/^\+/, '')) : null;
+  const limit = parsedAmount?.plus(mode === 'set' ? '0' : (base ?? '0')).toFixed() ?? null;
   const remaining = limit && window ? new Decimal(limit).plus(window.temporaryAmount).minus(window.settled).minus(window.reserved) : null;
   const available = remaining?.isNegative() ? '0' : (remaining?.toFixed() ?? null);
-  const valid = basic
-    ? !!name.trim() && [...name.trim()].length <= 128 && [...note].length <= 1024
-    : expiry
-      ? never || (!!date && validExpiry)
-      : !!limit &&
-        (mode === 'set' || new Decimal(amount).greaterThan(0)) &&
+  function formState() {
+    if (fixed) {
+      const valid = disableCredit || (limit != null && !new Decimal(limit).isNegative() && (mode === 'set' || !parsedAmount?.isZero()));
+      return { title: t('budgets.fixed'), valid };
+    }
+    if (keyMode) return { title: t('budgets.keyMode'), valid: unlimited !== snapshot.budget?.unlimited };
+    if (basic) {
+      return {
+        title: t(snapshot.kind === 'group' ? 'kg.quick.basic' : 'kg.keyName'),
+        valid: !!name.trim() && [...name.trim()].length <= 128 && [...note].length <= 1024,
+      };
+    }
+    if (expiry) return { title: t('budgets.expiry'), valid: never || (!!date && validExpiry) };
+    return {
+      title: t('budgets.periods.' + kind) + ' · ' + t('kg.limit'),
+      valid:
+        !!window &&
+        !!parsedAmount &&
+        (mode === 'set' || parsedAmount.greaterThan(0)) &&
         (!temporary ||
-          (!!until && !!grantView && !grantView.expired && !grantConflict && !scheduleChangesFirst && Number(window?.limit) > 0));
-  const title = basic
-    ? t(snapshot.kind === 'group' ? 'kg.quick.basic' : 'kg.keyName')
-    : expiry
-      ? t('budgets.expiry')
-      : t('budgets.periods.' + kind) + ' · ' + t('kg.limit');
+          (!!until && !!grantView && !grantView.expired && !grantConflict && !scheduleChangesFirst && Number(window.limit) > 0)),
+    };
+  }
+  const { title, valid } = formState();
   const money = (value: string) =>
     t('currencies.format', {
       val: Number(value),
@@ -274,7 +302,18 @@ function QuickForm({
     });
   function save() {
     if (!valid) return;
-    if (basic)
+    if (fixed)
+      void flow.save({
+        budget: {
+          revision: snapshot.budget?.revision,
+          fixedCredit: {
+            expectedAvailable: balance ?? '0',
+            ...(disableCredit ? { disable: true } : mode === 'set' ? { balance: amount } : { delta: amount.replace(/^\+/, '') }),
+          },
+        },
+      });
+    else if (keyMode) void flow.save({ budget: { revision: snapshot.budget?.revision, unlimited } });
+    else if (basic)
       void flow.save({
         ...(name.trim() !== snapshot.name ? { name: name.trim() } : {}),
         ...(snapshot.kind === 'group' && note !== snapshot.note ? { note } : {}),
@@ -303,7 +342,7 @@ function QuickForm({
   return (
     <PopoverContent
       aria-labelledby={id + 'title'}
-      align='start'
+      align={fixed ? 'center' : 'start'}
       sticky='always'
       className={cn(
         'w-[340px] max-w-[calc(100vw-24px)]',
@@ -342,7 +381,79 @@ function QuickForm({
             <span className='text-muted-foreground truncate text-xs'>{snapshot.name}</span>
           </div>
           <fieldset disabled={flow.busy || flow.uncertain || flow.readError} className='flex min-w-0 flex-col gap-3'>
-            {basic ? (
+            {keyMode ? (
+              <RadioGroup
+                aria-labelledby={id + 'title'}
+                value={unlimited ? 'unlimited' : 'inherit'}
+                onValueChange={(v) => setUnlimited(v === 'unlimited')}
+              >
+                {(['inherit', 'unlimited'] as const).map((value) => (
+                  <div key={value} className='flex items-start gap-3'>
+                    <RadioGroupItem value={value} id={id + value} className='mt-1' />
+                    <Label htmlFor={id + value} className='flex flex-col items-start gap-1 leading-normal'>
+                      {t(value === 'inherit' ? 'budgets.inherit' : 'budgets.noLimit')}
+                      <span className='text-muted-foreground text-xs font-normal'>
+                        {t(value === 'inherit' ? 'budgets.inheritHelp' : 'budgets.noLimitHelp')}
+                      </span>
+                    </Label>
+                  </div>
+                ))}
+              </RadioGroup>
+            ) : fixed ? (
+              <>
+                <Tabs
+                  value={mode}
+                  onValueChange={(v) => {
+                    setMode(v);
+                    setAmount(v === 'set' && balance != null ? new Decimal(balance).toFixed() : '');
+                    setDisableCredit(false);
+                  }}
+                >
+                  <TabsList className='w-full'>
+                    <TabsTrigger value='set'>{t('budgets.fixedSet')}</TabsTrigger>
+                    <TabsTrigger value='add'>{t('budgets.fixedDelta')}</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+                <Label htmlFor={id + 'amount'}>
+                  {t(mode === 'set' ? 'budgets.fixedBalance' : 'budgets.fixedChange', { currency: settings?.currencyCode || 'USD' })}
+                </Label>
+                <Input
+                  id={id + 'amount'}
+                  inputMode={mode === 'add' ? 'text' : 'decimal'}
+                  autoFocus
+                  value={amount}
+                  disabled={disableCredit}
+                  aria-invalid={!!amount && !valid}
+                  onChange={(e) => setAmount(e.target.value)}
+                />
+                {mode === 'add' && <p className='text-muted-foreground text-xs'>{t('budgets.fixedSign')}</p>}
+                {amount && !valid && (
+                  <p role='alert' className='text-destructive text-xs'>
+                    {t(limit && new Decimal(limit).isNegative() ? 'kg.error.negativeBalance' : 'kg.error.fixedAmount')}
+                  </p>
+                )}
+                <div className='bg-muted flex flex-wrap items-center justify-between gap-2 rounded-md p-2 text-sm tabular-nums'>
+                  {t('budgets.availableBalance')}
+                  <span className='flex items-center gap-2'>
+                    {money(balance ?? '0')}
+                    {(!pendingSplit || disableCredit) && (
+                      <>
+                        <ArrowRight className='size-4' />
+                        <strong>{disableCredit ? t('budgets.fixedUnset') : valid && limit ? money(limit) : '—'}</strong>
+                      </>
+                    )}
+                  </span>
+                </div>
+                {pendingSplit && !disableCredit && <p className='text-muted-foreground text-xs'>{t('budgets.pendingSplit')}</p>}
+                <p className='text-muted-foreground text-xs leading-relaxed'>{t('budgets.fixedHelp')}</p>
+                {mode === 'set' && balance != null && Number(balance) === 0 && Number(snapshot.budget?.fixedReserved) === 0 && (
+                  <Label className='flex items-center gap-2'>
+                    <Switch checked={disableCredit} onCheckedChange={setDisableCredit} />
+                    {t('budgets.disableFixed')}
+                  </Label>
+                )}
+              </>
+            ) : basic ? (
               <>
                 <Label htmlFor={id + 'name'}>{t('kg.field.name')}</Label>
                 <Input id={id + 'name'} autoFocus={kind === 'name'} value={name} onChange={(e) => setName(e.target.value)} />
@@ -452,7 +563,7 @@ function QuickForm({
                     <p>{t('kg.quick.baseUnchanged', { amount: money(window.limit) })}</p>
                     <p>
                       {t('kg.quick.available')}: {money(window.available)}
-                      {until && !scheduleChangesFirst && !grantConflict && available !== null && ` → ${money(available)}`}
+                      {!pendingSplit && until && !scheduleChangesFirst && !grantConflict && available !== null && ` → ${money(available)}`}
                     </p>
                     {until && !scheduleChangesFirst && !grantConflict && (
                       <p>
@@ -467,11 +578,12 @@ function QuickForm({
                       {t('kg.limit')}: {money(window?.limit ?? '0')} → {Number(limit) === 0 ? t('budgets.notConfigured') : money(limit)}
                     </p>
                     <p>
-                      {t('kg.quick.available')}: {money(window?.available ?? '0')} →{' '}
-                      {Number(limit) === 0 ? t('budgets.notConfigured') : money(available ?? '0')}
+                      {t('kg.quick.available')}: {money(window?.available ?? '0')}
+                      {!pendingSplit && ` → ${Number(limit) === 0 ? t('budgets.notConfigured') : money(available ?? '0')}`}
                     </p>
                   </div>
                 )}
+                {pendingSplit && <p className='text-muted-foreground text-xs'>{t('budgets.pendingSplit')}</p>}
                 {(!temporary || window) && (
                   <p className='text-muted-foreground text-xs'>
                     {t(
@@ -537,7 +649,7 @@ function QuickForm({
                 {t('kg.recover')}
               </Button>
             ) : (
-              <Button type='submit' disabled={!valid || flow.busy || (!basic && !expiry && !window)}>
+              <Button type='submit' disabled={!valid || flow.busy}>
                 {t(flow.busy ? 'kg.working' : 'common.buttons.save')}
               </Button>
             )}

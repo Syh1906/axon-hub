@@ -27,6 +27,8 @@ func (BudgetCharge) Fields() []ent.Field {
 		field.Int("key_account_id").Immutable(),
 		field.Int("group_account_id").Optional().Nillable().Immutable(),
 		field.Int64("estimate").Immutable(),
+		// 开通固定额度前已受理的请求仍按原规则结算。
+		field.Bool("fixed_eligible").Default(false).Immutable(),
 		field.Int64("actual").Optional().Nillable(),
 		field.JSON("usage", &llm.Usage{}).Optional(),
 		field.JSON("async_task", &objects.BudgetAsyncTask{}).Optional(),

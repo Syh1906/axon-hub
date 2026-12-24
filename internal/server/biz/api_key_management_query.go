@@ -116,16 +116,11 @@ func (s *APIKeyService) managedKeyGroupsSnapshot(ctx context.Context, db *ent.Cl
 	var nextGrantExpiry *time.Time
 	for _, group := range groups {
 		view := views[group.ID]
-		exhausted := false
+		exhausted := view.Spendable != nil && *view.Spendable == budget.Amount(0).String()
 		for _, window := range view.Windows {
 			// A currently excluded group can enter the exhausted filter when its grant ends.
 			if at := window.TemporaryUntil; at != nil && (nextGrantExpiry == nil || at.Before(*nextGrantExpiry)) {
 				nextGrantExpiry = at
-			}
-			limit, _ := budget.ParseAmount(window.Limit)
-			available, _ := budget.ParseAmount(window.Available)
-			if limit > 0 && available == 0 {
-				exhausted = true
 			}
 		}
 		if status == "expired" && !view.Expired {

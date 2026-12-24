@@ -20,6 +20,10 @@ type BudgetWindow {
  effectiveSchedule: String! timezone: String! pendingRule: BudgetRule pendingAt: Time
 }
 type BudgetView {
+ unlimited: Boolean!
+ fixedAvailable: String
+ fixedReserved: String
+ spendable: String
  ownerKind: String! ownerID: Int! revision: Int! timezone: String! expiresAt: Time accountingStartedAt: Time
  serverTime: Time! hasLimits: Boolean! expired: Boolean! windows: [BudgetWindow!]!
 }

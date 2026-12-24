@@ -7026,6 +7026,7 @@ type BudgetChargeMutation struct {
 	addgroup_account_id     *int
 	estimate                *int64
 	addestimate             *int64
+	fixed_eligible          *bool
 	actual                  *int64
 	addactual               *int64
 	usage                   **llm.Usage
@@ -7693,6 +7694,42 @@ func (m *BudgetChargeMutation) ResetEstimate() {
 	m.addestimate = nil
 }
 
+// SetFixedEligible sets the "fixed_eligible" field.
+func (m *BudgetChargeMutation) SetFixedEligible(b bool) {
+	m.fixed_eligible = &b
+}
+
+// FixedEligible returns the value of the "fixed_eligible" field in the mutation.
+func (m *BudgetChargeMutation) FixedEligible() (r bool, exists bool) {
+	v := m.fixed_eligible
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFixedEligible returns the old "fixed_eligible" field's value of the BudgetCharge entity.
+// If the BudgetCharge object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *BudgetChargeMutation) OldFixedEligible(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFixedEligible is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFixedEligible requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFixedEligible: %w", err)
+	}
+	return oldValue.FixedEligible, nil
+}
+
+// ResetFixedEligible resets all changes to the "fixed_eligible" field.
+func (m *BudgetChargeMutation) ResetFixedEligible() {
+	m.fixed_eligible = nil
+}
+
 // SetActual sets the "actual" field.
 func (m *BudgetChargeMutation) SetActual(i int64) {
 	m.actual = &i
@@ -8354,7 +8391,7 @@ func (m *BudgetChargeMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *BudgetChargeMutation) Fields() []string {
-	fields := make([]string, 0, 23)
+	fields := make([]string, 0, 24)
 	if m.created_at != nil {
 		fields = append(fields, budgetcharge.FieldCreatedAt)
 	}
@@ -8384,6 +8421,9 @@ func (m *BudgetChargeMutation) Fields() []string {
 	}
 	if m.estimate != nil {
 		fields = append(fields, budgetcharge.FieldEstimate)
+	}
+	if m.fixed_eligible != nil {
+		fields = append(fields, budgetcharge.FieldFixedEligible)
 	}
 	if m.actual != nil {
 		fields = append(fields, budgetcharge.FieldActual)
@@ -8452,6 +8492,8 @@ func (m *BudgetChargeMutation) Field(name string) (ent.Value, bool) {
 		return m.GroupAccountID()
 	case budgetcharge.FieldEstimate:
 		return m.Estimate()
+	case budgetcharge.FieldFixedEligible:
+		return m.FixedEligible()
 	case budgetcharge.FieldActual:
 		return m.Actual()
 	case budgetcharge.FieldUsage:
@@ -8507,6 +8549,8 @@ func (m *BudgetChargeMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldGroupAccountID(ctx)
 	case budgetcharge.FieldEstimate:
 		return m.OldEstimate(ctx)
+	case budgetcharge.FieldFixedEligible:
+		return m.OldFixedEligible(ctx)
 	case budgetcharge.FieldActual:
 		return m.OldActual(ctx)
 	case budgetcharge.FieldUsage:
@@ -8611,6 +8655,13 @@ func (m *BudgetChargeMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetEstimate(v)
+		return nil
+	case budgetcharge.FieldFixedEligible:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFixedEligible(v)
 		return nil
 	case budgetcharge.FieldActual:
 		v, ok := value.(int64)
@@ -8974,6 +9025,9 @@ func (m *BudgetChargeMutation) ResetField(name string) error {
 	case budgetcharge.FieldEstimate:
 		m.ResetEstimate()
 		return nil
+	case budgetcharge.FieldFixedEligible:
+		m.ResetFixedEligible()
+		return nil
 	case budgetcharge.FieldActual:
 		m.ResetActual()
 		return nil
@@ -9080,6 +9134,8 @@ type BudgetPostingMutation struct {
 	amount               *int64
 	addamount            *int64
 	settled_at           *time.Time
+	fixed_amount         *int64
+	addfixed_amount      *int64
 	five_hour_version    *int64
 	addfive_hour_version *int64
 	daily_version        *int64
@@ -9454,6 +9510,62 @@ func (m *BudgetPostingMutation) ResetSettledAt() {
 	m.settled_at = nil
 }
 
+// SetFixedAmount sets the "fixed_amount" field.
+func (m *BudgetPostingMutation) SetFixedAmount(i int64) {
+	m.fixed_amount = &i
+	m.addfixed_amount = nil
+}
+
+// FixedAmount returns the value of the "fixed_amount" field in the mutation.
+func (m *BudgetPostingMutation) FixedAmount() (r int64, exists bool) {
+	v := m.fixed_amount
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFixedAmount returns the old "fixed_amount" field's value of the BudgetPosting entity.
+// If the BudgetPosting object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *BudgetPostingMutation) OldFixedAmount(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFixedAmount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFixedAmount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFixedAmount: %w", err)
+	}
+	return oldValue.FixedAmount, nil
+}
+
+// AddFixedAmount adds i to the "fixed_amount" field.
+func (m *BudgetPostingMutation) AddFixedAmount(i int64) {
+	if m.addfixed_amount != nil {
+		*m.addfixed_amount += i
+	} else {
+		m.addfixed_amount = &i
+	}
+}
+
+// AddedFixedAmount returns the value that was added to the "fixed_amount" field in this mutation.
+func (m *BudgetPostingMutation) AddedFixedAmount() (r int64, exists bool) {
+	v := m.addfixed_amount
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetFixedAmount resets all changes to the "fixed_amount" field.
+func (m *BudgetPostingMutation) ResetFixedAmount() {
+	m.fixed_amount = nil
+	m.addfixed_amount = nil
+}
+
 // SetFiveHourVersion sets the "five_hour_version" field.
 func (m *BudgetPostingMutation) SetFiveHourVersion(i int64) {
 	m.five_hour_version = &i
@@ -9768,7 +9880,7 @@ func (m *BudgetPostingMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *BudgetPostingMutation) Fields() []string {
-	fields := make([]string, 0, 10)
+	fields := make([]string, 0, 11)
 	if m.project_id != nil {
 		fields = append(fields, budgetposting.FieldProjectID)
 	}
@@ -9783,6 +9895,9 @@ func (m *BudgetPostingMutation) Fields() []string {
 	}
 	if m.settled_at != nil {
 		fields = append(fields, budgetposting.FieldSettledAt)
+	}
+	if m.fixed_amount != nil {
+		fields = append(fields, budgetposting.FieldFixedAmount)
 	}
 	if m.five_hour_version != nil {
 		fields = append(fields, budgetposting.FieldFiveHourVersion)
@@ -9817,6 +9932,8 @@ func (m *BudgetPostingMutation) Field(name string) (ent.Value, bool) {
 		return m.Amount()
 	case budgetposting.FieldSettledAt:
 		return m.SettledAt()
+	case budgetposting.FieldFixedAmount:
+		return m.FixedAmount()
 	case budgetposting.FieldFiveHourVersion:
 		return m.FiveHourVersion()
 	case budgetposting.FieldDailyVersion:
@@ -9846,6 +9963,8 @@ func (m *BudgetPostingMutation) OldField(ctx context.Context, name string) (ent.
 		return m.OldAmount(ctx)
 	case budgetposting.FieldSettledAt:
 		return m.OldSettledAt(ctx)
+	case budgetposting.FieldFixedAmount:
+		return m.OldFixedAmount(ctx)
 	case budgetposting.FieldFiveHourVersion:
 		return m.OldFiveHourVersion(ctx)
 	case budgetposting.FieldDailyVersion:
@@ -9899,6 +10018,13 @@ func (m *BudgetPostingMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetSettledAt(v)
+		return nil
+	case budgetposting.FieldFixedAmount:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFixedAmount(v)
 		return nil
 	case budgetposting.FieldFiveHourVersion:
 		v, ok := value.(int64)
@@ -9955,6 +10081,9 @@ func (m *BudgetPostingMutation) AddedFields() []string {
 	if m.addamount != nil {
 		fields = append(fields, budgetposting.FieldAmount)
 	}
+	if m.addfixed_amount != nil {
+		fields = append(fields, budgetposting.FieldFixedAmount)
+	}
 	if m.addfive_hour_version != nil {
 		fields = append(fields, budgetposting.FieldFiveHourVersion)
 	}
@@ -9986,6 +10115,8 @@ func (m *BudgetPostingMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedChargeID()
 	case budgetposting.FieldAmount:
 		return m.AddedAmount()
+	case budgetposting.FieldFixedAmount:
+		return m.AddedFixedAmount()
 	case budgetposting.FieldFiveHourVersion:
 		return m.AddedFiveHourVersion()
 	case budgetposting.FieldDailyVersion:
@@ -10032,6 +10163,13 @@ func (m *BudgetPostingMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddAmount(v)
+		return nil
+	case budgetposting.FieldFixedAmount:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddFixedAmount(v)
 		return nil
 	case budgetposting.FieldFiveHourVersion:
 		v, ok := value.(int64)
@@ -10109,6 +10247,9 @@ func (m *BudgetPostingMutation) ResetField(name string) error {
 		return nil
 	case budgetposting.FieldSettledAt:
 		m.ResetSettledAt()
+		return nil
+	case budgetposting.FieldFixedAmount:
+		m.ResetFixedAmount()
 		return nil
 	case budgetposting.FieldFiveHourVersion:
 		m.ResetFiveHourVersion()

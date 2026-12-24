@@ -471,7 +471,18 @@ function Dashboard({
         range={range}
         meta={meta}
         models={stats.data?.models.map((item) => item.model) ?? []}
-        refreshStats={(options) => Promise.all([stats.refetch(options), selfUsageQueryClient.refetchQueries({ queryKey: trendKey, type: 'active' }, options)])}
+        refreshStats={(options, automatic) => {
+          // 最快每 3 秒刷新日志和汇总。额度已有独立轮询，月趋势也按 30 秒更新，避免触发密钥限流。
+          return Promise.all([
+            stats.refetch(options),
+            !automatic && selfUsageQueryClient.refetchQueries({ queryKey: ['selfUsage', 'budgets'], type: 'active' }, options),
+            selfUsageQueryClient.refetchQueries({
+              queryKey: trendKey,
+              type: 'active',
+              predicate: ({ state }) => !automatic || Date.now() - Math.max(state.dataUpdatedAt, state.errorUpdatedAt) >= 30_000,
+            }, options),
+          ]);
+        }}
         expectedScope={stats.data}
         scopeRevision={scopeRevision}
         onScopeMismatch={syncScope}

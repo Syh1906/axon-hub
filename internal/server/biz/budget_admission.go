@@ -32,6 +32,7 @@ type BudgetDenied struct {
 	Reason        string
 	CandidateOnly bool
 	estimate      budget.Amount
+	minimum       budget.Amount
 	available     budget.Amount
 	reserved      budget.Amount
 }
@@ -40,6 +41,9 @@ func (e *BudgetDenied) Error() string {
 	message := fmt.Sprintf("%s budget: %s (%s)", e.Scope, e.Reason, e.Period)
 	if e.Reason == "insufficient_budget" {
 		if e.CandidateOnly {
+			if e.minimum > 0 && e.minimum < e.estimate {
+				return fmt.Sprintf("%s, estimated cost %s exceeds available budget %s (%s reserved, minimum required %s)", message, e.estimate, e.available, e.reserved, e.minimum)
+			}
 			return fmt.Sprintf("%s, estimated cost %s exceeds available budget %s (%s reserved)", message, e.estimate, e.available, e.reserved)
 		}
 		if e.reserved > 0 {
@@ -75,6 +79,11 @@ var ErrBudgetNeedsHistoryQuote = errors.New("active budget requires complete con
 
 // ReserveAttempt reports whether the committed admission owns a real charge.
 func (s *BudgetService) ReserveAttempt(ctx context.Context, projectID, keyID, requestID, executionID int, estimate budget.Amount, quoteErr error, prices ...*objects.RequestCostSnapshot) (bool, error) {
+	return s.ReserveQuotedAttempt(ctx, projectID, keyID, requestID, executionID, BudgetQuote{estimate: estimate, minimum: estimate}, quoteErr, prices...)
+}
+
+// ReserveQuotedAttempt 在同一笔事务内确定两个账户共用的预占金额并登记请求。
+func (s *BudgetService) ReserveQuotedAttempt(ctx context.Context, projectID, keyID, requestID, executionID int, quote BudgetQuote, quoteErr error, prices ...*objects.RequestCostSnapshot) (bool, error) {
 	var held bool
 	err := s.transaction(ctx, func(ctx context.Context, db *ent.Client) error {
 		held = false
@@ -144,7 +153,16 @@ func (s *BudgetService) ReserveAttempt(ctx context.Context, projectID, keyID, re
 			accounts = append(accounts, groupAccount)
 		}
 
-		active, err := checkBudgetAccounts(ctx, db, accounts, estimate, quoteErr, now)
+		if keyAccount.State.Unlimited {
+			// 不限额只豁免金额。请求日志和计费归属仍由派发流程保存。
+			for _, account := range accounts {
+				if account.State.Policy.Expired(now) {
+					return &BudgetDenied{Scope: string(account.OwnerKind), Reason: "expired"}
+				}
+			}
+			return nil
+		}
+		active, estimate, err := checkBudgetAccounts(ctx, db, accounts, quote, quoteErr, now)
 		if err != nil {
 			return err
 		}
@@ -158,10 +176,10 @@ func (s *BudgetService) ReserveAttempt(ctx context.Context, projectID, keyID, re
 			if account.State.Policy.StartedAt.IsZero() {
 				continue
 			}
-			if account.Reserved > math.MaxInt64-int64(estimate) {
-				return fmt.Errorf("budget reservation overflow")
+			if err := adjustBudgetHold(account, estimate, account.State.Policy.FixedBalance != nil); err != nil {
+				return err
 			}
-			if err := db.BudgetAccount.UpdateOneID(account.ID).SetState(account.State).AddReserved(int64(estimate)).Exec(ctx); err != nil {
+			if err := db.BudgetAccount.UpdateOneID(account.ID).SetState(account.State).SetReserved(account.Reserved).Exec(ctx); err != nil {
 				return err
 			}
 		}
@@ -174,7 +192,8 @@ func (s *BudgetService) ReserveAttempt(ctx context.Context, projectID, keyID, re
 			SetKeyAccountID(keyAccount.ID).SetEstimate(int64(estimate)).SetKeyVersions(chargeVersions(keyAccount.State)).SetCheckAfter(now.Add(time.Minute)).
 			SetOwnerToken(s.ownerToken).SetOwnerExpiresAt(leaseNow.Add(budgetOwnerTTL))
 		if groupAccount != nil {
-			create.SetGroupID(groupAccount.OwnerID).SetGroupAccountID(groupAccount.ID)
+			create.SetGroupID(groupAccount.OwnerID).SetGroupAccountID(groupAccount.ID).
+				SetFixedEligible(groupAccount.State.Policy.FixedBalance != nil)
 			groupVersions = chargeVersions(groupAccount.State)
 		}
 		held = true
@@ -184,44 +203,68 @@ func (s *BudgetService) ReserveAttempt(ctx context.Context, projectID, keyID, re
 }
 
 // Check every global restriction before any quote-specific denial.
-func checkBudgetAccounts(ctx context.Context, db *ent.Client, accounts []*ent.BudgetAccount, estimate budget.Amount, quoteErr error, now time.Time) (bool, error) {
+func checkBudgetAccounts(ctx context.Context, db *ent.Client, accounts []*ent.BudgetAccount, quote BudgetQuote, quoteErr error, now time.Time) (bool, budget.Amount, error) {
 	active := false
+	estimate := quote.estimate
 	usages := make(map[int]map[budget.Period]budget.Usage, len(accounts))
 	// Check all global constraints before classifying a quote-specific rejection.
 	for _, account := range accounts {
 		usage, err := budgetUsage(ctx, db, account, now)
 		if err != nil {
-			return false, err
+			return false, 0, err
 		}
 		usages[account.ID] = usage
 		active = active || !account.State.Policy.StartedAt.IsZero()
 		blocked, err := budget.Check(now, string(account.OwnerKind), account.State.Policy, usage, 0)
 		if err != nil {
-			return false, err
+			return false, 0, err
 		}
 		if blocked != nil {
-			return false, &BudgetDenied{Scope: blocked.Scope, Period: blocked.Period, Reason: blocked.Reason, reserved: usage[blocked.Period].Reserved}
+			return false, 0, &BudgetDenied{Scope: blocked.Scope, Period: blocked.Period, Reason: blocked.Reason, reserved: budget.Amount(account.Reserved)}
 		}
 	}
 	for _, account := range accounts {
 		if errors.Is(quoteErr, ErrBudgetNeedsHistoryQuote) && !account.State.Policy.StartedAt.IsZero() {
-			return false, ErrBudgetNeedsHistoryQuote
+			return false, 0, ErrBudgetNeedsHistoryQuote
 		}
 		if quoteErr != nil && account.State.HasLimits() {
-			return false, &BudgetDenied{Scope: string(account.OwnerKind), Reason: "pricing_unavailable", CandidateOnly: true}
+			return false, 0, &BudgetDenied{Scope: string(account.OwnerKind), Reason: "pricing_unavailable", CandidateOnly: true}
 		}
 		blocked, err := budget.Check(now, string(account.OwnerKind), account.State.Policy, usages[account.ID], estimate)
 		if err != nil {
-			return false, err
+			return false, 0, err
 		}
-		if blocked != nil {
-			return false, &BudgetDenied{
+		if blocked == nil {
+			continue
+		}
+		if blocked.Available < quote.minimum {
+			return false, 0, &BudgetDenied{
 				Scope: blocked.Scope, Period: blocked.Period, Reason: blocked.Reason, CandidateOnly: true,
-				estimate: estimate, available: blocked.Available, reserved: usages[account.ID][blocked.Period].Reserved,
+				estimate: quote.estimate, minimum: quote.minimum, available: blocked.Available, reserved: budget.Amount(account.Reserved),
 			}
 		}
+		// 余额不足常规预估时，占满较紧的账户，避免并发请求反复使用同一份余量。
+		estimate = blocked.Available
 	}
-	return active, nil
+	return active, estimate, nil
+}
+
+// 账户已加锁。两项预占必须随同一笔请求一起增减，结算和取消都只释放一次。
+func adjustBudgetHold(account *ent.BudgetAccount, delta budget.Amount, fixedEligible bool) error {
+	if delta > 0 && account.Reserved > math.MaxInt64-int64(delta) {
+		return fmt.Errorf("budget reservation overflow")
+	}
+	reserved := account.Reserved + int64(delta)
+	eligible := account.State.FixedEligibleReserved
+	if fixedEligible && account.OwnerKind == budgetaccount.OwnerKindGroup {
+		eligible += delta
+	}
+	if eligible < 0 || int64(eligible) > reserved {
+		return fmt.Errorf("inconsistent budget reservation")
+	}
+	account.Reserved = reserved
+	account.State.FixedEligibleReserved = eligible
+	return nil
 }
 
 func chargeVersions(state budget.State) map[budget.Period]int64 {
@@ -237,8 +280,13 @@ func chargeVersions(state budget.State) map[budget.Period]int64 {
 // ResizeUnwrittenAttempt admits the final body of an unsent WS continuation
 // against the same accounts and charge. Settlement/release uses the new hold.
 func (s *BudgetService) ResizeUnwrittenAttempt(ctx context.Context, executionID int, estimate budget.Amount, quoteErr error) error {
+	return s.ResizeQuotedAttempt(ctx, executionID, BudgetQuote{estimate: estimate, minimum: estimate}, quoteErr)
+}
+
+// ResizeQuotedAttempt 用恢复后的完整请求重新计算同一笔尚未发送的预占。
+func (s *BudgetService) ResizeQuotedAttempt(ctx context.Context, executionID int, quote BudgetQuote, quoteErr error) error {
 	return s.withCharge(ctx, executionID, func(ctx context.Context, db *ent.Client, charge *ent.BudgetCharge, accounts []*ent.BudgetAccount) error {
-		if charge.Status != budgetcharge.StatusSent || charge.ReservationReleasedAt != nil || estimate < 0 {
+		if charge.Status != budgetcharge.StatusSent || charge.ReservationReleasedAt != nil || quote.estimate < 0 {
 			return fmt.Errorf("budget attempt cannot be resized")
 		}
 		if err := s.checkAttemptOwner(ctx, db, charge); err != nil {
@@ -251,6 +299,9 @@ func (s *BudgetService) ResizeUnwrittenAttempt(ctx context.Context, executionID 
 			versions := charge.KeyVersions
 			if account.ID != charge.KeyAccountID {
 				versions = charge.GroupVersions
+				if charge.FixedEligible != (account.State.Policy.FixedBalance != nil) {
+					return &BudgetDenied{Scope: string(account.OwnerKind), Reason: "accounting_unavailable"}
+				}
 			}
 			if !maps.Equal(versions, chargeVersions(account.State)) {
 				// Settlement is bound to these versions. A concurrent reset
@@ -260,20 +311,20 @@ func (s *BudgetService) ResizeUnwrittenAttempt(ctx context.Context, executionID 
 			if versions[budget.Total] < 0 {
 				continue
 			}
-			if account.Reserved < charge.Estimate {
-				return fmt.Errorf("inconsistent budget reservation")
+			if err := adjustBudgetHold(account, -budget.Amount(charge.Estimate), charge.FixedEligible); err != nil {
+				return err
 			}
-			account.Reserved -= charge.Estimate
 			held = append(held, account)
 		}
-		if _, err := checkBudgetAccounts(ctx, db, accounts, estimate, quoteErr, time.Now().UTC()); err != nil {
+		_, estimate, err := checkBudgetAccounts(ctx, db, accounts, quote, quoteErr, time.Now().UTC())
+		if err != nil {
 			return err
 		}
 		for _, account := range held {
-			if account.Reserved > math.MaxInt64-int64(estimate) {
-				return fmt.Errorf("budget reservation overflow")
+			if err := adjustBudgetHold(account, estimate, charge.FixedEligible); err != nil {
+				return err
 			}
-			if err := db.BudgetAccount.UpdateOneID(account.ID).SetState(account.State).SetReserved(account.Reserved + int64(estimate)).Exec(ctx); err != nil {
+			if err := db.BudgetAccount.UpdateOneID(account.ID).SetState(account.State).SetReserved(account.Reserved).Exec(ctx); err != nil {
 				return err
 			}
 		}
@@ -352,10 +403,14 @@ func finishBudgetAttempt(ctx context.Context, db *ent.Client, charge *ent.Budget
 		if versions[budget.Total] < 0 {
 			continue
 		}
-		if account.Reserved < charge.Estimate {
-			return fmt.Errorf("inconsistent budget reservation")
+		if err := releaseBudgetHold(account, charge, 0); err != nil {
+			return err
 		}
-		if err := db.BudgetAccount.UpdateOneID(account.ID).AddReserved(-charge.Estimate).Exec(ctx); err != nil {
+		release := db.BudgetAccount.UpdateOneID(account.ID).SetReserved(account.Reserved)
+		if charge.FixedEligible && account.OwnerKind == budgetaccount.OwnerKindGroup {
+			release.SetState(account.State)
+		}
+		if err := release.Exec(ctx); err != nil {
 			return err
 		}
 	}

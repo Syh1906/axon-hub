@@ -14,7 +14,7 @@ The page shows the key name and the system time zone. You can switch languages a
 
 Usage overview and group cost comparison default to today. The trend shows daily usage from the first of the current month through today in the report time zone, regardless of the overview dates. Choose today, yesterday, the last 7 days, the last 30 days, this month, or a custom range of at most 90 days (both dates included). Dates and request times follow the displayed system time zone; each daily total uses the request creation date. The summary lists successful and failed requests, tokens, and cost, with a per-model breakdown. The request log supports model and status filters. Processing requests may appear in the log but do not count as successful or failed. Tokens and costs from failed or canceled requests count if usage records were saved. A request with multiple usage records counts only once toward request totals.
 
-The request log loads more rows on scroll by default. You can also switch to numbered pages. Refresh updates the log, totals, daily trend and model breakdown together. The adjacent menu offers Off or an interval of 3, 5, 10, 30 or 60 seconds. The browser remembers your selection. Automatic refresh pauses while reading history, on pages after the first, and in background tabs.
+The request log loads more rows on scroll by default. You can also switch to numbered pages. Refresh updates the log, totals, daily trend, model breakdown and budget balances together. The adjacent menu lets you turn off automatic log and summary updates or choose an interval of 3, 5, 10, 30 or 60 seconds. The browser remembers your selection. Balances refresh separately, usually every 30 seconds. Automatic log updates pause while reading history, on pages after the first, and in background tabs.
 
 Steady updates is the default and updates each request in place. With automatic refresh and Sequential selected, small batches of new requests appear one by one at the top of a full first page. Initial loads, changed filters, tab resumes and larger batches show the current result immediately.
 
@@ -48,9 +48,9 @@ Key names are unique within a project and group. Ungrouped keys form a separate 
 
 ### Group management and bulk distribution
 
-Rows show notes, visible member counts, expiry and five shared budget periods (available / limit). Search group names, notes or key names, filter status and change sort order. Expanded members have independent pagination. Ungrouped is an organizing view without a shared budget or group enable/delete actions. Current-project `read_api_keys` grants reads of personal keys in that project. Writes still require `write_api_keys`; project isolation remains enforced.
+Rows show notes, visible member counts, expiry, periodic budgets, the total limit and fixed credit. Search group names, notes or key names, filter status and change sort order. Expanded members have independent pagination. Ungrouped is an organizing view without a shared budget or group enable/delete actions. Current-project `read_api_keys` grants reads of personal keys in that project. Writes still require `write_api_keys` in the same project.
 
-Suspending a group blocks member requests without changing each key's own enabled state. Re-enabling it leaves individually disabled keys disabled. Group and individual restrictions both apply. Moving a key does not move charges already posted to the previous group's budget ledger; usage reports continue to aggregate current membership.
+Suspending a group blocks member requests without changing each key's own enabled state. Re-enabling it leaves individually disabled keys disabled. Moving a key leaves previous charges in the original group's budget ledger. Usage reports continue to aggregate current membership.
 
 - **Single creation:** create initial keys with a group, or add a key with its current group fixed. Templates, individual budgets, expiry and IP restrictions are optional. Personal is the default type; service accounts require explicit scopes. Results remain visible until you choose to continue, which retains group/configuration and clears the name.
 - **Bulk groups:** paste names or Excel columns, or import CSV after mapping columns. Shared settings include budgets and an initial key set. Override, duplicate, remove or restore inheritance per row. Shared-default edits preserve custom rows.
@@ -63,9 +63,23 @@ Keys remain masked until an operator explicitly copies or exports selected resul
 
 Individual group members support inline name, expiry, five-period budget and enable/disable edits. Settings uses a direct-save form. Single creation submits without manual preview; validation failures preserve the draft. Usage summaries include an overall cache-hit card beside cost, with per-model read/input tokens on hover or keyboard focus.
 
+### Group fixed credit
+
+In **Project → Key groups**, click the group's **Fixed credit** cell. Set the available balance directly or select **Adjust balance** and enter a positive or negative amount. Review the amount and save. If requests are in progress, the split between periodic and fixed reservations can change. Check the available balance after saving. The balance cannot go below zero. Zero means the credit is exhausted. You can remove the fixed credit limit once both the balance and pending amount reach zero.
+
+Keys default to **Inherit group** and share one balance. The group uses its periodic budgets first. The smallest remaining periodic allowance determines how much they cover. Fixed credit covers the difference, or the full amount if there are no periodic limits. Scheduled and manual resets leave the fixed balance intact.
+
+Requests accepted before you enable fixed credit keep their original billing rules. A manual reset preserves the split of existing reservations. Even if usage arrives later, settlement applies the remaining allowance from the original period. Limits for periods you did not reset still apply at settlement time.
+
+For example, with 1 left today and 30 in fixed credit, a charge of 1.20 uses the last 1 of today's budget and 0.20 of fixed credit. Other members now see 29.80 in fixed credit. The full 1.20 counts toward the group's total limit. Both the total limit and any individual key limits still apply.
+
+Expand the group and click the budget mode under a key's name. Choose **Unlimited** and save to exempt future requests from spending limits and group deductions. Usage and cost reporting, suspension and expiry still apply. Switching back to **Inherit group** also restores the key's saved individual limits.
+
+The API key usage page shows the current balance independently of the reporting date. Expand the budget details to see pending amounts. An attempt can be declined without charge if the estimated input and output cost exceeds the available budget. Once sent, the request settles according to actual usage, which may cost more or less than the estimate.
+
 ### Reset a group or key budget
 
-In **Project → Key groups**, click an amount on a group row or an expanded member row and select **Reset budget**. Review the owner, available balance and refresh time before confirming. To reset several periods independently, use **Advanced → Reset budget** in the row menu. Resetting a shared group budget leaves each key's own budget intact, and vice versa.
+In **Project → Key groups**, click a periodic budget or total limit on a group row or an expanded member row and select **Reset budget**. Review the owner, available balance and refresh time before confirming. To reset several periods independently, use **Advanced → Reset budget** in the row menu. Resetting a shared group budget leaves each key's own budget intact, and vice versa.
 
 - **Clear usage only** keeps the limit, schedule, expiration and billing history. In-flight requests retain their reservations and settle against the original budget version. This is the default and the only option for total limits.
 - **Clear usage and skip one refresh** applies to scheduled daily, calendar weekly and calendar monthly budgets. For a midnight reset, skipping once at 20:00 on the 17th keeps usage through the 18th and restores daily refreshes at midnight on the 19th.

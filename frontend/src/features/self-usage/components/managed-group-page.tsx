@@ -120,7 +120,7 @@ function GroupOverview({
         <section className='rounded-lg border p-4'>
           <h2 className='mb-3 font-semibold'>{t('budgets.groupBudget')}</h2>
           <BudgetTable view={budget.data} currency={meta.currencyCode} onlyLimited currencyDisplayDecimals={meta.currencyDisplayDecimals} />
-          <p className='text-muted-foreground mt-2 text-xs'>{t('budgets.statsIndependent')}</p>
+          <p className='text-muted-foreground mt-2 text-xs'>{t(budget.data.fixedAvailable != null ? 'budgets.fixedPriority' : 'budgets.statsIndependent')}</p>
         </section>
       )}
       {stats.error && <PageError error={stats.error} retry={() => void stats.refetch()} />}
@@ -138,7 +138,7 @@ function GroupOverview({
         models={stats.data?.models.map((m) => m.model) ?? []}
         onUnauthorized={refresh}
         refreshStats={(options) =>
-          Promise.all([stats.refetch(options), client.refetchQueries({ queryKey: trendKey, type: 'active' }, options)])
+          Promise.all([stats.refetch(options), groupRef > 0 && budget.refetch(options), client.refetchQueries({ queryKey: trendKey, type: 'active' }, options)])
         }
         expectedScope={stats.data}
         scopeRevision={revision}

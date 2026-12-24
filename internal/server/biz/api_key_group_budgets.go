@@ -71,7 +71,7 @@ func (s *APIKeyService) budgetSummaryViews(ctx context.Context, projectID int, k
 			usages[id] = map[budget.Period]budget.Usage{}
 			needsQuery := false
 			for _, rule := range a.State.Policy.Rules {
-				u := budget.Usage{Reserved: budget.Amount(a.Reserved)}
+				u := budget.Usage{Reserved: budget.Amount(a.Reserved), FixedEligibleReserved: a.State.FixedEligibleReserved}
 				counter, exists := a.State.Counters[rule.Period]
 				clock := a.State.Policy.Clocks[rule.Period]
 				if !rule.IsSliding(clock) && exists {
@@ -150,7 +150,8 @@ func (s *APIKeyService) budgetSummaryViews(ctx context.Context, projectID int, k
 							}
 							b.WriteString(")")
 						}
-						b.WriteString(" THEN ").Ident(q.C(budgetposting.FieldAmount)).WriteString(" ELSE 0 END),0) AS ").Ident(alias)
+						writePostingAmount(b, q, period)
+						b.WriteString(" ELSE 0 END),0) AS ").Ident(alias)
 					}))
 				}
 				q.SelectExpr(exprs...).GroupBy(q.C(budgetposting.FieldAccountID))

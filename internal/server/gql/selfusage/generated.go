@@ -62,12 +62,16 @@ type ComplexityRoot struct {
 		AccountingStartedAt func(childComplexity int) int
 		Expired             func(childComplexity int) int
 		ExpiresAt           func(childComplexity int) int
+		FixedAvailable      func(childComplexity int) int
+		FixedReserved       func(childComplexity int) int
 		HasLimits           func(childComplexity int) int
 		OwnerID             func(childComplexity int) int
 		OwnerKind           func(childComplexity int) int
 		Revision            func(childComplexity int) int
 		ServerTime          func(childComplexity int) int
+		Spendable           func(childComplexity int) int
 		Timezone            func(childComplexity int) int
+		Unlimited           func(childComplexity int) int
 		Windows             func(childComplexity int) int
 	}
 
@@ -400,6 +404,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.BudgetView.ExpiresAt(childComplexity), true
+	case "BudgetView.fixedAvailable":
+		if e.complexity.BudgetView.FixedAvailable == nil {
+			break
+		}
+
+		return e.complexity.BudgetView.FixedAvailable(childComplexity), true
+	case "BudgetView.fixedReserved":
+		if e.complexity.BudgetView.FixedReserved == nil {
+			break
+		}
+
+		return e.complexity.BudgetView.FixedReserved(childComplexity), true
 	case "BudgetView.hasLimits":
 		if e.complexity.BudgetView.HasLimits == nil {
 			break
@@ -430,12 +446,24 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.BudgetView.ServerTime(childComplexity), true
+	case "BudgetView.spendable":
+		if e.complexity.BudgetView.Spendable == nil {
+			break
+		}
+
+		return e.complexity.BudgetView.Spendable(childComplexity), true
 	case "BudgetView.timezone":
 		if e.complexity.BudgetView.Timezone == nil {
 			break
 		}
 
 		return e.complexity.BudgetView.Timezone(childComplexity), true
+	case "BudgetView.unlimited":
+		if e.complexity.BudgetView.Unlimited == nil {
+			break
+		}
+
+		return e.complexity.BudgetView.Unlimited(childComplexity), true
 	case "BudgetView.windows":
 		if e.complexity.BudgetView.Windows == nil {
 			break
@@ -1839,6 +1867,10 @@ type BudgetWindow {
  effectiveSchedule: String! timezone: String! pendingRule: BudgetRule pendingAt: Time
 }
 type BudgetView {
+ unlimited: Boolean!
+ fixedAvailable: String
+ fixedReserved: String
+ spendable: String
  ownerKind: String! ownerID: Int! revision: Int! timezone: String! expiresAt: Time accountingStartedAt: Time
  serverTime: Time! hasLimits: Boolean! expired: Boolean! windows: [BudgetWindow!]!
 }
@@ -2101,6 +2133,122 @@ func (ec *executionContext) fieldContext_BudgetRule_minute(_ context.Context, fi
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _BudgetView_unlimited(ctx context.Context, field graphql.CollectedField, obj *biz.BudgetView) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_BudgetView_unlimited,
+		func(ctx context.Context) (any, error) {
+			return obj.Unlimited, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_BudgetView_unlimited(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "BudgetView",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _BudgetView_fixedAvailable(ctx context.Context, field graphql.CollectedField, obj *biz.BudgetView) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_BudgetView_fixedAvailable,
+		func(ctx context.Context) (any, error) {
+			return obj.FixedAvailable, nil
+		},
+		nil,
+		ec.marshalOString2ᚖstring,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_BudgetView_fixedAvailable(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "BudgetView",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _BudgetView_fixedReserved(ctx context.Context, field graphql.CollectedField, obj *biz.BudgetView) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_BudgetView_fixedReserved,
+		func(ctx context.Context) (any, error) {
+			return obj.FixedReserved, nil
+		},
+		nil,
+		ec.marshalOString2ᚖstring,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_BudgetView_fixedReserved(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "BudgetView",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _BudgetView_spendable(ctx context.Context, field graphql.CollectedField, obj *biz.BudgetView) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_BudgetView_spendable,
+		func(ctx context.Context) (any, error) {
+			return obj.Spendable, nil
+		},
+		nil,
+		ec.marshalOString2ᚖstring,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_BudgetView_spendable(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "BudgetView",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
 		},
 	}
 	return fc, nil
@@ -3820,6 +3968,14 @@ func (ec *executionContext) fieldContext_Query_selfUsageBudgets(_ context.Contex
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "unlimited":
+				return ec.fieldContext_BudgetView_unlimited(ctx, field)
+			case "fixedAvailable":
+				return ec.fieldContext_BudgetView_fixedAvailable(ctx, field)
+			case "fixedReserved":
+				return ec.fieldContext_BudgetView_fixedReserved(ctx, field)
+			case "spendable":
+				return ec.fieldContext_BudgetView_spendable(ctx, field)
 			case "ownerKind":
 				return ec.fieldContext_BudgetView_ownerKind(ctx, field)
 			case "ownerID":
@@ -10409,6 +10565,17 @@ func (ec *executionContext) _BudgetView(ctx context.Context, sel ast.SelectionSe
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("BudgetView")
+		case "unlimited":
+			out.Values[i] = ec._BudgetView_unlimited(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "fixedAvailable":
+			out.Values[i] = ec._BudgetView_fixedAvailable(ctx, field, obj)
+		case "fixedReserved":
+			out.Values[i] = ec._BudgetView_fixedReserved(ctx, field, obj)
+		case "spendable":
+			out.Values[i] = ec._BudgetView_spendable(ctx, field, obj)
 		case "ownerKind":
 			out.Values[i] = ec._BudgetView_ownerKind(ctx, field, obj)
 			if out.Values[i] == graphql.Null {

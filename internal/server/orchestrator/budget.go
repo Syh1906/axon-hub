@@ -64,7 +64,7 @@ func (m *budgetAdmission) OnOutboundRawRequest(ctx context.Context, raw *httpcli
 }
 func (s *PersistenceState) reservePricedAttempt(ctx context.Context, raw *httpclient.Request) (bool, error) {
 	service := s.UsageLogService.BudgetService
-	var estimate budget.Amount
+	var quote biz.BudgetQuote
 	var quoteErr error
 	continuation := s.ResponsesContinuation
 	needsHistory := continuation != nil && continuation.lane == nil && !continuation.complete && continuation.owner != nil &&
@@ -72,9 +72,9 @@ func (s *PersistenceState) reservePricedAttempt(ctx context.Context, raw *httpcl
 	if needsHistory {
 		quoteErr = biz.ErrBudgetNeedsHistoryQuote
 	} else if s.LlmRequest == nil || s.LlmRequest.RequestType != llm.RequestTypeTokenCount {
-		estimate, quoteErr = service.Estimate(ctx, s.RequestExec, s.LlmRequest, raw, estimatePromptTokens(s.LlmRequest))
+		quote, quoteErr = service.Quote(ctx, s.RequestExec, s.LlmRequest, raw, estimatePromptTokens(s.LlmRequest))
 	}
-	held, err := service.ReserveAttempt(ctx, s.APIKey.ProjectID, s.APIKey.ID, s.Request.ID, s.RequestExec.ID, estimate, quoteErr, s.RequestExec.CostSnapshot)
+	held, err := service.ReserveQuotedAttempt(ctx, s.APIKey.ProjectID, s.APIKey.ID, s.Request.ID, s.RequestExec.ID, quote, quoteErr, s.RequestExec.CostSnapshot)
 	if errors.Is(err, biz.ErrBudgetNeedsHistoryQuote) {
 		if continuation.owner.Snapshot == nil {
 			quoteErr = continuation.loadHTTPSnapshot(ctx)
@@ -87,10 +87,10 @@ func (s *PersistenceState) reservePricedAttempt(ctx context.Context, raw *httpcl
 			if restoreErr == nil {
 				input := *raw
 				input.Body, input.JSONBody = full, full
-				estimate, quoteErr = service.Estimate(ctx, s.RequestExec, s.LlmRequest, &input, estimatePromptTokens(s.LlmRequest))
+				quote, quoteErr = service.Quote(ctx, s.RequestExec, s.LlmRequest, &input, estimatePromptTokens(s.LlmRequest))
 			}
 		}
-		held, err = service.ReserveAttempt(ctx, s.APIKey.ProjectID, s.APIKey.ID, s.Request.ID, s.RequestExec.ID, estimate, quoteErr, s.RequestExec.CostSnapshot)
+		held, err = service.ReserveQuotedAttempt(ctx, s.APIKey.ProjectID, s.APIKey.ID, s.Request.ID, s.RequestExec.ID, quote, quoteErr, s.RequestExec.CostSnapshot)
 	}
 	return held, err
 }

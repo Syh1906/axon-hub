@@ -1,4 +1,7 @@
 {
+  "kg.error.negativeBalance": "The reduction cannot exceed the available balance.",
+  "kg.error.fixedInUse": "Available and reserved amounts must both be zero to remove fixed credit.",
+  "kg.error.fixedAmount": "Enter a valid amount with up to 8 decimal places. Adjustments must be nonzero.",
   "kg.rate.unavailable": "Unavailable",
   "kg.rate.credentials": "{{count}} enabled credentials",
   "kg.rate.estimateKeys": "{{count}} estimated",
@@ -219,7 +222,7 @@
   "kg.individualBudget": "Individual budget / expiry",
   "kg.defaultProfile": "Default profile",
   "kg.emptyGroup": "No keys yet.",
-  "kg.memberHelp": "Shared budgets and individual key restrictions both apply.",
+  "kg.memberHelp": "Keys inherit group budgets by default and may have individual limits. Unlimited keys do not use group budgets.",
   "kg.ungroupedHelp": "No shared group budget",
   "kg.previous": "Previous",
   "kg.next": "Next",

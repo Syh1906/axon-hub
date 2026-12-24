@@ -330,12 +330,17 @@ func TestBudgetSelfUsageReturnsOnlyCurrentKeyAndGroup(t *testing.T) {
 			{Period: budget.Weekly, Mode: budget.Rolling, Limit: 100000000},
 		}
 		state.Policy.Clocks[budget.Weekly] = budget.Clock{RecurringStart: &state.Policy.StartedAt}
+		if target.kind == budgetaccount.OwnerKindGroup {
+			state.Policy.FixedBalance = new(budget.Amount(2500000000))
+		} else {
+			state.Unlimited = true
+		}
 		db.BudgetAccount.Create().SetProjectID(target.project).SetOwnerKind(target.kind).SetOwnerID(target.id).SetState(state).SaveX(seed)
 	}
 	service := biz.NewSelfUsageService(db, biz.NewSystemService(biz.SystemServiceParams{Ent: db, CacheConfig: xcache.Config{Mode: xcache.ModeMemory}}))
 	handler := NewGraphqlHandlers(Dependencies{SelfUsageService: service}).Graphql
 	ctx := contexts.WithAPIKey(context.Background(), key)
-	payload, err := json.Marshal(map[string]string{"query": "{ selfUsageBudgets { ownerKind ownerID windows { period limit settled reserved available recurring windowEnd followingEnd } } }"})
+	payload, err := json.Marshal(map[string]string{"query": "{ selfUsageBudgets { ownerKind ownerID unlimited fixedAvailable fixedReserved spendable windows { period limit settled reserved available recurring windowEnd followingEnd } } }"})
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/self-service/v1/graphql", bytes.NewReader(payload)).WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
@@ -354,6 +359,12 @@ func TestBudgetSelfUsageReturnsOnlyCurrentKeyAndGroup(t *testing.T) {
 	require.Equal(t, key.ID, result.Data.Views[0].OwnerID)
 	require.Equal(t, "group", result.Data.Views[1].OwnerKind)
 	require.Equal(t, group.ID, result.Data.Views[1].OwnerID)
+	require.True(t, result.Data.Views[0].Unlimited)
+	require.Nil(t, result.Data.Views[0].FixedAvailable)
+	require.Nil(t, result.Data.Views[0].Spendable)
+	require.Equal(t, "25.00000000", *result.Data.Views[1].FixedAvailable)
+	require.Equal(t, "0.00000000", *result.Data.Views[1].FixedReserved)
+	require.Equal(t, "1.00000000", *result.Data.Views[1].Spendable)
 	require.Equal(t, "1.00000000", result.Data.Views[0].Windows[0].Available)
 	window := result.Data.Views[0].Windows[1]
 	require.True(t, window.Recurring)

@@ -3,6 +3,7 @@ package biz
 import (
 	"context"
 	"crypto/sha256"
+	stdsql "database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -50,7 +51,12 @@ func (s *APIKeyService) ApplyKeyManagement(ctx context.Context, templates *APIKe
 	results := make([]*KeyManagementResult, 0, len(rows))
 	for _, row := range rows {
 		result := &KeyManagementResult{RowID: row.RowID, KeyIDs: []int{}}
-		err := s.RunInTransaction(ctx, func(txCtx context.Context) error {
+		// 先查回执再锁账户。调整固定额度时，滚动用量必须包含等锁期间已提交的结算。
+		var opts *stdsql.TxOptions
+		if row.Budget != nil && row.Budget.FixedCredit != nil && s.entFromContext(ctx).Driver().Dialect() == dialect.MySQL {
+			opts = &stdsql.TxOptions{Isolation: stdsql.LevelReadCommitted}
+		}
+		err := s.runInTransaction(ctx, opts, func(txCtx context.Context) error {
 			db := s.entFromContext(txCtx)
 			receiptCtx := authz.WithSystemBypass(txCtx, "key-management-receipt")
 			if err := s.lockProjectForAPIKeyName(txCtx, projectID); err != nil {
@@ -277,7 +283,10 @@ func (s *APIKeyService) applyBudgetPatch(ctx context.Context, kind string, owner
 	if patch.Revision != nil && view.Revision != *patch.Revision {
 		return fmt.Errorf("budget changed; reload before saving")
 	}
-	input := BudgetSettingsInput{Timezone: view.Timezone, ExpiresAt: view.ExpiresAt, Revision: view.Revision, OperationID: operationID}
+	input := BudgetSettingsInput{
+		Timezone: view.Timezone, ExpiresAt: view.ExpiresAt, Revision: view.Revision, OperationID: operationID,
+		fixedCredit: patch.FixedCredit, unlimited: patch.Unlimited,
+	}
 	if patch.Timezone != nil {
 		input.Timezone = *patch.Timezone
 	}

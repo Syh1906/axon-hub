@@ -365,8 +365,12 @@ func init() {
 	budgetcharge.DefaultUpdatedAt = budgetchargeDescUpdatedAt.Default.(func() time.Time)
 	// budgetcharge.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
 	budgetcharge.UpdateDefaultUpdatedAt = budgetchargeDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// budgetchargeDescFixedEligible is the schema descriptor for fixed_eligible field.
+	budgetchargeDescFixedEligible := budgetchargeFields[8].Descriptor()
+	// budgetcharge.DefaultFixedEligible holds the default value on creation for the fixed_eligible field.
+	budgetcharge.DefaultFixedEligible = budgetchargeDescFixedEligible.Default.(bool)
 	// budgetchargeDescOwnerToken is the schema descriptor for owner_token field.
-	budgetchargeDescOwnerToken := budgetchargeFields[19].Descriptor()
+	budgetchargeDescOwnerToken := budgetchargeFields[20].Descriptor()
 	// budgetcharge.OwnerTokenValidator is a validator for the "owner_token" field. It is called by the builders before save.
 	budgetcharge.OwnerTokenValidator = budgetchargeDescOwnerToken.Validators[0].(func(string) error)
 	budgetposting.Policy = privacy.NewPolicies(schema.BudgetPosting{})
@@ -378,6 +382,12 @@ func init() {
 			return next.Mutate(ctx, m)
 		})
 	}
+	budgetpostingFields := schema.BudgetPosting{}.Fields()
+	_ = budgetpostingFields
+	// budgetpostingDescFixedAmount is the schema descriptor for fixed_amount field.
+	budgetpostingDescFixedAmount := budgetpostingFields[5].Descriptor()
+	// budgetposting.DefaultFixedAmount holds the default value on creation for the fixed_amount field.
+	budgetposting.DefaultFixedAmount = budgetpostingDescFixedAmount.Default.(int64)
 	cacheeffectivenesswindow.Policy = privacy.NewPolicies(schema.CacheEffectivenessWindow{})
 	cacheeffectivenesswindow.Hooks[0] = func(next ent.Mutator) ent.Mutator {
 		return ent.MutateFunc(func(ctx context.Context, m ent.Mutation) (ent.Value, error) {

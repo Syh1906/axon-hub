@@ -225,7 +225,7 @@ func (svc *BackupService) restoreBudgets(ctx context.Context, db *ent.Client, da
 			return fmt.Errorf("budget charge key account is missing")
 		}
 		create := db.BudgetCharge.Create().SetProjectID(key.ProjectID).SetExecutionID(nextExecution).SetRequestID(nextExecution).SetKeyID(key.OwnerID).SetKeyAccountID(key.ID).
-			SetEstimate(source.Estimate).SetNillableActual(source.Actual).SetKeyVersions(source.KeyVersions).SetGroupVersions(source.GroupVersions).SetStatus(source.Status).SetCheckAfter(source.CheckAfter).SetNillableSettledAt(source.SettledAt).SetCreatedAt(source.CreatedAt).
+			SetFixedEligible(source.FixedEligible).SetEstimate(source.Estimate).SetNillableActual(source.Actual).SetKeyVersions(source.KeyVersions).SetGroupVersions(source.GroupVersions).SetStatus(source.Status).SetCheckAfter(source.CheckAfter).SetNillableSettledAt(source.SettledAt).SetCreatedAt(source.CreatedAt).
 			SetNillableReservationReleasedAt(source.ReservationReleasedAt).SetNillableOwnerToken(source.OwnerToken).SetNillableOwnerExpiresAt(source.OwnerExpiresAt)
 		nextExecution--
 		if source.AsyncTask != nil {
@@ -272,7 +272,7 @@ func (svc *BackupService) restoreBudgets(ctx context.Context, db *ent.Client, da
 		if account == nil || chargeID == 0 {
 			return fmt.Errorf("budget posting references are missing")
 		}
-		if err := db.BudgetPosting.Create().SetProjectID(account.ProjectID).SetAccountID(account.ID).SetChargeID(chargeID).SetAmount(source.Amount).SetSettledAt(source.SettledAt).
+		if err := db.BudgetPosting.Create().SetProjectID(account.ProjectID).SetAccountID(account.ID).SetChargeID(chargeID).SetAmount(source.Amount).SetFixedAmount(source.FixedAmount).SetSettledAt(source.SettledAt).
 			SetFiveHourVersion(source.FiveHourVersion).SetDailyVersion(source.DailyVersion).SetWeeklyVersion(source.WeeklyVersion).SetMonthlyVersion(source.MonthlyVersion).SetTotalVersion(source.TotalVersion).Exec(ctx); err != nil {
 			return err
 		}
@@ -297,10 +297,20 @@ func (svc *BackupService) restoreBudgets(ctx context.Context, db *ent.Client, da
 func validateBudgetBackup(data BackupData) error {
 	accounts := map[int]*ent.BudgetAccount{}
 	reserved := map[int]int64{}
+	fixedEligible := map[int]int64{}
+	type resetVersion struct {
+		accountID int
+		versions  [4]int64
+	}
+	resetHolds := map[resetVersion]int64{}
 	charges := map[int]*ent.BudgetCharge{}
 	for _, a := range data.BudgetAccounts {
 		if a == nil || a.BudgetAccount == nil || a.Reserved < 0 || accounts[a.ID] != nil {
 			return fmt.Errorf("invalid budget account in backup")
+		}
+		balance := a.State.Policy.FixedBalance
+		if (a.State.Unlimited && a.OwnerKind != budgetaccount.OwnerKindKey) || (balance != nil && (a.OwnerKind != budgetaccount.OwnerKindGroup || *balance < 0)) {
+			return fmt.Errorf("invalid budget mode for account in backup")
 		}
 		accounts[a.ID] = a.BudgetAccount
 	}
@@ -314,6 +324,9 @@ func validateBudgetBackup(data BackupData) error {
 			return fmt.Errorf("invalid budget key attribution")
 		}
 		ids := []int{c.KeyAccountID}
+		if c.FixedEligible && c.GroupAccountID == nil {
+			return fmt.Errorf("fixed credit requires a group account")
+		}
 		if c.GroupAccountID != nil {
 			group := accounts[*c.GroupAccountID]
 			if group == nil || group.OwnerKind != budgetaccount.OwnerKindGroup || group.ProjectID != c.ProjectID {
@@ -336,20 +349,34 @@ func validateBudgetBackup(data BackupData) error {
 				return fmt.Errorf("budget reservation overflow in backup")
 			}
 			reserved[id] += c.Estimate
+			if id != c.KeyAccountID && c.FixedEligible {
+				fixedEligible[id] += c.Estimate
+				resetHolds[resetVersion{id, budget.CycleVersions(versions)}] += c.Estimate
+			}
 		}
 	}
 	for id, a := range accounts {
-		if a.Reserved != reserved[id] {
+		if a.Reserved != reserved[id] || int64(a.State.FixedEligibleReserved) != fixedEligible[id] {
 			return fmt.Errorf("budget reservation snapshot is inconsistent")
+		}
+		for _, hold := range a.State.Policy.ResetHolds {
+			key := resetVersion{id, hold.Versions}
+			if hold.Reserved <= 0 || hold.Cycle < 0 || hold.Cycle > hold.Reserved || resetHolds[key] != int64(hold.Reserved) {
+				return fmt.Errorf("budget reset reservation snapshot is inconsistent")
+			}
+			delete(resetHolds, key)
 		}
 	}
 	for _, p := range data.BudgetPostings {
-		if p == nil || p.Amount < 0 {
+		if p == nil || p.Amount < 0 || p.FixedAmount < 0 || p.FixedAmount > p.Amount {
 			return fmt.Errorf("invalid budget posting in backup")
 		}
 		c := charges[p.ChargeID]
 		if c == nil || (c.KeyAccountID != p.AccountID && (c.GroupAccountID == nil || *c.GroupAccountID != p.AccountID)) {
 			return fmt.Errorf("invalid budget posting attribution")
+		}
+		if p.FixedAmount > 0 && (!c.FixedEligible || c.KeyAccountID == p.AccountID) {
+			return fmt.Errorf("invalid fixed credit posting in backup")
 		}
 	}
 	return nil

@@ -19,6 +19,99 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestBudgetQuoteReservesOutputButOnlySettlesUsage(t *testing.T) {
+	f := newBudgetFixture(t)
+	f.applyCreditRow(t, f.creditRow(t, nil, &BudgetRuleInput{Period: budget.Daily, Mode: budget.Fixed, Limit: "1"}))
+	input := createPriceItem(objects.PricingModeUsagePerUnit, 10)
+	output := createPriceItem(objects.PricingModeUsagePerUnit, 40)
+	output.ItemCode = objects.PriceItemCodeCompletion
+	snap := &objects.RequestCostSnapshot{
+		ModelPrice:       &objects.ModelPrice{Items: []objects.ModelPriceItem{input, output}},
+		ModelOutputLimit: 128000, Applied: objects.AppliedCostMultiplier{Value: decimal.NewFromInt(1)},
+	}
+	exec := &ent.RequestExecution{CostSnapshot: snap}
+	quote, err := f.service.Quote(f.ctx, exec, &llm.Request{}, nil, 80000)
+	require.NoError(t, err)
+	require.Equal(t, "1.12768000", quote.estimate.String())
+	require.Equal(t, "0.96384000", quote.minimum.String())
+	explicit, err := f.service.Quote(f.ctx, exec, &llm.Request{MaxTokens: new(int64(8192))}, nil, 80000)
+	require.NoError(t, err)
+	_, err = f.service.ReserveQuotedAttempt(f.ctx, f.key.ProjectID, f.key.ID, 1, 1, explicit, nil)
+	require.ErrorContains(t, err, "exceeds available budget 1.00000000")
+	require.Zero(t, f.db.BudgetCharge.Query().CountX(f.ctx))
+	short, err := f.service.Estimate(f.ctx, exec, &llm.Request{MaxTokens: new(int64(1000))}, nil, 80000)
+	require.NoError(t, err)
+	require.Equal(t, "0.84000000", short.String())
+	require.NoError(t, f.service.Reserve(f.ctx, f.key.ProjectID, f.key.ID, 3, 3, short, nil))
+	require.NoError(t, f.service.EndAttempt(f.ctx, 3))
+	held, err := f.service.ReserveQuotedAttempt(f.ctx, f.key.ProjectID, f.key.ID, 4, 4, quote, nil)
+	require.NoError(t, err)
+	require.True(t, held)
+	require.Equal(t, "1.00000000", f.creditView(t).Windows[1].Reserved)
+	require.NoError(t, f.service.EndAttempt(f.ctx, 4))
+
+	f.applyCreditRow(t, f.creditRow(t, &FixedCreditInput{Balance: new("1"), ExpectedAvailable: "0"}))
+	_, err = f.service.ReserveQuotedAttempt(f.ctx, f.key.ProjectID, f.key.ID, 2, 2, quote, nil)
+	require.NoError(t, err)
+	require.Equal(t, "0.12768000", *f.creditView(t).FixedReserved)
+	actual, err := (&UsageLogService{}).actualBudgetCost(f.ctx, &llm.Usage{PromptTokens: 80000, CompletionTokens: 500, TotalTokens: 80500}, snap)
+	require.NoError(t, err)
+	require.NotNil(t, actual)
+	require.Equal(t, "0.82000000", actual.String())
+	_, _, err = f.service.Settle(f.ctx, 2, actual, nil)
+	require.NoError(t, err)
+	view := f.creditView(t)
+	require.Equal(t, "0.18000000", view.Windows[1].Available)
+	require.Equal(t, "1.00000000", *view.FixedAvailable)
+	require.Equal(t, "0.00000000", *view.FixedReserved)
+}
+
+func TestBudgetAdaptiveHoldUsesTightestBalance(t *testing.T) {
+	f := newBudgetFixture(t)
+	f.configure(t, "key", f.key.ID, "1.05")
+	f.applyCreditRow(t, f.creditRow(t, &FixedCreditInput{Balance: new("0.4"), ExpectedAvailable: "0"},
+		&BudgetRuleInput{Period: budget.Daily, Mode: budget.Fixed, Limit: "0.6"}))
+	quote := BudgetQuote{estimate: budgetAmount(t, "1.12768"), minimum: budgetAmount(t, "0.96384")}
+	reserve := func(id int) error {
+		_, err := f.service.ReserveQuotedAttempt(f.ctx, f.key.ProjectID, f.key.ID, id, id, quote, nil)
+		return err
+	}
+	require.NoError(t, reserve(1))
+	require.NoError(t, reserve(1))
+	require.ErrorContains(t, reserve(2), "no budget currently available")
+	require.Equal(t, "0.40000000", *f.creditView(t).FixedReserved)
+	for _, account := range f.db.BudgetAccount.Query().AllX(f.ctx) {
+		require.EqualValues(t, budgetAmount(t, "1"), account.Reserved)
+	}
+	require.NoError(t, f.service.MarkSent(f.ctx, 1))
+	require.Error(t, f.service.ResizeUnwrittenAttempt(f.ctx, 1, quote.estimate, nil))
+	require.Equal(t, "0.40000000", *f.creditView(t).FixedReserved)
+	require.NoError(t, f.service.ResizeUnwrittenAttempt(f.ctx, 1, budgetAmount(t, "0.2"), nil))
+	require.NoError(t, f.service.ResizeQuotedAttempt(f.ctx, 1, quote, nil))
+	require.Equal(t, "0.40000000", *f.creditView(t).FixedReserved)
+	require.NoError(t, f.service.ReleaseUnwrittenAttempt(f.ctx, 1))
+
+	f.applyCreditRow(t, f.creditRow(t, &FixedCreditInput{Balance: new("0.36383999"), ExpectedAvailable: "0.4"}))
+	err := reserve(3)
+	require.ErrorContains(t, err, "minimum required 0.96384000")
+	var denied *BudgetDenied
+	require.ErrorAs(t, err, &denied)
+	require.True(t, denied.CandidateOnly)
+	require.Equal(t, "group", denied.Scope)
+	require.Equal(t, "0.00000000", *f.creditView(t).FixedReserved)
+	f.applyCreditRow(t, f.creditRow(t, &FixedCreditInput{Delta: new("0.00000001"), ExpectedAvailable: "0.36383999"}))
+	require.NoError(t, reserve(4))
+	require.Equal(t, "0.36384000", *f.creditView(t).FixedReserved)
+	actual := budgetAmount(t, "1.1")
+	_, _, err = f.service.Settle(f.ctx, 4, &actual, nil)
+	require.NoError(t, err)
+	view := f.creditView(t)
+	require.Equal(t, "1.10000000", view.Windows[4].Settled)
+	require.Equal(t, "0.00000000", *view.FixedAvailable)
+	require.Equal(t, "0.00000000", *view.FixedReserved)
+	require.ErrorContains(t, reserve(5), "insufficient_budget")
+}
+
 func TestBudgetQuoteUsesFinalImageCount(t *testing.T) {
 	f := newBudgetFixture(t)
 	f.configure(t, "key", f.key.ID, "5")
@@ -187,11 +280,14 @@ func TestBudgetQuoteOutputLimitSources(t *testing.T) {
 		req        llm.Request
 		body       string
 		want       string
+		minimum    string
 	}{
-		{"small model", 2048, llm.Request{}, "{}", "0.00204800"},
-		{"large model", 128000, llm.Request{}, "{}", "0.00819200"},
-		{"explicit completion limit", 128000, llm.Request{MaxCompletionTokens: lo.ToPtr(int64(64000))}, "{}", "0.06400000"},
-		{"final output override", 128000, llm.Request{MaxTokens: lo.ToPtr(int64(4096))}, `{"max_output_tokens":32000}`, "0.03200000"},
+		{"small model", 2048, llm.Request{}, "{}", "0.00204800", "0.00204800"},
+		{"medium model", 6000, llm.Request{}, "{}", "0.00600000", "0.00409600"},
+		{"large model", 128000, llm.Request{}, "{}", "0.00819200", "0.00409600"},
+		{"explicit completion limit", 128000, llm.Request{MaxCompletionTokens: lo.ToPtr(int64(64000))}, "{}", "0.06400000", "0.06400000"},
+		{"final output override", 128000, llm.Request{MaxTokens: lo.ToPtr(int64(4096))}, `{"max_output_tokens":32000}`, "0.03200000", "0.03200000"},
+		{"final output matches default", 128000, llm.Request{}, `{"max_output_tokens":8192}`, "0.00819200", "0.00819200"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			snap := &objects.RequestCostSnapshot{
@@ -199,11 +295,42 @@ func TestBudgetQuoteOutputLimitSources(t *testing.T) {
 				ModelOutputLimit: tc.modelLimit,
 				Applied:          objects.AppliedCostMultiplier{Value: decimal.NewFromInt(1)},
 			}
-			quote, err := (&BudgetService{}).Estimate(t.Context(), &ent.RequestExecution{CostSnapshot: snap}, &tc.req, &httpclient.Request{Body: []byte(tc.body)}, 0)
+			quote, err := (&BudgetService{}).Quote(t.Context(), &ent.RequestExecution{CostSnapshot: snap}, &tc.req, &httpclient.Request{Body: []byte(tc.body)}, 0)
 			require.NoError(t, err)
-			require.Equal(t, tc.want, quote.String())
+			require.Equal(t, tc.want, quote.estimate.String())
+			require.Equal(t, tc.minimum, quote.minimum.String())
 		})
 	}
+}
+
+func TestBudgetAdaptiveHoldPreservesInputFeesAndTierPrices(t *testing.T) {
+	input := createPriceItem(objects.PricingModeUsagePerUnit, 8)
+	write := createPriceItem(objects.PricingModeUsagePerUnit, 10)
+	write.ItemCode = objects.PriceItemCodeWriteCachedTokens
+	fee := createPriceItem(objects.PricingModeFlatFee, 1)
+	fee.ItemCode = objects.PriceItemCodePromptCachedToken
+	output := objects.ModelPriceItem{
+		ItemCode: objects.PriceItemCodeCompletion,
+		Pricing: objects.Pricing{Mode: objects.PricingModeTiered, UsageTiered: &objects.TieredPricing{Tiers: []objects.PriceTier{
+			{UpTo: new(int64(4096)), PricePerUnit: decimal.NewFromInt(40)},
+			{PricePerUnit: decimal.NewFromInt(10)},
+		}}},
+	}
+	snapshot := &objects.RequestCostSnapshot{
+		ModelPrice:       &objects.ModelPrice{Items: []objects.ModelPriceItem{input, write, fee, output}},
+		ModelOutputLimit: 128000, Applied: objects.AppliedCostMultiplier{Value: decimal.RequireFromString("0.5")},
+		ManualMultiplier: decimal.NewFromInt(1),
+	}
+	quote, err := (&BudgetService{}).Quote(t.Context(), &ent.RequestExecution{CostSnapshot: snapshot}, &llm.Request{}, nil, 80000)
+	require.NoError(t, err)
+	// 固定费 1，输入预留 0.4，首档输出预留 0.08192，次档输出预留 0.02048。
+	require.Equal(t, "1.50240000", quote.estimate.String())
+	require.Equal(t, "1.48192000", quote.minimum.String())
+	output.Pricing.UsageTiered.Tiers[1].PricePerUnit = decimal.NewFromInt(80)
+	quote, err = (&BudgetService{}).Quote(t.Context(), &ent.RequestExecution{CostSnapshot: snapshot}, &llm.Request{}, nil, 80000)
+	require.NoError(t, err)
+	require.Equal(t, "1.64576000", quote.estimate.String())
+	require.Equal(t, "1.52288000", quote.minimum.String())
 }
 
 func TestBudgetQuoteGeminiOutputOverride(t *testing.T) {

@@ -18,7 +18,10 @@ import (
 )
 
 // 仅用于未指定输出上限时的临时预留，不限制实际生成长度。
-const defaultBudgetOutputTokens int64 = 8192
+const (
+	defaultBudgetOutputTokens int64 = 8192
+	minimumBudgetOutputTokens int64 = 4096
+)
 
 // 只解析计费所需的标量，避免复制正文中的大图。
 type budgetRequestControls struct {
@@ -53,16 +56,27 @@ func (c *budgetRequestControls) decode(body []byte, format string) error {
 	return nil
 }
 
-// Estimate uses the selected attempt's immutable price and multiplier snapshot.
-// It is an estimate, not a provider-token upper bound. Actual costs are never capped.
+// BudgetQuote 同时保留常规预估和最低预占。实际占用由密钥与分组加锁后的可用余额决定。
+type BudgetQuote struct {
+	estimate budget.Amount
+	minimum  budget.Amount
+}
+
+// Estimate 返回常规预估，供只需要金额的调用方使用。
 func (s *BudgetService) Estimate(ctx context.Context, execution *ent.RequestExecution, req *llm.Request, raw *httpclient.Request, promptTokens int64) (budget.Amount, error) {
+	quote, err := s.Quote(ctx, execution, req, raw, promptTokens)
+	return quote.estimate, err
+}
+
+// Quote 使用同一份最终请求和计费快照计算两档金额，不改写上游请求。
+func (s *BudgetService) Quote(ctx context.Context, execution *ent.RequestExecution, req *llm.Request, raw *httpclient.Request, promptTokens int64) (BudgetQuote, error) {
 	snap := execution.CostSnapshot.BilledPrice()
 	currentPrice := snap.CurrentPrice()
 	if currentPrice == nil {
-		return 0, fmt.Errorf("the selected model has no price")
+		return BudgetQuote{}, fmt.Errorf("the selected model has no price")
 	}
 	if req == nil {
-		return 0, fmt.Errorf("missing request")
+		return BudgetQuote{}, fmt.Errorf("missing request")
 	}
 	output := int64(0)
 	imageCount := int64(1)
@@ -84,14 +98,14 @@ func (s *BudgetService) Estimate(ctx context.Context, execution *ent.RequestExec
 		if fields.decode(body, execution.Format) == nil {
 			if len(fields.N) > 0 && req.Image != nil {
 				if json.Unmarshal(fields.N, &imageCount) != nil || imageCount <= 0 {
-					return 0, fmt.Errorf("invalid image output count")
+					return BudgetQuote{}, fmt.Errorf("invalid image output count")
 				}
 			}
 			for _, value := range []json.RawMessage{fields.MaxTokens, fields.MaxOutputTokens, fields.MaxCompletionTokens} {
 				if len(value) > 0 {
 					var limit int64
 					if json.Unmarshal(value, &limit) != nil || limit <= 0 {
-						return 0, fmt.Errorf("invalid output limit")
+						return BudgetQuote{}, fmt.Errorf("invalid output limit")
 					}
 					output = limit
 				}
@@ -108,7 +122,7 @@ func (s *BudgetService) Estimate(ctx context.Context, execution *ent.RequestExec
 		}
 	}
 	if output < 0 {
-		return 0, fmt.Errorf("invalid output limit")
+		return BudgetQuote{}, fmt.Errorf("invalid output limit")
 	}
 	price := *currentPrice
 	estimatedUsage := &llm.Usage{PromptTokens: promptTokens, CompletionTokens: output, TotalTokens: promptTokens + output}
@@ -124,14 +138,14 @@ func (s *BudgetService) Estimate(ctx context.Context, execution *ent.RequestExec
 		return rule.Apply(base)
 	}
 	if len(effective) == 0 {
-		return 0, fmt.Errorf("the selected model has no price items")
+		return BudgetQuote{}, fmt.Errorf("the selected model has no price items")
 	}
 	needsOutput := false
 	for _, item := range effective {
 		if item.ItemCode == objects.PriceItemCodeCompletion && item.Pricing.Mode != objects.PricingModeFlatFee && item.Pricing.Mode != objects.PricingModeImageFixed {
 			resolved, priced := resolve(item, "")
 			if !priced {
-				return 0, fmt.Errorf("the requested output service tier has no configured price")
+				return BudgetQuote{}, fmt.Errorf("the requested output service tier has no configured price")
 			}
 			needsOutput = needsOutput || (!snap.Applied.Value.IsZero() && budgetPricingPositive(resolved))
 		}
@@ -149,18 +163,18 @@ func (s *BudgetService) Estimate(ctx context.Context, execution *ent.RequestExec
 			return s.db.Model.Query().Where(model.ModelIDEQ(execution.ModelID)).Only(ctx)
 		})
 		if err != nil && !ent.IsNotFound(err) {
-			return 0, err
+			return BudgetQuote{}, err
 		}
 		if card == nil || card.ModelCard == nil || card.ModelCard.Limit.Output <= 0 {
-			return 0, fmt.Errorf("an output limit is required for budget estimation")
+			return BudgetQuote{}, fmt.Errorf("an output limit is required for budget estimation")
 		}
 		modelLimit = int64(card.ModelCard.Limit.Output)
 	}
-	if needsOutput && output == 0 {
+	implicitOutput := needsOutput && output == 0
+	if implicitOutput {
 		output = min(modelLimit, defaultBudgetOutputTokens)
 	}
-	estimatedUsage.CompletionTokens = output
-	estimatedUsage.TotalTokens = promptTokens + output
+	outputReduction := decimal.Zero
 	total := decimal.Zero
 	splitInput := slices.ContainsFunc(effective, func(item objects.ModelPriceItem) bool {
 		return item.ItemCode.IsModalityToken() || item.ItemCode == objects.PriceItemCodePromptCachedToken || item.ItemCode == objects.PriceItemCodeWriteCachedTokens
@@ -168,15 +182,15 @@ func (s *BudgetService) Estimate(ctx context.Context, execution *ent.RequestExec
 	inputEstimate := decimal.Zero
 	for _, item := range effective {
 		if req.Video != nil && item.Pricing.Mode != objects.PricingModeFlatFee {
-			return 0, fmt.Errorf("video pricing cannot be estimated")
+			return BudgetQuote{}, fmt.Errorf("video pricing cannot be estimated")
 		}
 		if item.Pricing.Mode == objects.PricingModeImageFixed {
 			if req.Image == nil || item.Pricing.Image == nil {
-				return 0, fmt.Errorf("image output count is unknown")
+				return BudgetQuote{}, fmt.Errorf("image output count is unknown")
 			}
 			n := imageCount
 			if n <= 0 {
-				return 0, fmt.Errorf("invalid image output count")
+				return BudgetQuote{}, fmt.Errorf("invalid image output count")
 			}
 			highest := decimal.Zero
 			for _, rule := range item.Pricing.Image.Rules {
@@ -195,7 +209,7 @@ func (s *BudgetService) Estimate(ctx context.Context, execution *ent.RequestExec
 		// uses the provider's mutually exclusive token counts.
 		resolved, priced := resolve(item, "")
 		if !priced && quantity > 0 {
-			return 0, fmt.Errorf("the requested service tier item has no configured price")
+			return BudgetQuote{}, fmt.Errorf("the requested service tier item has no configured price")
 		}
 		estimateItem := func(pricing objects.Pricing) decimal.Decimal {
 			multiplier := snap.Applied.Value
@@ -225,12 +239,20 @@ func (s *BudgetService) Estimate(ctx context.Context, execution *ent.RequestExec
 			return subtotal.Mul(multiplier)
 		}
 		subtotal := estimateItem(resolved)
+		if implicitOutput && output > minimumBudgetOutputTokens && item.ItemCode == objects.PriceItemCodeCompletion && resolved.Mode != objects.PricingModeFlatFee {
+			// 阶梯价按较短输出重新计价。优惠跨档时，预留降幅最多为该项费用的一半。
+			_, shorter := computeItemSubtotal(minimumBudgetOutputTokens, resolved)
+			floor := decimal.Max(shorter.Mul(snap.Applied.Value), subtotal.Mul(decimal.New(5, -1)))
+			if floor.LessThan(subtotal) {
+				outputReduction = outputReduction.Add(subtotal.Sub(floor))
+			}
+		}
 		inputAlternative := item.ItemCode != objects.PriceItemCodeCompletion && resolved.Mode != objects.PricingModeFlatFee
 		if item.ItemCode == objects.PriceItemCodeWriteCachedTokens {
 			for _, variant := range []objects.PromptWriteCacheVariantCode{objects.PromptWriteCacheVariantCode5Min, objects.PromptWriteCacheVariantCode1Hour} {
 				variantPrice, priced := resolve(item, variant)
 				if !priced && quantity > 0 {
-					return 0, fmt.Errorf("the requested cache variant has no configured price")
+					return BudgetQuote{}, fmt.Errorf("the requested cache variant has no configured price")
 				}
 				// A fixed variant may be charged alongside uncached input.
 				inputAlternative = inputAlternative && variantPrice.Mode != objects.PricingModeFlatFee
@@ -248,7 +270,19 @@ func (s *BudgetService) Estimate(ctx context.Context, execution *ent.RequestExec
 			total = total.Add(subtotal)
 		}
 	}
-	return budget.ReserveAmount(total.Add(inputEstimate))
+	total = total.Add(inputEstimate)
+	estimate, err := budget.ReserveAmount(total)
+	if err != nil {
+		return BudgetQuote{}, err
+	}
+	minimum := estimate
+	if outputReduction.IsPositive() {
+		minimum, err = budget.ReserveAmount(total.Sub(outputReduction))
+		if err != nil {
+			return BudgetQuote{}, err
+		}
+	}
+	return BudgetQuote{estimate: estimate, minimum: minimum}, nil
 }
 
 func (s *UsageLogService) actualBudgetCost(ctx context.Context, usage *llm.Usage, snapshot *objects.RequestCostSnapshot) (*budget.Amount, error) {

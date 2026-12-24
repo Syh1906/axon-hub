@@ -22,6 +22,8 @@ const (
 	FieldAmount = "amount"
 	// FieldSettledAt holds the string denoting the settled_at field in the database.
 	FieldSettledAt = "settled_at"
+	// FieldFixedAmount holds the string denoting the fixed_amount field in the database.
+	FieldFixedAmount = "fixed_amount"
 	// FieldFiveHourVersion holds the string denoting the five_hour_version field in the database.
 	FieldFiveHourVersion = "five_hour_version"
 	// FieldDailyVersion holds the string denoting the daily_version field in the database.
@@ -44,6 +46,7 @@ var Columns = []string{
 	FieldChargeID,
 	FieldAmount,
 	FieldSettledAt,
+	FieldFixedAmount,
 	FieldFiveHourVersion,
 	FieldDailyVersion,
 	FieldWeeklyVersion,
@@ -69,6 +72,8 @@ func ValidColumn(column string) bool {
 var (
 	Hooks  [1]ent.Hook
 	Policy ent.Policy
+	// DefaultFixedAmount holds the default value on creation for the "fixed_amount" field.
+	DefaultFixedAmount int64
 )
 
 // OrderOption defines the ordering options for the BudgetPosting queries.
@@ -102,6 +107,11 @@ func ByAmount(opts ...sql.OrderTermOption) OrderOption {
 // BySettledAt orders the results by the settled_at field.
 func BySettledAt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldSettledAt, opts...).ToFunc()
+}
+
+// ByFixedAmount orders the results by the fixed_amount field.
+func ByFixedAmount(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldFixedAmount, opts...).ToFunc()
 }
 
 // ByFiveHourVersion orders the results by the five_hour_version field.

@@ -20,6 +20,8 @@ type BudgetRuleInput struct {
 }
 
 type BudgetSettingsInput struct {
+	fixedCredit *FixedCreditInput
+	unlimited   *bool
 	Rules       []*BudgetRuleInput `json:"rules"`
 	Timezone    string             `json:"timezone"`
 	ExpiresAt   *time.Time         `json:"expiresAt,omitempty"`
@@ -51,6 +53,10 @@ type BudgetWindowView struct {
 }
 
 type BudgetView struct {
+	Unlimited           bool                `json:"unlimited"`
+	FixedAvailable      *string             `json:"fixedAvailable,omitempty"`
+	FixedReserved       *string             `json:"fixedReserved,omitempty"`
+	Spendable           *string             `json:"spendable,omitempty"`
 	OwnerKind           string              `json:"ownerKind"`
 	OwnerID             int                 `json:"ownerID"`
 	Revision            int                 `json:"revision"`
@@ -76,6 +82,18 @@ func buildBudgetViewWithUsage(ctx context.Context, db *ent.Client, account *ent.
 	state := account.State
 	view := &BudgetView{OwnerKind: string(account.OwnerKind), OwnerID: account.OwnerID, Revision: int(account.Revision), Timezone: state.Policy.Timezone,
 		ExpiresAt: state.Policy.ExpiresAt, ServerTime: now, HasLimits: state.HasLimits(), Expired: state.Policy.Expired(now), Windows: []*BudgetWindowView{}}
+	view.Unlimited = state.Unlimited
+	capacity, err := state.Policy.Capacity(now, usage)
+	if err != nil {
+		return nil, err
+	}
+	if capacity.Period != "" && !view.Unlimited {
+		view.Spendable = new(capacity.Available.String())
+	}
+	if state.Policy.FixedBalance != nil {
+		view.FixedAvailable = new(capacity.FixedAvailable.String())
+		view.FixedReserved = new(capacity.FixedReserved.String())
+	}
 	if !state.Policy.StartedAt.IsZero() {
 		started := state.Policy.StartedAt
 		view.AccountingStartedAt = &started
@@ -91,6 +109,9 @@ func buildBudgetViewWithUsage(ctx context.Context, db *ent.Client, account *ent.
 			return nil, err
 		}
 		u := usage[rule.Period]
+		if rule.Period != budget.Total {
+			u.Reserved -= capacity.FixedReserved
+		}
 		grant := state.Policy.ActiveGrant(rule, now)
 		limit, err := rule.Limit.Add(grant.Amount)
 		if err != nil {
@@ -116,7 +137,10 @@ func buildBudgetViewWithUsage(ctx context.Context, db *ent.Client, account *ent.
 		if includeRelease && rule.IsSliding(clock) && u.Settled > 0 {
 			postings := budgetPostingWindow(w, state.Policy.StartedAt)
 			query := db.BudgetPosting.Query().Where(budgetposting.ProjectIDEQ(account.ProjectID), budgetposting.AccountIDEQ(account.ID), budgetposting.SettledAtLTE(*postings.End), budgetposting.AmountGT(0)).
-				Where(func(s *sql.Selector) { s.Where(sql.EQ(s.C(budgetVersionColumns[rule.Period]), clock.ResetVersion)) }).Order(ent.Asc(budgetposting.FieldSettledAt))
+				Where(func(s *sql.Selector) {
+					s.Where(sql.EQ(s.C(budgetVersionColumns[rule.Period]), clock.ResetVersion))
+					s.Where(sql.ColumnsGT(s.C(budgetposting.FieldAmount), s.C(budgetposting.FieldFixedAmount)))
+				}).Order(ent.Asc(budgetposting.FieldSettledAt))
 			if postings.StartExclusive {
 				query.Where(budgetposting.SettledAtGT(*postings.Start))
 			} else {

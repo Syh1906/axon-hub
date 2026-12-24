@@ -17,6 +17,8 @@ func (BudgetPosting) Fields() []ent.Field {
 	return []ent.Field{
 		field.Int("project_id").Immutable(), field.Int("account_id").Immutable(), field.Int("charge_id").Immutable(),
 		field.Int64("amount").Immutable(), field.Time("settled_at").Immutable(),
+		// 总额按整笔费用累计，各周期只累计扣除固定额度后的部分。
+		field.Int64("fixed_amount").Default(0).Immutable(),
 		field.Int64("five_hour_version").Immutable(), field.Int64("daily_version").Immutable(),
 		field.Int64("weekly_version").Immutable(), field.Int64("monthly_version").Immutable(), field.Int64("total_version").Immutable(),
 	}

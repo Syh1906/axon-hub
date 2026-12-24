@@ -52,6 +52,20 @@ func (_c *BudgetPostingCreate) SetSettledAt(v time.Time) *BudgetPostingCreate {
 	return _c
 }
 
+// SetFixedAmount sets the "fixed_amount" field.
+func (_c *BudgetPostingCreate) SetFixedAmount(v int64) *BudgetPostingCreate {
+	_c.mutation.SetFixedAmount(v)
+	return _c
+}
+
+// SetNillableFixedAmount sets the "fixed_amount" field if the given value is not nil.
+func (_c *BudgetPostingCreate) SetNillableFixedAmount(v *int64) *BudgetPostingCreate {
+	if v != nil {
+		_c.SetFixedAmount(*v)
+	}
+	return _c
+}
+
 // SetFiveHourVersion sets the "five_hour_version" field.
 func (_c *BudgetPostingCreate) SetFiveHourVersion(v int64) *BudgetPostingCreate {
 	_c.mutation.SetFiveHourVersion(v)
@@ -89,6 +103,9 @@ func (_c *BudgetPostingCreate) Mutation() *BudgetPostingMutation {
 
 // Save creates the BudgetPosting in the database.
 func (_c *BudgetPostingCreate) Save(ctx context.Context) (*BudgetPosting, error) {
+	if err := _c.defaults(); err != nil {
+		return nil, err
+	}
 	return withHooks(ctx, _c.sqlSave, _c.mutation, _c.hooks)
 }
 
@@ -114,6 +131,15 @@ func (_c *BudgetPostingCreate) ExecX(ctx context.Context) {
 	}
 }
 
+// defaults sets the default values of the builder before save.
+func (_c *BudgetPostingCreate) defaults() error {
+	if _, ok := _c.mutation.FixedAmount(); !ok {
+		v := budgetposting.DefaultFixedAmount
+		_c.mutation.SetFixedAmount(v)
+	}
+	return nil
+}
+
 // check runs all checks and user-defined validators on the builder.
 func (_c *BudgetPostingCreate) check() error {
 	if _, ok := _c.mutation.ProjectID(); !ok {
@@ -130,6 +156,9 @@ func (_c *BudgetPostingCreate) check() error {
 	}
 	if _, ok := _c.mutation.SettledAt(); !ok {
 		return &ValidationError{Name: "settled_at", err: errors.New(`ent: missing required field "BudgetPosting.settled_at"`)}
+	}
+	if _, ok := _c.mutation.FixedAmount(); !ok {
+		return &ValidationError{Name: "fixed_amount", err: errors.New(`ent: missing required field "BudgetPosting.fixed_amount"`)}
 	}
 	if _, ok := _c.mutation.FiveHourVersion(); !ok {
 		return &ValidationError{Name: "five_hour_version", err: errors.New(`ent: missing required field "BudgetPosting.five_hour_version"`)}
@@ -192,6 +221,10 @@ func (_c *BudgetPostingCreate) createSpec() (*BudgetPosting, *sqlgraph.CreateSpe
 	if value, ok := _c.mutation.SettledAt(); ok {
 		_spec.SetField(budgetposting.FieldSettledAt, field.TypeTime, value)
 		_node.SettledAt = value
+	}
+	if value, ok := _c.mutation.FixedAmount(); ok {
+		_spec.SetField(budgetposting.FieldFixedAmount, field.TypeInt64, value)
+		_node.FixedAmount = value
 	}
 	if value, ok := _c.mutation.FiveHourVersion(); ok {
 		_spec.SetField(budgetposting.FieldFiveHourVersion, field.TypeInt64, value)
@@ -291,6 +324,9 @@ func (u *BudgetPostingUpsertOne) UpdateNewValues() *BudgetPostingUpsertOne {
 		if _, exists := u.create.mutation.SettledAt(); exists {
 			s.SetIgnore(budgetposting.FieldSettledAt)
 		}
+		if _, exists := u.create.mutation.FixedAmount(); exists {
+			s.SetIgnore(budgetposting.FieldFixedAmount)
+		}
 		if _, exists := u.create.mutation.FiveHourVersion(); exists {
 			s.SetIgnore(budgetposting.FieldFiveHourVersion)
 		}
@@ -389,6 +425,7 @@ func (_c *BudgetPostingCreateBulk) Save(ctx context.Context) ([]*BudgetPosting, 
 	for i := range _c.builders {
 		func(i int, root context.Context) {
 			builder := _c.builders[i]
+			builder.defaults()
 			var mut Mutator = MutateFunc(func(ctx context.Context, m Mutation) (Value, error) {
 				mutation, ok := m.(*BudgetPostingMutation)
 				if !ok {
@@ -526,6 +563,9 @@ func (u *BudgetPostingUpsertBulk) UpdateNewValues() *BudgetPostingUpsertBulk {
 			}
 			if _, exists := b.mutation.SettledAt(); exists {
 				s.SetIgnore(budgetposting.FieldSettledAt)
+			}
+			if _, exists := b.mutation.FixedAmount(); exists {
+				s.SetIgnore(budgetposting.FieldFixedAmount)
 			}
 			if _, exists := b.mutation.FiveHourVersion(); exists {
 				s.SetIgnore(budgetposting.FieldFiveHourVersion)

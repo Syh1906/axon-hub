@@ -6,7 +6,15 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { budgetFields, type BudgetView, type BudgetRule } from '@/features/budgets/data';
 import { grantRefreshDelay } from '@/features/budgets/grant-refresh';
 
-export type BudgetPatch = { rules?: BudgetRule[]; timezone?: string; setExpiry?: boolean; expiresAt?: string | null; revision?: number };
+export type BudgetPatch = {
+  rules?: BudgetRule[];
+  timezone?: string;
+  setExpiry?: boolean;
+  expiresAt?: string | null;
+  revision?: number;
+  fixedCredit?: { expectedAvailable: string; balance?: string; delta?: string; disable?: boolean };
+  unlimited?: boolean;
+};
 export type KeyInput = { name: string; type: string; scopes?: string[]; allowedIPs?: string[]; templateID?: number; budget?: BudgetPatch };
 export type ManagementRow = {
   grant?: { period: BudgetRule['period']; amount: string; until: string; revision: number };

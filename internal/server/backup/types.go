@@ -243,7 +243,8 @@ func (l BackupUsageLog) MarshalJSON() ([]byte, error) {
 }
 
 const (
-	BackupVersion   = "1.8"
+	BackupVersion   = "1.9"
+	BackupVersionV9 = "1.8"
 	BackupVersionV8 = "1.7"
 	BackupVersionV7 = "1.6"
 	BackupVersionV6 = "1.5"

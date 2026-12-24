@@ -10,6 +10,18 @@ type Counter struct {
 	ResetVersion int64      `json:"resetVersion"`
 }
 
+// ResetHold 只在手动重置时保存同一批在途请求的周期份额，最后一笔释放后移除。
+type ResetHold struct {
+	Versions [4]int64 `json:"versions"`
+	Reserved Amount   `json:"reserved"`
+	Cycle    Amount   `json:"cycle"`
+}
+
+// 单独重置总额度不影响周期与固定额度之间的分配。
+func CycleVersions(versions map[Period]int64) [4]int64 {
+	return [4]int64{versions[FiveHour], versions[Daily], versions[Weekly], versions[Monthly]}
+}
+
 type PendingRule struct {
 	Rule Rule      `json:"rule"`
 	At   time.Time `json:"at"`
@@ -18,9 +30,13 @@ type PendingRule struct {
 }
 
 type State struct {
-	Policy   Policy                 `json:"policy"`
-	Counters map[Period]Counter     `json:"counters"`
-	Pending  map[Period]PendingRule `json:"pending"`
+	// 只累计启用固定额度后受理的请求，旧请求仍占用原有周期额度和总额。
+	FixedEligibleReserved Amount `json:"fixedEligibleReserved,omitempty"`
+	// 仅密钥使用。未设置独立限额的旧密钥仍继承分组。
+	Unlimited bool                   `json:"unlimited,omitempty"`
+	Policy    Policy                 `json:"policy"`
+	Counters  map[Period]Counter     `json:"counters"`
+	Pending   map[Period]PendingRule `json:"pending"`
 }
 
 func NewState() State {
@@ -28,6 +44,9 @@ func NewState() State {
 }
 
 func (s State) HasLimits() bool {
+	if s.Policy.FixedBalance != nil {
+		return true
+	}
 	for _, r := range s.Policy.Rules {
 		if r.Limit > 0 {
 			return true

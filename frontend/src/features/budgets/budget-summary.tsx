@@ -1,8 +1,8 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useGeneralSettings } from '@/features/system/data/system';
-import { useCurrencyDisplayDecimals } from '@/hooks/use-currency-display';
 import { currencyFractionDigits } from '@/utils/currency-display';
+import { useCurrencyDisplayDecimals } from '@/hooks/use-currency-display';
+import { useGeneralSettings } from '@/features/system/data/system';
 import { BudgetTime } from './budget-table';
 import { useBudget, useBudgetSummaries, type BudgetTarget } from './data';
 
@@ -24,28 +24,32 @@ export function BudgetSummary({ target }: { target: BudgetTarget }) {
   if (summaries ? summaries.error : own.error || group.error) return <span className='text-destructive'>{t('budgets.reload')}</span>;
   const views = summaries
     ? (summaries.data ?? []).filter(
-        (view) => (view.ownerKind === target.kind && view.ownerID === target.ownerID) || (view.ownerKind === 'group' && view.ownerID === target.groupID)
+        (view) =>
+          (view.ownerKind === target.kind && view.ownerID === target.ownerID) ||
+          (view.ownerKind === 'group' && view.ownerID === target.groupID)
       )
     : [own.data, group.data].filter((v) => v !== undefined);
   const expired = views.find((v) => v.expired);
-  const limited = views
-    .flatMap((v) => v.windows.filter((w) => Number(w.limit) > 0).map((w) => ({ view: v, window: w })))
-    .sort((a, b) => Number(a.window.available) - Number(b.window.available));
+  const unlimited = views.some((v) => v.unlimited);
+  const limited = views.filter((v) => v.spendable != null).sort((a, b) => Number(a.spendable) - Number(b.spendable));
   const nearest = views.filter((v) => v.expiresAt).sort((a, b) => Date.parse(a.expiresAt!) - Date.parse(b.expiresAt!))[0];
-  const first = limited[0];
+  const first = unlimited ? undefined : limited[0];
   let label = t('budgets.notConfigured');
   if (expired) label = (expired.ownerKind === 'group' ? t('budgets.groupBudget') + ' · ' : '') + t('budgets.expired');
+  else if (unlimited) label = t('budgets.noLimit');
   else if (first) {
+    const period =
+      first.fixedAvailable == null ? first.windows.find((w) => Number(w.limit) > 0 && w.available === first.spendable)?.period : null;
     const prefix =
-      (first.view.ownerKind === 'group' ? t('budgets.groupBudget') + ' · ' : '') + t('budgets.periods.' + first.window.period) + ' ';
+      [first.ownerKind === 'group' && t('budgets.groupBudget'), period && t('budgets.periods.' + period)].filter(Boolean).join(' · ') + ' ';
     label =
       prefix +
-      (Number(first.window.available) <= 0
+      (Number(first.spendable) <= 0
         ? t('budgets.exhausted')
         : t('budgets.available') +
           ' ' +
           t('currencies.format', {
-            val: Number(first.window.available),
+            val: Number(first.spendable),
             currency: settings?.currencyCode || 'USD',
             locale: i18n.language.startsWith('zh') ? 'zh-CN' : 'en-US',
             ...currencyFractionDigits(currencyDisplayDecimals, 6, 8),
@@ -53,7 +57,7 @@ export function BudgetSummary({ target }: { target: BudgetTarget }) {
   }
   return (
     <span className='block max-w-56 text-center'>
-      <span className={expired || (first && Number(first.window.available) <= 0) ? 'text-destructive block truncate' : 'block truncate'}>
+      <span className={expired || (first && Number(first.spendable) <= 0) ? 'text-destructive block truncate' : 'block truncate'}>
         {label} ›
       </span>
       <span className='text-muted-foreground block text-xs'>

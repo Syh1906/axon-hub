@@ -8,12 +8,21 @@ import (
 	"github.com/looplj/axonhub/internal/pkg/budget"
 )
 
+type FixedCreditInput struct {
+	ExpectedAvailable string  `json:"expectedAvailable"`
+	Balance           *string `json:"balance,omitempty"`
+	Delta             *string `json:"delta,omitempty"`
+	Disable           bool    `json:"disable,omitempty"`
+}
+
 type KeyBudgetPatch struct {
-	Rules     []*BudgetRuleInput `json:"rules"`
-	Timezone  *string            `json:"timezone"`
-	SetExpiry bool               `json:"setExpiry"`
-	ExpiresAt *time.Time         `json:"expiresAt"`
-	Revision  *int               `json:"revision"`
+	FixedCredit *FixedCreditInput  `json:"fixedCredit,omitempty"`
+	Unlimited   *bool              `json:"unlimited,omitempty"`
+	Rules       []*BudgetRuleInput `json:"rules"`
+	Timezone    *string            `json:"timezone"`
+	SetExpiry   bool               `json:"setExpiry"`
+	ExpiresAt   *time.Time         `json:"expiresAt"`
+	Revision    *int               `json:"revision"`
 }
 type ManagedKeyInput struct {
 	Name       string          `json:"name"`

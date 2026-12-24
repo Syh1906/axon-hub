@@ -41,6 +41,8 @@ type BudgetCharge struct {
 	GroupAccountID *int `json:"group_account_id,omitempty"`
 	// Estimate holds the value of the "estimate" field.
 	Estimate int64 `json:"estimate,omitempty"`
+	// FixedEligible holds the value of the "fixed_eligible" field.
+	FixedEligible bool `json:"fixed_eligible,omitempty"`
 	// Actual holds the value of the "actual" field.
 	Actual *int64 `json:"actual,omitempty"`
 	// Usage holds the value of the "usage" field.
@@ -77,6 +79,8 @@ func (*BudgetCharge) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case budgetcharge.FieldUsage, budgetcharge.FieldAsyncTask, budgetcharge.FieldCostSnapshot, budgetcharge.FieldKeyVersions, budgetcharge.FieldGroupVersions:
 			values[i] = new([]byte)
+		case budgetcharge.FieldFixedEligible:
+			values[i] = new(sql.NullBool)
 		case budgetcharge.FieldID, budgetcharge.FieldProjectID, budgetcharge.FieldExecutionID, budgetcharge.FieldRequestID, budgetcharge.FieldKeyID, budgetcharge.FieldGroupID, budgetcharge.FieldKeyAccountID, budgetcharge.FieldGroupAccountID, budgetcharge.FieldEstimate, budgetcharge.FieldActual, budgetcharge.FieldUsageLogID:
 			values[i] = new(sql.NullInt64)
 		case budgetcharge.FieldStatus, budgetcharge.FieldOwnerToken:
@@ -165,6 +169,12 @@ func (_m *BudgetCharge) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field estimate", values[i])
 			} else if value.Valid {
 				_m.Estimate = value.Int64
+			}
+		case budgetcharge.FieldFixedEligible:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field fixed_eligible", values[i])
+			} else if value.Valid {
+				_m.FixedEligible = value.Bool
 			}
 		case budgetcharge.FieldActual:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -329,6 +339,9 @@ func (_m *BudgetCharge) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("estimate=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Estimate))
+	builder.WriteString(", ")
+	builder.WriteString("fixed_eligible=")
+	builder.WriteString(fmt.Sprintf("%v", _m.FixedEligible))
 	builder.WriteString(", ")
 	if v := _m.Actual; v != nil {
 		builder.WriteString("actual=")

@@ -297,7 +297,7 @@ function GroupPage() {
             </div>
           )}
           <div className='min-h-0 flex-1 overflow-auto rounded-xl border'>
-            <Table className='min-w-[1120px]'>
+            <Table className='min-w-[1216px]'>
               <TableHeader>
                 <TableRow className='bg-muted/50'>
                   <TableHead className='w-10'>
@@ -317,13 +317,14 @@ function GroupPage() {
                       {t('budgets.periods.' + p)}
                     </TableHead>
                   ))}
+                  <TableHead className='text-center'>{t('budgets.fixed')}</TableHead>
                   <TableHead className='text-right'>{t('kg.actions')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {query.isPending && (
                   <TableRow>
-                    <TableCell colSpan={10} className='py-12 text-center'>
+                    <TableCell colSpan={11} className='py-12 text-center'>
                       {t('kg.loading')}
                     </TableCell>
                   </TableRow>
@@ -333,7 +334,7 @@ function GroupPage() {
                     ? 'disabled'
                     : g.budget.expired
                       ? 'expired'
-                      : g.budget.windows.some((w) => Number(w.limit) > 0 && Number(w.available) <= 0)
+                      : g.budget.spendable != null && Number(g.budget.spendable) === 0
                         ? 'exhausted'
                         : 'enabled';
                   return (
@@ -424,6 +425,15 @@ function GroupPage() {
                             </TableCell>
                           );
                         })}
+                        <TableCell className='text-center tabular-nums'>
+                          <GroupQuickEdit onDeferred={deferRecovery} group={g} kind='fixed' disabled={!writable}>
+                            {g.budget.fixedAvailable == null ? (
+                              <span className='text-muted-foreground'>{t('budgets.fixedUnset')}</span>
+                            ) : (
+                              <span className='font-semibold'>{currency(g.budget.fixedAvailable)}</span>
+                            )}
+                          </GroupQuickEdit>
+                        </TableCell>
                         <TableCell>
                           <div className='flex items-center justify-end gap-1'>
                             <GroupToggle group={g} disabled={!writable} />
@@ -478,7 +488,7 @@ function GroupPage() {
                       </ExpandableTableRow>
                       {expanded.has(g.id) && (
                         <TableRow className='hover:bg-transparent'>
-                          <TableCell colSpan={10} className='p-0'>
+                          <TableCell colSpan={11} className='max-w-0 p-0'>
                             {child(g.id)}
                           </TableCell>
                         </TableRow>
@@ -505,7 +515,7 @@ function GroupPage() {
                     <p className='text-muted-foreground text-xs'>{t('kg.ungroupedHelp')}</p>
                   </TableCell>
                   <TableCell>{query.data?.ungroupedCount ?? 0}</TableCell>
-                  <TableCell colSpan={6} className='text-muted-foreground text-center'>
+                  <TableCell colSpan={7} className='text-muted-foreground text-center'>
                     —
                   </TableCell>
                   <TableCell className='text-right'>
@@ -530,7 +540,7 @@ function GroupPage() {
                 </ExpandableTableRow>
                 {expanded.has(0) && (
                   <TableRow>
-                    <TableCell colSpan={10} className='p-0'>
+                    <TableCell colSpan={11} className='max-w-0 p-0'>
                       {child(0)}
                     </TableCell>
                   </TableRow>

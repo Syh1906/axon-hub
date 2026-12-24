@@ -58,7 +58,7 @@ export function RequestLog({
   meta: SelfUsageMeta;
   models: string[];
   onUnauthorized: () => void;
-  refreshStats: (options: { cancelRefetch: boolean }) => Promise<unknown>;
+  refreshStats: (options: { cancelRefetch: boolean }, automatic: boolean) => Promise<unknown>;
   expectedScope?: SelfUsageIdentity;
   scopeRevision: number;
   onScopeMismatch: () => void;
@@ -116,14 +116,14 @@ export function RequestLog({
   };
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / (data?.pageSize ?? 20)));
 
-  async function refresh() {
+  async function refresh(automatic = false) {
     if (infinite) {
       await client.cancelQueries({ queryKey, exact: true });
       client.setQueryData<InfiniteData<RequestPage, RequestCursor | null>>(queryKey, (cached) =>
         cached && cached.pages.length > 1 ? { pages: cached.pages.slice(0, 1), pageParams: [null] } : cached
       );
     }
-    await Promise.all([client.refetchQueries({ queryKey, exact: true, type: 'active' }), refreshStats({ cancelRefetch: false })]);
+    await Promise.all([client.refetchQueries({ queryKey, exact: true, type: 'active' }), refreshStats({ cancelRefetch: false }, automatic)]);
   }
 
   const loadMore = () => {
@@ -146,7 +146,7 @@ export function RequestLog({
   });
   const resumeKey = useInterval(
     () => {
-      if (!result.isFetching) void refresh();
+      if (!result.isFetching) void refresh(true);
     },
     active && !forbidden && !scopeMismatch ? interval : null,
     { refreshOnResume: true }

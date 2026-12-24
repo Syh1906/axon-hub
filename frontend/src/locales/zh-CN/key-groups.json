@@ -1,4 +1,7 @@
 {
+  "kg.error.negativeBalance": "减少金额不能超过当前可用余额。",
+  "kg.error.fixedInUse": "可用余额和进行中金额都为零时才能取消固定额度限制。",
+  "kg.error.fixedAmount": "请输入有效金额，最多保留 8 位小数，增减金额不能为零。",
   "kg.rate.unavailable": "暂未取得",
   "kg.rate.credentials": "可用凭据 {{count}} 个",
   "kg.rate.estimateKeys": "估算 {{count}} 个",
@@ -219,7 +222,7 @@
   "kg.individualBudget": "独立额度 / 有效期",
   "kg.defaultProfile": "默认配置",
   "kg.emptyGroup": "暂无密钥。",
-  "kg.memberHelp": "共享额度与每把密钥的独立限制同时生效。",
+  "kg.memberHelp": "默认继承分组，可单独设置密钥限额。不限额的密钥不消耗分组额度。",
   "kg.ungroupedHelp": "不共享分组额度",
   "kg.previous": "上一页",
   "kg.next": "下一页",

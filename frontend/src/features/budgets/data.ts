@@ -25,6 +25,10 @@ export type BudgetWindow = BudgetRule & {
   pendingAt: string | null;
 };
 export type BudgetView = {
+  unlimited: boolean;
+  fixedAvailable: string | null;
+  fixedReserved: string | null;
+  spendable: string | null;
   ownerKind: string;
   ownerID: number;
   revision: number;
@@ -37,7 +41,7 @@ export type BudgetView = {
   windows: BudgetWindow[];
 };
 export type BudgetTarget = { kind: 'key' | 'group'; ownerID: number; name: string; groupID?: number };
-export const budgetFields = `ownerKind ownerID revision timezone expiresAt accountingStartedAt serverTime hasLimits expired windows { period mode minute limit temporaryAmount temporaryUntil settled reserved available windowStart windowEnd nextReleaseAt resetAt canResetCycle recurring followingEnd effectiveSchedule timezone pendingRule { period mode minute limit } pendingAt }`;
+export const budgetFields = `ownerKind ownerID revision timezone expiresAt accountingStartedAt serverTime hasLimits expired unlimited fixedAvailable fixedReserved spendable windows { period mode minute limit temporaryAmount temporaryUntil settled reserved available windowStart windowEnd nextReleaseAt resetAt canResetCycle recurring followingEnd effectiveSchedule timezone pendingRule { period mode minute limit } pendingAt }`;
 export function useBudgetSummaries(ownerIDs: number[], includeGroups = false) {
   const project = useSelectedProjectId();
   const { user } = usePermissions();
@@ -113,7 +117,7 @@ export function useBudgetMutation(target: BudgetTarget, reset = false) {
   });
 }
 export function hasBudgetLimits(view: BudgetView) {
-  return view.windows.some((rule) => Number(rule.limit) > 0);
+  return view.unlimited || view.fixedAvailable != null || view.windows.some((rule) => Number(rule.limit) > 0);
 }
 
 export function useBudgetResetPreview(target: BudgetTarget, input: BudgetReset, ready: boolean) {

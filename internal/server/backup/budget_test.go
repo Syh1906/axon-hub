@@ -50,7 +50,11 @@ func TestBudgetBackupRestoresBalancesAndDetachedHistory(t *testing.T) {
 			week, err := state.Policy.Rules[2].ResetWithAction(now, budget.Clock{}, time.UTC, budget.RestartCycle)
 			require.NoError(t, err)
 			state.Policy.Clocks[budget.Weekly] = week
-			db.BudgetAccount.Create().SetProjectID(project.ID).SetOwnerKind(budgetaccount.OwnerKindGroup).SetOwnerID(group.ID).SetState(state).SaveX(ctx)
+			groupState := state
+			groupState.Policy.FixedBalance = new(budget.Amount(600000000))
+			groupState.Policy.Rules = append([]budget.Rule(nil), state.Policy.Rules...)
+			groupState.Policy.Rules[1].Limit = 100000000
+			db.BudgetAccount.Create().SetProjectID(project.ID).SetOwnerKind(budgetaccount.OwnerKindGroup).SetOwnerID(group.ID).SetState(groupState).SaveX(ctx)
 			account := db.BudgetAccount.Create().SetProjectID(project.ID).SetOwnerKind(budgetaccount.OwnerKindKey).SetOwnerID(key.ID).SetState(state).SaveX(ctx)
 			accounting := biz.NewBudgetService(db)
 			require.NoError(t, accounting.Reserve(ctx, project.ID, key.ID, 100, 100, 300000000, nil))
@@ -98,6 +102,10 @@ func TestBudgetBackupRestoresBalancesAndDetachedHistory(t *testing.T) {
 			pending := db.BudgetCharge.Query().Where(budgetcharge.KeyAccountIDEQ(restored.ID), budgetcharge.StatusEQ(budgetcharge.StatusUnknown)).OnlyX(ctx)
 			require.Negative(t, pending.ExecutionID)
 			require.Negative(t, pending.RequestID)
+			require.True(t, pending.FixedEligible)
+			shared := db.BudgetAccount.GetX(ctx, *pending.GroupAccountID)
+			require.Equal(t, budget.Amount(500000000), *shared.State.Policy.FixedBalance)
+			require.Equal(t, budget.Amount(100000000), shared.State.Counters[budget.Daily].Amount)
 			if detached {
 				require.Negative(t, restored.ProjectID)
 				require.Negative(t, restored.OwnerID)
@@ -110,6 +118,9 @@ func TestBudgetBackupRestoresBalancesAndDetachedHistory(t *testing.T) {
 			restored = db.BudgetAccount.GetX(ctx, restored.ID)
 			require.Zero(t, restored.Reserved)
 			require.Equal(t, budget.Amount(400000000), restored.State.Counters[budget.Total].Amount)
+			shared = db.BudgetAccount.GetX(ctx, shared.ID)
+			require.Equal(t, budget.Amount(300000000), *shared.State.Policy.FixedBalance)
+			require.Equal(t, budget.Amount(400000000), shared.State.Counters[budget.Total].Amount)
 			require.Equal(t, 4, db.BudgetCharge.Query().CountX(ctx))
 			if !detached {
 				count := db.BudgetAccount.Query().CountX(ctx)
@@ -122,6 +133,32 @@ func TestBudgetBackupRestoresBalancesAndDetachedHistory(t *testing.T) {
 			require.ErrorContains(t, svc.Restore(ctx, bytesreader.NewReader(bytes), RestoreOptions{IncludeAPIKeys: true}), "inconsistent")
 		})
 	}
+}
+
+func TestBudgetBackupResetReservationsMatchChargeVersions(t *testing.T) {
+	group := &ent.BudgetAccount{ID: 2, OwnerKind: budgetaccount.OwnerKindGroup, Reserved: 4, State: budget.NewState()}
+	group.State.FixedEligibleReserved = 4
+	group.State.Policy.FixedBalance = new(budget.Amount(10))
+	group.State.Policy.Clocks[budget.Daily] = budget.Clock{ResetVersion: 1}
+	hold := budget.ResetHold{Reserved: 4, Cycle: 1}
+	group.State.Policy.ResetHolds = []budget.ResetHold{hold}
+	charge := &ent.BudgetCharge{
+		ID: 1, KeyAccountID: 1, GroupAccountID: &group.ID, FixedEligible: true, Estimate: 4,
+		Status: budgetcharge.StatusSent, KeyVersions: map[budget.Period]int64{budget.Total: -1},
+	}
+	snapshot := BackupData{
+		BudgetAccounts: []*BackupBudgetAccount{
+			{BudgetAccount: &ent.BudgetAccount{ID: 1, OwnerKind: budgetaccount.OwnerKindKey}},
+			{BudgetAccount: group},
+		},
+		BudgetCharges: []*ent.BudgetCharge{charge},
+	}
+	require.NoError(t, validateBudgetBackup(snapshot))
+	group.State.Policy.ResetHolds = append(group.State.Policy.ResetHolds, hold)
+	require.ErrorContains(t, validateBudgetBackup(snapshot), "inconsistent")
+	group.State.Policy.ResetHolds = []budget.ResetHold{hold}
+	charge.GroupVersions = map[budget.Period]int64{budget.Daily: 1}
+	require.ErrorContains(t, validateBudgetBackup(snapshot), "inconsistent")
 }
 
 func TestBudgetBackupPendingVideoRecoversWithoutRequestLogs(t *testing.T) {

@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 
 	"github.com/looplj/axonhub/internal/ent"
@@ -28,6 +29,10 @@ func (a *AbstractService) entFromContext(ctx context.Context) *ent.Client {
 }
 
 func (a *AbstractService) RunInTransaction(ctx context.Context, fn func(context.Context) error) (err error) {
+	return a.runInTransaction(ctx, nil, fn)
+}
+
+func (a *AbstractService) runInTransaction(ctx context.Context, opts *sql.TxOptions, fn func(context.Context) error) (err error) {
 	if tx := ent.TxFromContext(ctx); tx != nil {
 		txClient := tx.Client()
 		txCtx := ent.NewContext(ctx, txClient)
@@ -37,7 +42,12 @@ func (a *AbstractService) RunInTransaction(ctx context.Context, fn func(context.
 
 	db := a.entFromContext(ctx)
 
-	tx, err := db.Tx(ctx)
+	var tx *ent.Tx
+	if opts == nil {
+		tx, err = db.Tx(ctx)
+	} else {
+		tx, err = db.BeginTx(ctx, opts)
+	}
 	if err != nil {
 		// If the client is already transactional (e.g., from tx.Client()),
 		// just run the function with the existing transactional client.

@@ -37,6 +37,8 @@ const (
 	FieldGroupAccountID = "group_account_id"
 	// FieldEstimate holds the string denoting the estimate field in the database.
 	FieldEstimate = "estimate"
+	// FieldFixedEligible holds the string denoting the fixed_eligible field in the database.
+	FieldFixedEligible = "fixed_eligible"
 	// FieldActual holds the string denoting the actual field in the database.
 	FieldActual = "actual"
 	// FieldUsage holds the string denoting the usage field in the database.
@@ -80,6 +82,7 @@ var Columns = []string{
 	FieldKeyAccountID,
 	FieldGroupAccountID,
 	FieldEstimate,
+	FieldFixedEligible,
 	FieldActual,
 	FieldUsage,
 	FieldAsyncTask,
@@ -119,6 +122,8 @@ var (
 	DefaultUpdatedAt func() time.Time
 	// UpdateDefaultUpdatedAt holds the default value on update for the "updated_at" field.
 	UpdateDefaultUpdatedAt func() time.Time
+	// DefaultFixedEligible holds the default value on creation for the "fixed_eligible" field.
+	DefaultFixedEligible bool
 	// OwnerTokenValidator is a validator for the "owner_token" field. It is called by the builders before save.
 	OwnerTokenValidator func(string) error
 )
@@ -208,6 +213,11 @@ func ByGroupAccountID(opts ...sql.OrderTermOption) OrderOption {
 // ByEstimate orders the results by the estimate field.
 func ByEstimate(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldEstimate, opts...).ToFunc()
+}
+
+// ByFixedEligible orders the results by the fixed_eligible field.
+func ByFixedEligible(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldFixedEligible, opts...).ToFunc()
 }
 
 // ByActual orders the results by the actual field.

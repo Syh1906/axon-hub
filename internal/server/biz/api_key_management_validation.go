@@ -44,6 +44,14 @@ func (s *APIKeyService) validateManagementRow(ctx context.Context, projectID int
 	if (row.Action == "grantGroupWindow") != (row.Grant != nil) {
 		return fmt.Errorf("temporary amount requires a group grant")
 	}
+	if row.Budget != nil {
+		if row.Budget.FixedCredit != nil && row.Action != "updateGroup" {
+			return fmt.Errorf("fixed credit requires a group update")
+		}
+		if row.Budget.Unlimited != nil && row.Action != "updateKey" {
+			return fmt.Errorf("unlimited mode requires a key update")
+		}
+	}
 	switch row.Action {
 	case "grantGroupWindow":
 		if row.TargetID == nil || *row.TargetID <= 0 {
@@ -175,6 +183,11 @@ func (s *APIKeyService) validateManagementRow(ctx context.Context, projectID int
 		if row.Budget.Revision == nil || *row.Budget.Revision != view.Revision {
 			return fmt.Errorf("budget changed; reload before saving")
 		}
+		if change := row.Budget.FixedCredit; change != nil {
+			if _, err := change.resolve(view); err != nil {
+				return err
+			}
+		}
 	}
 	if len(row.Keys) > 100 {
 		return fmt.Errorf("at most 100 initial keys per row")
@@ -203,6 +216,9 @@ func (s *APIKeyService) validateManagementRow(ctx context.Context, projectID int
 		}
 		if err := s.validateBudgetPatch(ctx, key.Budget); err != nil {
 			return err
+		}
+		if key.Budget != nil && (key.Budget.FixedCredit != nil || key.Budget.Unlimited != nil) {
+			return fmt.Errorf("new keys inherit the group budget")
 		}
 		if key.TemplateID != nil {
 			if _, err := db.APIKeyProfileTemplate.Query().Where(apikeyprofiletemplate.ProjectIDEQ(projectID), apikeyprofiletemplate.IDEQ(*key.TemplateID)).Only(ctx); err != nil {

@@ -73,7 +73,7 @@ export function Members({
         </div>
       )}
       <div className='max-h-96 overflow-auto'>
-        <Table className='min-w-[1280px]'>
+        <Table className='min-w-[1160px]'>
           <TableHeader>
             <TableRow>
               {selecting && (

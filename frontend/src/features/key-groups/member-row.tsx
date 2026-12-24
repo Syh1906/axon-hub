@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { usePermissions } from '@/hooks/usePermissions';
 import { extractNumberIDAsNumber } from '@/lib/utils';
 import { ChannelRateDialog } from './channel-rate-dialog';
-import { MoreHorizontal, Percent, Trash2, Wallet } from 'lucide-react';
+import { ChevronDown, MoreHorizontal, Percent, Trash2, Wallet } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { currencyFractionDigits } from '@/utils/currency-display';
 import { useCurrencyDisplayDecimals } from '@/hooks/use-currency-display';
@@ -65,11 +65,19 @@ export function MemberRow({
         </TableCell>
       )}
       <TableCell className='max-w-40 font-medium'>
-        <QuickEdit target={target} kind='name' disabled={!writable} onDeferred={onDeferred}>
-          <span className='truncate' title={member.name}>
-            {member.name}
-          </span>
-        </QuickEdit>
+        <div className='flex flex-col items-start'>
+          <QuickEdit target={target} kind='name' disabled={!writable} onDeferred={onDeferred}>
+            <span className='truncate' title={member.name}>
+              {member.name}
+            </span>
+          </QuickEdit>
+          {budget.data && (!!member.groupRef || budget.data.unlimited) && (
+            <QuickEdit target={target} kind='mode' disabled={!writable} onDeferred={onDeferred}>
+              <span className='text-muted-foreground text-xs'>{t(budget.data.unlimited ? 'budgets.noLimit' : 'budgets.inherit')}</span>
+              {writable && <ChevronDown className='size-3' />}
+            </QuickEdit>
+          )}
+        </div>
       </TableCell>
       <TableCell>
         <Credential id={member.id} />
@@ -99,9 +107,9 @@ export function MemberRow({
       {periods.map((period) => {
         const window = budget.data?.windows.find((window) => window.period === period);
         return (
-          <TableCell key={period} className='min-w-24 text-xs tabular-nums'>
-            <QuickEdit target={target} kind={period} disabled={!writable || !budget.data} onDeferred={onDeferred}>
-              {!budget.data ? (
+          <TableCell key={period} className='min-w-20 text-xs tabular-nums'>
+            <QuickEdit target={target} kind={period} disabled={!writable || !budget.data || budget.data.unlimited} onDeferred={onDeferred}>
+              {!budget.data || budget.data.unlimited ? (
                 '—'
               ) : window && Number(window.limit) > 0 ? (
                 <span>

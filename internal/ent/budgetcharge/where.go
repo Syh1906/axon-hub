@@ -104,6 +104,11 @@ func Estimate(v int64) predicate.BudgetCharge {
 	return predicate.BudgetCharge(sql.FieldEQ(FieldEstimate, v))
 }
 
+// FixedEligible applies equality check predicate on the "fixed_eligible" field. It's identical to FixedEligibleEQ.
+func FixedEligible(v bool) predicate.BudgetCharge {
+	return predicate.BudgetCharge(sql.FieldEQ(FieldFixedEligible, v))
+}
+
 // Actual applies equality check predicate on the "actual" field. It's identical to ActualEQ.
 func Actual(v int64) predicate.BudgetCharge {
 	return predicate.BudgetCharge(sql.FieldEQ(FieldActual, v))
@@ -557,6 +562,16 @@ func EstimateLT(v int64) predicate.BudgetCharge {
 // EstimateLTE applies the LTE predicate on the "estimate" field.
 func EstimateLTE(v int64) predicate.BudgetCharge {
 	return predicate.BudgetCharge(sql.FieldLTE(FieldEstimate, v))
+}
+
+// FixedEligibleEQ applies the EQ predicate on the "fixed_eligible" field.
+func FixedEligibleEQ(v bool) predicate.BudgetCharge {
+	return predicate.BudgetCharge(sql.FieldEQ(FieldFixedEligible, v))
+}
+
+// FixedEligibleNEQ applies the NEQ predicate on the "fixed_eligible" field.
+func FixedEligibleNEQ(v bool) predicate.BudgetCharge {
+	return predicate.BudgetCharge(sql.FieldNEQ(FieldFixedEligible, v))
 }
 
 // ActualEQ applies the EQ predicate on the "actual" field.

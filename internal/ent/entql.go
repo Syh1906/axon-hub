@@ -246,6 +246,7 @@ var schemaGraph = func() *sqlgraph.Schema {
 			budgetcharge.FieldKeyAccountID:          {Type: field.TypeInt, Column: budgetcharge.FieldKeyAccountID},
 			budgetcharge.FieldGroupAccountID:        {Type: field.TypeInt, Column: budgetcharge.FieldGroupAccountID},
 			budgetcharge.FieldEstimate:              {Type: field.TypeInt64, Column: budgetcharge.FieldEstimate},
+			budgetcharge.FieldFixedEligible:         {Type: field.TypeBool, Column: budgetcharge.FieldFixedEligible},
 			budgetcharge.FieldActual:                {Type: field.TypeInt64, Column: budgetcharge.FieldActual},
 			budgetcharge.FieldUsage:                 {Type: field.TypeJSON, Column: budgetcharge.FieldUsage},
 			budgetcharge.FieldAsyncTask:             {Type: field.TypeJSON, Column: budgetcharge.FieldAsyncTask},
@@ -277,6 +278,7 @@ var schemaGraph = func() *sqlgraph.Schema {
 			budgetposting.FieldChargeID:        {Type: field.TypeInt, Column: budgetposting.FieldChargeID},
 			budgetposting.FieldAmount:          {Type: field.TypeInt64, Column: budgetposting.FieldAmount},
 			budgetposting.FieldSettledAt:       {Type: field.TypeTime, Column: budgetposting.FieldSettledAt},
+			budgetposting.FieldFixedAmount:     {Type: field.TypeInt64, Column: budgetposting.FieldFixedAmount},
 			budgetposting.FieldFiveHourVersion: {Type: field.TypeInt64, Column: budgetposting.FieldFiveHourVersion},
 			budgetposting.FieldDailyVersion:    {Type: field.TypeInt64, Column: budgetposting.FieldDailyVersion},
 			budgetposting.FieldWeeklyVersion:   {Type: field.TypeInt64, Column: budgetposting.FieldWeeklyVersion},
@@ -2995,6 +2997,11 @@ func (f *BudgetChargeFilter) WhereEstimate(p entql.Int64P) {
 	f.Where(p.Field(budgetcharge.FieldEstimate))
 }
 
+// WhereFixedEligible applies the entql bool predicate on the fixed_eligible field.
+func (f *BudgetChargeFilter) WhereFixedEligible(p entql.BoolP) {
+	f.Where(p.Field(budgetcharge.FieldFixedEligible))
+}
+
 // WhereActual applies the entql int64 predicate on the actual field.
 func (f *BudgetChargeFilter) WhereActual(p entql.Int64P) {
 	f.Where(p.Field(budgetcharge.FieldActual))
@@ -3123,6 +3130,11 @@ func (f *BudgetPostingFilter) WhereAmount(p entql.Int64P) {
 // WhereSettledAt applies the entql time.Time predicate on the settled_at field.
 func (f *BudgetPostingFilter) WhereSettledAt(p entql.TimeP) {
 	f.Where(p.Field(budgetposting.FieldSettledAt))
+}
+
+// WhereFixedAmount applies the entql int64 predicate on the fixed_amount field.
+func (f *BudgetPostingFilter) WhereFixedAmount(p entql.Int64P) {
+	f.Where(p.Field(budgetposting.FieldFixedAmount))
 }
 
 // WhereFiveHourVersion applies the entql int64 predicate on the five_hour_version field.

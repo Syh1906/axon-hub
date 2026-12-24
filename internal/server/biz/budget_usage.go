@@ -16,6 +16,13 @@ var budgetVersionColumns = map[budget.Period]string{
 	budget.Weekly: budgetposting.FieldWeeklyVersion, budget.Monthly: budgetposting.FieldMonthlyVersion, budget.Total: budgetposting.FieldTotalVersion,
 }
 
+func writePostingAmount(b *sql.Builder, s *sql.Selector, period budget.Period) {
+	b.WriteString(" THEN ").Ident(s.C(budgetposting.FieldAmount))
+	if period != budget.Total {
+		b.WriteString(" - ").Ident(s.C(budgetposting.FieldFixedAmount))
+	}
+}
+
 // Postings are persisted in UTC. Keep calendar bounds local for display, but
 // bind UTC instants to SQL: SQLite compares stored timestamps as text.
 func budgetPostingWindow(w budget.Window, startedAt time.Time) budget.Window {
@@ -32,49 +39,19 @@ func budgetPostingWindow(w budget.Window, startedAt time.Time) budget.Window {
 	return w
 }
 
-// budgetUsage aggregates all required rolling windows in one indexed scan.
-// A missing fixed counter is rebuilt from the durable ledger, never request logs.
-func budgetUsage(ctx context.Context, client *ent.Client, account *ent.BudgetAccount, now time.Time) (map[budget.Period]budget.Usage, error) {
-	if err := advanceBudget(account, now); err != nil {
-		return nil, err
-	}
-	state := &account.State
-	usage := map[budget.Period]budget.Usage{}
-	type term struct {
-		rule    budget.Rule
-		window  budget.Window
-		version int64
-	}
-	terms := []term{}
+type budgetUsageTerm struct {
+	rule    budget.Rule
+	window  budget.Window
+	version int64
+}
+
+// 同一次查询按周期版本汇总，手动重置后的迟到结算也按原版本取数。
+func budgetPostingTotals(ctx context.Context, client *ent.Client, account *ent.BudgetAccount, terms []budgetUsageTerm) ([]int64, error) {
 	var earliest *time.Time
-	unbounded := false
-	for _, rule := range state.Policy.Rules {
-		loc, err := budgetRuleLocation(rule, *state)
-		if err != nil {
-			return nil, err
+	for _, term := range terms {
+		if earliest == nil || term.window.Start.Before(*earliest) {
+			earliest = term.window.Start
 		}
-		clock := state.Policy.Clocks[rule.Period]
-		w, err := rule.Bounds(now, clock, loc)
-		if err != nil {
-			return nil, err
-		}
-		u := budget.Usage{Reserved: budget.Amount(account.Reserved)}
-		counter, exists := state.Counters[rule.Period]
-		if !rule.IsSliding(clock) && exists {
-			u.Settled = counter.Amount
-		} else if !w.Empty && !state.Policy.StartedAt.IsZero() {
-			w = budgetPostingWindow(w, state.Policy.StartedAt)
-			terms = append(terms, term{rule, w, clock.ResetVersion})
-			if w.Start == nil {
-				unbounded = true
-			} else if earliest == nil || w.Start.Before(*earliest) {
-				earliest = w.Start
-			}
-		}
-		usage[rule.Period] = u
-	}
-	if len(terms) == 0 {
-		return usage, nil
 	}
 	var rows []struct {
 		U0 int64
@@ -84,7 +61,7 @@ func budgetUsage(ctx context.Context, client *ent.Client, account *ent.BudgetAcc
 		U4 int64
 	}
 	q := client.BudgetPosting.Query().Where(budgetposting.ProjectIDEQ(account.ProjectID), budgetposting.AccountIDEQ(account.ID))
-	if !unbounded && earliest != nil {
+	if earliest != nil {
 		q.Where(budgetposting.SettledAtGTE(*earliest))
 	}
 	err := q.Modify(func(s *sql.Selector) {
@@ -103,14 +80,15 @@ func budgetUsage(ctx context.Context, client *ent.Client, account *ent.BudgetAcc
 				}
 				if t.window.End != nil {
 					b.WriteString(" AND ").Ident(s.C(budgetposting.FieldSettledAt))
-					if t.rule.IsSliding(state.Policy.Clocks[t.rule.Period]) {
+					if t.rule.IsSliding(account.State.Policy.Clocks[t.rule.Period]) {
 						b.WriteString(" <= ")
 					} else {
 						b.WriteString(" < ")
 					}
 					b.Arg(*t.window.End)
 				}
-				b.WriteString(" THEN ").Ident(s.C(budgetposting.FieldAmount)).WriteString(" ELSE 0 END), 0) AS ").Ident(fmt.Sprintf("u%d", i))
+				writePostingAmount(b, s, t.rule.Period)
+				b.WriteString(" ELSE 0 END), 0) AS ").Ident(fmt.Sprintf("u%d", i))
 			}))
 		}
 		s.SelectExpr(expressions...)
@@ -121,7 +99,45 @@ func budgetUsage(ctx context.Context, client *ent.Client, account *ent.BudgetAcc
 	if len(rows) != 1 {
 		return nil, fmt.Errorf("budget aggregate returned no result")
 	}
-	values := []int64{rows[0].U0, rows[0].U1, rows[0].U2, rows[0].U3, rows[0].U4}
+	return []int64{rows[0].U0, rows[0].U1, rows[0].U2, rows[0].U3, rows[0].U4}, nil
+}
+
+// budgetUsage aggregates all required rolling windows in one indexed scan.
+// A missing fixed counter is rebuilt from the durable ledger, never request logs.
+func budgetUsage(ctx context.Context, client *ent.Client, account *ent.BudgetAccount, now time.Time) (map[budget.Period]budget.Usage, error) {
+	if err := advanceBudget(account, now); err != nil {
+		return nil, err
+	}
+	state := &account.State
+	usage := map[budget.Period]budget.Usage{}
+	var terms []budgetUsageTerm
+	for _, rule := range state.Policy.Rules {
+		loc, err := budgetRuleLocation(rule, *state)
+		if err != nil {
+			return nil, err
+		}
+		clock := state.Policy.Clocks[rule.Period]
+		w, err := rule.Bounds(now, clock, loc)
+		if err != nil {
+			return nil, err
+		}
+		u := budget.Usage{Reserved: budget.Amount(account.Reserved), FixedEligibleReserved: state.FixedEligibleReserved}
+		counter, exists := state.Counters[rule.Period]
+		if !rule.IsSliding(clock) && exists {
+			u.Settled = counter.Amount
+		} else if !w.Empty && !state.Policy.StartedAt.IsZero() {
+			w = budgetPostingWindow(w, state.Policy.StartedAt)
+			terms = append(terms, budgetUsageTerm{rule, w, clock.ResetVersion})
+		}
+		usage[rule.Period] = u
+	}
+	if len(terms) == 0 {
+		return usage, nil
+	}
+	values, err := budgetPostingTotals(ctx, client, account, terms)
+	if err != nil {
+		return nil, err
+	}
 	for i, t := range terms {
 		u := usage[t.rule.Period]
 		u.Settled = budget.Amount(values[i])

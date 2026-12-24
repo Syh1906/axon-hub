@@ -297,6 +297,7 @@ var (
 		{Name: "key_account_id", Type: field.TypeInt},
 		{Name: "group_account_id", Type: field.TypeInt, Nullable: true},
 		{Name: "estimate", Type: field.TypeInt64},
+		{Name: "fixed_eligible", Type: field.TypeBool, Default: false},
 		{Name: "actual", Type: field.TypeInt64, Nullable: true},
 		{Name: "usage", Type: field.TypeJSON, Nullable: true},
 		{Name: "async_task", Type: field.TypeJSON, Nullable: true},
@@ -330,7 +331,7 @@ var (
 			{
 				Name:    "budget_charges_by_recovery_time",
 				Unique:  false,
-				Columns: []*schema.Column{BudgetChargesColumns[19], BudgetChargesColumns[18]},
+				Columns: []*schema.Column{BudgetChargesColumns[20], BudgetChargesColumns[19]},
 			},
 		},
 	}
@@ -342,6 +343,7 @@ var (
 		{Name: "charge_id", Type: field.TypeInt},
 		{Name: "amount", Type: field.TypeInt64},
 		{Name: "settled_at", Type: field.TypeTime},
+		{Name: "fixed_amount", Type: field.TypeInt64, Default: 0},
 		{Name: "five_hour_version", Type: field.TypeInt64},
 		{Name: "daily_version", Type: field.TypeInt64},
 		{Name: "weekly_version", Type: field.TypeInt64},

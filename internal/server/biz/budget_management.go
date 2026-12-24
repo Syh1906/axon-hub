@@ -158,6 +158,25 @@ func (s *APIKeyService) SaveBudget(ctx context.Context, kind string, ownerID int
 			state.Policy.Rules = initialBudgetRules()
 		}
 		wasStarted := !state.Policy.StartedAt.IsZero()
+		if input.unlimited != nil {
+			if kind != "key" {
+				return fmt.Errorf("unlimited mode requires a key update")
+			}
+			state.Unlimited = *input.unlimited
+		}
+		if input.fixedCredit != nil {
+			if kind != "group" {
+				return fmt.Errorf("fixed credit requires a group update")
+			}
+			current, err := buildBudgetView(ctx, db, account, now)
+			if err != nil {
+				return err
+			}
+			state.Policy.FixedBalance, err = input.fixedCredit.resolve(current)
+			if err != nil {
+				return err
+			}
+		}
 		restore := map[budget.Period]bool{}
 		for _, rule := range input.Rules {
 			restore[rule.Period] = rule.RestoreCalendar
@@ -291,14 +310,14 @@ func (s *APIKeyService) ResetBudget(ctx context.Context, kind string, ownerID in
 			return err
 		}
 		state := &account.State
-		if err := applyBudgetReset(account, input, now); err != nil {
+		if err := resetBudgetWithHolds(ctx, db, account, input, now, nil); err != nil {
 			return err
 		}
 		account.Revision++
 		if err = db.BudgetAccount.UpdateOneID(account.ID).SetState(*state).SetRevision(account.Revision).Exec(ctx); err != nil {
 			return err
 		}
-		if err = db.BudgetChange.Create().SetProjectID(projectID).SetAccountID(account.ID).SetActorID(actor.ID).SetOperationID(input.OperationID).SetOperation(budgetchange.OperationReset).SetBefore(before).SetAfter(*state).Exec(ctx); err != nil {
+		if err = db.BudgetChange.Create().SetProjectID(projectID).SetAccountID(account.ID).SetActorID(actor.ID).SetOperationID(input.OperationID).SetOperation(budgetchange.OperationReset).SetCreatedAt(now).SetBefore(before).SetAfter(*state).Exec(ctx); err != nil {
 			return err
 		}
 		view, err = buildBudgetView(ctx, db, account, now)
@@ -326,6 +345,23 @@ func (o *BudgetResetOption) validate(rule budget.Rule, clock budget.Clock, grant
 		return fmt.Errorf("budget window changed; reload the reset preview")
 	}
 	return nil
+}
+
+func resetBudgetWithHolds(ctx context.Context, db *ent.Client, account *ent.BudgetAccount, input BudgetResetInput, now time.Time, usage map[budget.Period]budget.Usage) error {
+	state := &account.State
+	if state.Policy.FixedBalance != nil && state.FixedEligibleReserved > 0 && (len(input.Periods) != 1 || input.Periods[0] != budget.Total) {
+		if usage == nil {
+			var err error
+			usage, err = budgetUsage(ctx, db, account, now)
+			if err != nil {
+				return err
+			}
+		}
+		if err := preserveResetHolds(state, usage, now); err != nil {
+			return err
+		}
+	}
+	return applyBudgetReset(account, input, now)
 }
 
 func applyBudgetReset(account *ent.BudgetAccount, input BudgetResetInput, now time.Time) error {
@@ -418,11 +454,13 @@ func previewBudgetReset(ctx context.Context, db *ent.Client, account *ent.Budget
 	if err != nil {
 		return nil, err
 	}
-	if err := applyBudgetReset(account, input, now); err != nil {
+	if err := resetBudgetWithHolds(ctx, db, account, input, now, usage); err != nil {
 		return nil, err
 	}
 	for _, period := range input.Periods {
-		usage[period] = budget.Usage{Reserved: usage[period].Reserved}
+		u := usage[period]
+		u.Settled = 0
+		usage[period] = u
 	}
 	after, err := buildBudgetViewWithUsage(ctx, db, account, now, usage, true)
 	if err != nil {

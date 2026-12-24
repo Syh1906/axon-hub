@@ -79,6 +79,11 @@ func SettledAt(v time.Time) predicate.BudgetPosting {
 	return predicate.BudgetPosting(sql.FieldEQ(FieldSettledAt, v))
 }
 
+// FixedAmount applies equality check predicate on the "fixed_amount" field. It's identical to FixedAmountEQ.
+func FixedAmount(v int64) predicate.BudgetPosting {
+	return predicate.BudgetPosting(sql.FieldEQ(FieldFixedAmount, v))
+}
+
 // FiveHourVersion applies equality check predicate on the "five_hour_version" field. It's identical to FiveHourVersionEQ.
 func FiveHourVersion(v int64) predicate.BudgetPosting {
 	return predicate.BudgetPosting(sql.FieldEQ(FieldFiveHourVersion, v))
@@ -302,6 +307,46 @@ func SettledAtLT(v time.Time) predicate.BudgetPosting {
 // SettledAtLTE applies the LTE predicate on the "settled_at" field.
 func SettledAtLTE(v time.Time) predicate.BudgetPosting {
 	return predicate.BudgetPosting(sql.FieldLTE(FieldSettledAt, v))
+}
+
+// FixedAmountEQ applies the EQ predicate on the "fixed_amount" field.
+func FixedAmountEQ(v int64) predicate.BudgetPosting {
+	return predicate.BudgetPosting(sql.FieldEQ(FieldFixedAmount, v))
+}
+
+// FixedAmountNEQ applies the NEQ predicate on the "fixed_amount" field.
+func FixedAmountNEQ(v int64) predicate.BudgetPosting {
+	return predicate.BudgetPosting(sql.FieldNEQ(FieldFixedAmount, v))
+}
+
+// FixedAmountIn applies the In predicate on the "fixed_amount" field.
+func FixedAmountIn(vs ...int64) predicate.BudgetPosting {
+	return predicate.BudgetPosting(sql.FieldIn(FieldFixedAmount, vs...))
+}
+
+// FixedAmountNotIn applies the NotIn predicate on the "fixed_amount" field.
+func FixedAmountNotIn(vs ...int64) predicate.BudgetPosting {
+	return predicate.BudgetPosting(sql.FieldNotIn(FieldFixedAmount, vs...))
+}
+
+// FixedAmountGT applies the GT predicate on the "fixed_amount" field.
+func FixedAmountGT(v int64) predicate.BudgetPosting {
+	return predicate.BudgetPosting(sql.FieldGT(FieldFixedAmount, v))
+}
+
+// FixedAmountGTE applies the GTE predicate on the "fixed_amount" field.
+func FixedAmountGTE(v int64) predicate.BudgetPosting {
+	return predicate.BudgetPosting(sql.FieldGTE(FieldFixedAmount, v))
+}
+
+// FixedAmountLT applies the LT predicate on the "fixed_amount" field.
+func FixedAmountLT(v int64) predicate.BudgetPosting {
+	return predicate.BudgetPosting(sql.FieldLT(FieldFixedAmount, v))
+}
+
+// FixedAmountLTE applies the LTE predicate on the "fixed_amount" field.
+func FixedAmountLTE(v int64) predicate.BudgetPosting {
+	return predicate.BudgetPosting(sql.FieldLTE(FieldFixedAmount, v))
 }
 
 // FiveHourVersionEQ applies the EQ predicate on the "five_hour_version" field.

@@ -524,8 +524,8 @@ func (p *PersistentOutboundTransformer) restoreNativeContinuation(ctx context.Co
 	}
 	if !s.budgetUnreserved && s.APIKey != nil {
 		service := s.UsageLogService.BudgetService
-		estimate, quoteErr := service.Estimate(ctx, s.RequestExec, s.LlmRequest, &restored, estimatePromptTokens(s.LlmRequest))
-		if err := service.ResizeUnwrittenAttempt(ctx, s.RequestExec.ID, estimate, quoteErr); err != nil {
+		quote, quoteErr := service.Quote(ctx, s.RequestExec, s.LlmRequest, &restored, estimatePromptTokens(s.LlmRequest))
+		if err := service.ResizeQuotedAttempt(ctx, s.RequestExec.ID, quote, quoteErr); err != nil {
 			denied, ok := errors.AsType[*biz.BudgetDenied](err)
 			if !ok {
 				denied = &biz.BudgetDenied{Reason: "accounting_unavailable"}

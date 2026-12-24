@@ -4,7 +4,15 @@ input GroupWindowGrantInput {
   until: Time!
   revision: Int!
 }
+input FixedCreditInput {
+  expectedAvailable: String!
+  balance: String
+  delta: String
+  disable: Boolean! = false
+}
 input KeyBudgetPatch {
+  fixedCredit: FixedCreditInput
+  unlimited: Boolean
   rules: [BudgetRuleInput!]
   timezone: String
   setExpiry: Boolean! = false

@@ -27,6 +27,8 @@ type BudgetPosting struct {
 	Amount int64 `json:"amount,omitempty"`
 	// SettledAt holds the value of the "settled_at" field.
 	SettledAt time.Time `json:"settled_at,omitempty"`
+	// FixedAmount holds the value of the "fixed_amount" field.
+	FixedAmount int64 `json:"fixed_amount,omitempty"`
 	// FiveHourVersion holds the value of the "five_hour_version" field.
 	FiveHourVersion int64 `json:"five_hour_version,omitempty"`
 	// DailyVersion holds the value of the "daily_version" field.
@@ -45,7 +47,7 @@ func (*BudgetPosting) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case budgetposting.FieldID, budgetposting.FieldProjectID, budgetposting.FieldAccountID, budgetposting.FieldChargeID, budgetposting.FieldAmount, budgetposting.FieldFiveHourVersion, budgetposting.FieldDailyVersion, budgetposting.FieldWeeklyVersion, budgetposting.FieldMonthlyVersion, budgetposting.FieldTotalVersion:
+		case budgetposting.FieldID, budgetposting.FieldProjectID, budgetposting.FieldAccountID, budgetposting.FieldChargeID, budgetposting.FieldAmount, budgetposting.FieldFixedAmount, budgetposting.FieldFiveHourVersion, budgetposting.FieldDailyVersion, budgetposting.FieldWeeklyVersion, budgetposting.FieldMonthlyVersion, budgetposting.FieldTotalVersion:
 			values[i] = new(sql.NullInt64)
 		case budgetposting.FieldSettledAt:
 			values[i] = new(sql.NullTime)
@@ -99,6 +101,12 @@ func (_m *BudgetPosting) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field settled_at", values[i])
 			} else if value.Valid {
 				_m.SettledAt = value.Time
+			}
+		case budgetposting.FieldFixedAmount:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field fixed_amount", values[i])
+			} else if value.Valid {
+				_m.FixedAmount = value.Int64
 			}
 		case budgetposting.FieldFiveHourVersion:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -180,6 +188,9 @@ func (_m *BudgetPosting) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("settled_at=")
 	builder.WriteString(_m.SettledAt.Format(time.ANSIC))
+	builder.WriteString(", ")
+	builder.WriteString("fixed_amount=")
+	builder.WriteString(fmt.Sprintf("%v", _m.FixedAmount))
 	builder.WriteString(", ")
 	builder.WriteString("five_hour_version=")
 	builder.WriteString(fmt.Sprintf("%v", _m.FiveHourVersion))
