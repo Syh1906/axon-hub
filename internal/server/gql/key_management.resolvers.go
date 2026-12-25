@@ -17,14 +17,15 @@ func (r *managedKeyGroupsResolver) PluginColumns(ctx context.Context, obj *biz.M
 	if r.pluginManager.GroupCatalogRevision(objects.GroupListSlot) == "" {
 		return nil, nil
 	}
-	if _, err := loggedInPluginUser(ctx); err != nil {
-		return nil, nil
+	if _, err := loggedInPluginUser(ctx); err == nil {
+		meta, err := r.apiKeyService.ManagedGroupUsageMeta(ctx, r.systemService, 0)
+		if err != nil {
+			return nil, err
+		}
+		return r.pluginManager.GroupListJSON(ctx, obj, meta), nil
 	}
-	meta, err := r.apiKeyService.ManagedGroupUsageMeta(ctx, r.systemService, 0)
-	if err != nil {
-		return nil, err
-	}
-	return r.pluginManager.GroupListJSON(ctx, obj, meta), nil
+	// 非直接登录的调用方仍可按原有权限读取原生字段。
+	return nil, nil
 }
 
 // PreviewKeyManagement is the resolver for the previewKeyManagement field.

@@ -267,12 +267,15 @@ func TestGroupColumnPermissions(t *testing.T) {
 	require.ErrorContains(t, err, "matching")
 	ctx := pluginCtx()
 	m := newTestManager(t, newPluginDB(t))
-	zip := mustZip(t, map[string]string{"manifest.json": raw, "ui/index.html": "<html></html>",
+	zip := mustZip(t, map[string]string{
+		"manifest.json": raw,
+		"ui/index.html": "<html></html>",
 		"plugin.js": `export function groupReport({groups}) {
 			return groups.map(({groupID}) => groupID === 2
 				? {groupID, unavailable: true}
 				: {groupID, values: {reference: groupID === 3 ? null : groupID === 4 ? 0 : 130}});
-		}`})
+		}`,
+	})
 	installed := installUI(t, m, zip)
 	require.NoError(t, m.Enable(ctx, installed.ID, []string{GrantGroupList}, nil))
 	require.Empty(t, m.UIEntries().Actions)

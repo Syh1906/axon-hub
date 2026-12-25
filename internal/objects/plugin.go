@@ -572,7 +572,7 @@ func (a PluginUIAction) Validate() error {
 	default:
 		return fmt.Errorf("icon %q is not supported", a.Icon)
 	}
-	if a.Effect.Type != "dialog" && !(a.Slot == GroupActionSlot && a.Effect.Type == "popover") {
+	if a.Effect.Type != "dialog" && (a.Slot != GroupActionSlot || a.Effect.Type != "popover") {
 		return fmt.Errorf("effect.type %q is not supported", a.Effect.Type)
 	}
 	if err := validateUIEntry(a.Effect.Entry); err != nil {

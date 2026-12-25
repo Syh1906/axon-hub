@@ -87,7 +87,7 @@ func (m *Manager) GroupReportJSON(ctx context.Context, slot string, result *biz.
 	return encodeGroupReport(ctx, report, err)
 }
 
-// 列表只传递已授权的当前页分组。费用统计仍由用量页和排行榜按需加载。
+// GroupListJSON 只传递已授权的当前页分组。费用统计由用量页和排行榜按需加载。
 func (m *Manager) GroupListJSON(ctx context.Context, page *biz.ManagedKeyGroups, meta *biz.SelfUsageMeta) objects.JSONRawMessage {
 	project, ok := contexts.GetProjectID(ctx)
 	if !ok || project <= 0 {
