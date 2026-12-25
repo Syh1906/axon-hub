@@ -8,8 +8,24 @@ package gql
 import (
 	"context"
 
+	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
 )
+
+// PluginColumns is the resolver for the pluginColumns field.
+func (r *managedKeyGroupsResolver) PluginColumns(ctx context.Context, obj *biz.ManagedKeyGroups) (objects.JSONRawMessage, error) {
+	if r.pluginManager.GroupCatalogRevision(objects.GroupListSlot) == "" {
+		return nil, nil
+	}
+	if _, err := loggedInPluginUser(ctx); err != nil {
+		return nil, nil
+	}
+	meta, err := r.apiKeyService.ManagedGroupUsageMeta(ctx, r.systemService, 0)
+	if err != nil {
+		return nil, err
+	}
+	return r.pluginManager.GroupListJSON(ctx, obj, meta), nil
+}
 
 // PreviewKeyManagement is the resolver for the previewKeyManagement field.
 func (r *mutationResolver) PreviewKeyManagement(ctx context.Context, rows []*biz.KeyManagementRow) ([]*biz.KeyManagementResult, error) {
@@ -35,3 +51,8 @@ func (r *queryResolver) ManagedGroupKeys(ctx context.Context, groupRef int, offs
 func (r *queryResolver) KeyManagementResults(ctx context.Context, operationID string) ([]*biz.KeyManagementResult, error) {
 	return r.apiKeyService.KeyManagementResults(ctx, operationID)
 }
+
+// ManagedKeyGroups returns ManagedKeyGroupsResolver implementation.
+func (r *Resolver) ManagedKeyGroups() ManagedKeyGroupsResolver { return &managedKeyGroupsResolver{r} }
+
+type managedKeyGroupsResolver struct{ *Resolver }

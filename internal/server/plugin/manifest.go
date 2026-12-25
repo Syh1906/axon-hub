@@ -60,6 +60,7 @@ type permissionGate struct {
 var pluginPermissionGates = []permissionGate{
 	{name: GrantModelCircuit, open: true},
 	{name: GrantGroupSettings, open: true},
+	{name: GrantGroupList, open: true},
 	{name: GrantGroupSummary, open: true},
 	{name: GrantGroupColumns, open: true},
 	{name: "read_channels", open: true},
@@ -156,7 +157,7 @@ func ValidateManifest(manifest *objects.PluginManifest, axonhubVersion string) e
 				return fmt.Errorf("%s requires %s", action.Slot, GrantGroupSettings)
 			}
 		}
-		for _, slot := range []string{objects.GroupSummarySlot, objects.GroupColumnsSlot} {
+		for _, slot := range []string{objects.GroupListSlot, objects.GroupSummarySlot, objects.GroupColumnsSlot} {
 			if ui.GroupReport.HasSlot(slot) && !slices.Contains(manifest.Permissions, reportGrant(slot)) {
 				return fmt.Errorf("%s requires %s", slot, reportGrant(slot))
 			}

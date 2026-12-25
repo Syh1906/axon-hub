@@ -530,6 +530,11 @@ func (u *PluginUI) Validate() error {
 		if _, ok := seen[action.Key]; ok {
 			return fmt.Errorf("ui.actions key %q is duplicated", action.Key)
 		}
+		if action.Effect.Type == "popover" && (u.GroupReport == nil || !slices.ContainsFunc(u.GroupReport.Fields, func(field PluginGroupField) bool {
+			return field.Key == action.Key && slices.Contains(field.Slots, GroupListSlot)
+		})) {
+			return fmt.Errorf("popover %q requires a matching %s field", action.Key, GroupListSlot)
+		}
 		seen[action.Key] = struct{}{}
 	}
 	return u.GroupReport.validate()
@@ -567,7 +572,7 @@ func (a PluginUIAction) Validate() error {
 	default:
 		return fmt.Errorf("icon %q is not supported", a.Icon)
 	}
-	if a.Effect.Type != "dialog" {
+	if a.Effect.Type != "dialog" && !(a.Slot == GroupActionSlot && a.Effect.Type == "popover") {
 		return fmt.Errorf("effect.type %q is not supported", a.Effect.Type)
 	}
 	if err := validateUIEntry(a.Effect.Entry); err != nil {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
 )
@@ -253,4 +254,40 @@ func TestGroupActionManifest(t *testing.T) {
 	next := &objects.PluginUI{Actions: []objects.PluginUIAction{a}}
 	a.SupportsBatch = false
 	require.NotEmpty(t, addedActions(&objects.PluginUI{Actions: []objects.PluginUIAction{a}}, next))
+}
+
+func TestGroupColumnPermissions(t *testing.T) {
+	const raw = `{"schemaVersion":1,"id":"fixture.columns","version":"1.0.0","name":"Columns",
+		"axonhubVersion":"*","pluginApiVersion":1,"permissions":["write_group_settings","show_group_list"],
+		"ui":{"actions":[{"key":"reference","slot":"key-group.actions","title":"Edit","effect":{"type":"popover","entry":"ui/index.html"}}],
+		"groupReport":{"title":"List","fields":[{"key":"reference","title":"Value","type":"money","slots":["key-group.columns"]}]}}}`
+	_, err := ParseManifest([]byte(strings.Replace(raw, `,"show_group_list"`, "", 1)), "v1.0.0")
+	require.ErrorContains(t, err, GrantGroupList)
+	_, err = ParseManifest([]byte(strings.Replace(raw, `"reference"`, `"different"`, 1)), "v1.0.0")
+	require.ErrorContains(t, err, "matching")
+	ctx := pluginCtx()
+	m := newTestManager(t, newPluginDB(t))
+	zip := mustZip(t, map[string]string{"manifest.json": raw, "ui/index.html": "<html></html>",
+		"plugin.js": `export function groupReport({groups}) {
+			return groups.map(({groupID}) => groupID === 2
+				? {groupID, unavailable: true}
+				: {groupID, values: {reference: groupID === 3 ? null : groupID === 4 ? 0 : 130}});
+		}`})
+	installed := installUI(t, m, zip)
+	require.NoError(t, m.Enable(ctx, installed.ID, []string{GrantGroupList}, nil))
+	require.Empty(t, m.UIEntries().Actions)
+	require.NotEmpty(t, m.GroupCatalogRevision(objects.GroupListSlot))
+	page := &biz.ManagedKeyGroups{ServerTime: time.Now(), Items: []*biz.ManagedKeyGroup{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}}}
+	data := m.GroupListJSON(contexts.WithProjectID(ctx, 1), page, &biz.SelfUsageMeta{Timezone: "UTC"})
+	var report GroupReport
+	require.NoError(t, json.Unmarshal(data, &report))
+	require.False(t, report.Unavailable)
+	require.Len(t, report.Blocks, 1)
+	require.Equal(t, [][]any{{float64(130)}, {}, {nil}, {float64(0)}}, report.Blocks[0].Rows)
+	require.NoError(t, m.Enable(ctx, installed.ID, []string{GrantGroupSettings}, nil))
+	require.Empty(t, m.GroupCatalogRevision(objects.GroupListSlot))
+	require.Equal(t, "popover", m.UIEntries().Actions[0].Effect.Type)
+	require.NoError(t, m.Disable(ctx, installed.ID))
+	require.Empty(t, m.UIEntries().Actions)
+	require.Empty(t, m.GroupCatalogRevision(objects.GroupListSlot))
 }

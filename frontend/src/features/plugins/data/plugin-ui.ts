@@ -44,7 +44,7 @@ export interface PluginUIAction {
   supportsBatch: boolean;
   title: string | Record<string, string>;
   icon: 'puzzle' | 'search' | 'activity' | 'settings';
-  effect: { type: 'dialog'; entry: string };
+  effect: { type: 'dialog' | 'popover'; entry: string };
   revision: string;
 }
 

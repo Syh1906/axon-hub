@@ -80,6 +80,7 @@ type ResolverRoot interface {
 	ChannelSettings() ChannelSettingsResolver
 	CostItem() CostItemResolver
 	DataStorage() DataStorageResolver
+	ManagedKeyGroups() ManagedKeyGroupsResolver
 	Model() ModelResolver
 	Mutation() MutationResolver
 	OIDCIdentity() OIDCIdentityResolver
@@ -1560,6 +1561,7 @@ type ComplexityRoot struct {
 	ManagedKeyGroups struct {
 		Items           func(childComplexity int) int
 		NextGrantExpiry func(childComplexity int) int
+		PluginColumns   func(childComplexity int) int
 		ServerTime      func(childComplexity int) int
 		Total           func(childComplexity int) int
 		UngroupedCount  func(childComplexity int) int
@@ -3859,6 +3861,9 @@ type CostItemResolver interface {
 }
 type DataStorageResolver interface {
 	ID(ctx context.Context, obj *ent.DataStorage) (*objects.GUID, error)
+}
+type ManagedKeyGroupsResolver interface {
+	PluginColumns(ctx context.Context, obj *biz.ManagedKeyGroups) (objects.JSONRawMessage, error)
 }
 type ModelResolver interface {
 	ID(ctx context.Context, obj *ent.Model) (*objects.GUID, error)
@@ -10237,6 +10242,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.ManagedKeyGroups.NextGrantExpiry(childComplexity), true
+	case "ManagedKeyGroups.pluginColumns":
+		if e.complexity.ManagedKeyGroups.PluginColumns == nil {
+			break
+		}
+
+		return e.complexity.ManagedKeyGroups.PluginColumns(childComplexity), true
 	case "ManagedKeyGroups.serverTime":
 		if e.complexity.ManagedKeyGroups.ServerTime == nil {
 			break
@@ -57337,6 +57348,35 @@ func (ec *executionContext) fieldContext_ManagedKeyGroups_nextGrantExpiry(_ cont
 	return fc, nil
 }
 
+func (ec *executionContext) _ManagedKeyGroups_pluginColumns(ctx context.Context, field graphql.CollectedField, obj *biz.ManagedKeyGroups) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ManagedKeyGroups_pluginColumns,
+		func(ctx context.Context) (any, error) {
+			return ec.resolvers.ManagedKeyGroups().PluginColumns(ctx, obj)
+		},
+		nil,
+		ec.marshalOJSONRawMessage2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐJSONRawMessage,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ManagedKeyGroups_pluginColumns(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ManagedKeyGroups",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type JSONRawMessage does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _ManagedKeyPage_items(ctx context.Context, field graphql.CollectedField, obj *biz.ManagedKeyPage) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -86455,6 +86495,8 @@ func (ec *executionContext) fieldContext_Query_managedKeyGroups(ctx context.Cont
 				return ec.fieldContext_ManagedKeyGroups_serverTime(ctx, field)
 			case "nextGrantExpiry":
 				return ec.fieldContext_ManagedKeyGroups_nextGrantExpiry(ctx, field)
+			case "pluginColumns":
+				return ec.fieldContext_ManagedKeyGroups_pluginColumns(ctx, field)
 			}
 			return nil, fmt.Errorf("no field named %q was found under type ManagedKeyGroups", field.Name)
 		},
@@ -157838,25 +157880,58 @@ func (ec *executionContext) _ManagedKeyGroups(ctx context.Context, sel ast.Selec
 		case "items":
 			out.Values[i] = ec._ManagedKeyGroups_items(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
-				out.Invalids++
+				atomic.AddUint32(&out.Invalids, 1)
 			}
 		case "total":
 			out.Values[i] = ec._ManagedKeyGroups_total(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
-				out.Invalids++
+				atomic.AddUint32(&out.Invalids, 1)
 			}
 		case "ungroupedCount":
 			out.Values[i] = ec._ManagedKeyGroups_ungroupedCount(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
-				out.Invalids++
+				atomic.AddUint32(&out.Invalids, 1)
 			}
 		case "serverTime":
 			out.Values[i] = ec._ManagedKeyGroups_serverTime(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
-				out.Invalids++
+				atomic.AddUint32(&out.Invalids, 1)
 			}
 		case "nextGrantExpiry":
 			out.Values[i] = ec._ManagedKeyGroups_nextGrantExpiry(ctx, field, obj)
+		case "pluginColumns":
+			field := field
+
+			innerFunc := func(ctx context.Context, _ *graphql.FieldSet) (res graphql.Marshaler) {
+				defer func() {
+					if r := recover(); r != nil {
+						ec.Error(ctx, ec.Recover(ctx, r))
+					}
+				}()
+				res = ec._ManagedKeyGroups_pluginColumns(ctx, field, obj)
+				return res
+			}
+
+			if field.Deferrable != nil {
+				dfs, ok := deferred[field.Deferrable.Label]
+				di := 0
+				if ok {
+					dfs.AddField(field)
+					di = len(dfs.Values) - 1
+				} else {
+					dfs = graphql.NewFieldSet([]graphql.CollectedField{field})
+					deferred[field.Deferrable.Label] = dfs
+				}
+				dfs.Concurrently(di, func(ctx context.Context) graphql.Marshaler {
+					return innerFunc(ctx, dfs)
+				})
+
+				// don't run the out.Concurrently() call below
+				out.Values[i] = graphql.Null
+				continue
+			}
+
+			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return innerFunc(ctx, out) })
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}

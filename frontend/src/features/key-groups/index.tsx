@@ -25,7 +25,8 @@ import { ChannelRateDialog } from './channel-rate-dialog';
 import { BudgetDialog } from '@/features/budgets/budget-dialog';
 import { useGeneralSettings } from '@/features/system/data/system';
 import { usePluginUIEntries } from '@/features/plugins/data/plugin-ui';
-import { GroupActionDialog, type GroupSelection } from '@/features/plugins/components/group-action-dialog';
+import { GroupActionDialog, GroupActionPopover, type GroupSelection } from '@/features/plugins/components/group-action-dialog';
+import { GroupValue } from '@/features/plugins/components/group-report';
 import { resolvePluginTitle } from '@/features/plugins/plugin-ui';
 import { CreateDialog } from './create-dialog';
 import { useManagedGroups, useManagementAPI, type Group, type Member } from './data';
@@ -75,6 +76,13 @@ function GroupPage() {
   const [selectedGroups, setSelectedGroups] = useState<Map<number, Group>>(new Map());
   const catalog = usePluginUIEntries(writable);
   const actions = writable && !catalog.isError ? catalog.data?.pluginUIEntries.actions.filter(a => a.slot === 'key-group.actions') ?? [] : [];
+  const report = query.data?.pluginColumns;
+  const columns = report?.blocks.flatMap(block => block.fields.map((field, index) => ({
+    key: block.pluginID + ':' + field.key,
+    field, block, index,
+    action: actions.find(a => a.pluginID === block.pluginID && a.key === field.key && a.effect.type === 'popover'),
+  }))) ?? [];
+  const menuActions = actions.filter(action => !columns.some(column => column.action === action));
   const [pluginSelection, setPluginSelection] = useState<GroupSelection | null>(null);
   const active = pluginSelection && actions.some(a => a.pluginID === pluginSelection.action.pluginID &&
     a.key === pluginSelection.action.key && a.revision === pluginSelection.action.revision);
@@ -315,6 +323,7 @@ function GroupPage() {
               </Button>
             </div>
           )}
+          {report?.unavailable && <p role='alert'>{t('plugins.groups.unavailable')}</p>}
           <div className='min-h-0 flex-1 overflow-auto rounded-xl border'>
             <Table className='min-w-[1216px]'>
               <TableHeader>
@@ -337,18 +346,23 @@ function GroupPage() {
                     </TableHead>
                   ))}
                   <TableHead className='text-center'>{t('budgets.fixed')}</TableHead>
+                  {columns.map(({ key, field }) => (
+                    <TableHead key={key} className='max-w-48 truncate text-center'>
+                      {resolvePluginTitle(field.title, i18n.language, field.key)}
+                    </TableHead>
+                  ))}
                   <TableHead className='text-right'>{t('kg.actions')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {query.isPending && (
                   <TableRow>
-                    <TableCell colSpan={11} className='py-12 text-center'>
+                    <TableCell colSpan={11 + columns.length} className='py-12 text-center'>
                       {t('kg.loading')}
                     </TableCell>
                   </TableRow>
                 )}
-                {groups.map((g) => {
+                {groups.map((g, rowIndex) => {
                   const state = !g.enabled
                     ? 'disabled'
                     : g.budget.expired
@@ -453,6 +467,32 @@ function GroupPage() {
                             )}
                           </GroupQuickEdit>
                         </TableCell>
+                        {columns.map(({ key, field, block, index, action }) => {
+                          const value = block.rows?.[rowIndex]?.[index];
+                          if (value === undefined) {
+                            return (
+                              <TableCell key={key} className='text-muted-foreground text-center'>
+                                {t('plugins.groups.rowUnavailable')}
+                              </TableCell>
+                            );
+                          }
+                          const content = value === null ? (
+                            <span className='text-muted-foreground'>{t('budgets.fixedUnset')}</span>
+                          ) : (
+                            <span className='block max-w-48 truncate font-semibold'>
+                              <GroupValue value={value} currency={report?.currency ?? settings?.currencyCode ?? 'USD'} type={field.type} decimals={currencyDisplayDecimals} />
+                            </span>
+                          );
+                          return (
+                            <TableCell key={key} className='text-center tabular-nums'>
+                              {action && project ? (
+                                <GroupActionPopover key={action.revision} action={action} project={project} group={g}>
+                                  {content}
+                                </GroupActionPopover>
+                              ) : content}
+                            </TableCell>
+                          );
+                        })}
                         <TableCell>
                           <div className='flex items-center justify-end gap-1'>
                             <GroupToggle group={g} disabled={!writable} />
@@ -499,7 +539,7 @@ function GroupPage() {
                                     <Settings2 aria-hidden='true' />
                                     {t('kg.editSettings')}
                                   </DropdownMenuItem>
-                                  {actions.map(action => (
+                                  {menuActions.map(action => (
                                     <DropdownMenuItem key={action.pluginID + ':' + action.key}
                                       onSelect={() => setPluginSelection({ action, ids: [g.id], batch: false })}>
                                       <Puzzle aria-hidden='true' />
@@ -515,7 +555,7 @@ function GroupPage() {
                       </ExpandableTableRow>
                       {expanded.has(g.id) && (
                         <TableRow className='hover:bg-transparent'>
-                          <TableCell colSpan={11} className='max-w-0 p-0'>
+                          <TableCell colSpan={11 + columns.length} className='max-w-0 p-0'>
                             {child(g.id)}
                           </TableCell>
                         </TableRow>
@@ -542,7 +582,7 @@ function GroupPage() {
                     <p className='text-muted-foreground text-xs'>{t('kg.ungroupedHelp')}</p>
                   </TableCell>
                   <TableCell>{query.data?.ungroupedCount ?? 0}</TableCell>
-                  <TableCell colSpan={7} className='text-muted-foreground text-center'>
+                  <TableCell colSpan={7 + columns.length} className='text-muted-foreground text-center'>
                     —
                   </TableCell>
                   <TableCell className='text-right'>
@@ -567,7 +607,7 @@ function GroupPage() {
                 </ExpandableTableRow>
                 {expanded.has(0) && (
                   <TableRow>
-                    <TableCell colSpan={11} className='max-w-0 p-0'>
+                    <TableCell colSpan={11 + columns.length} className='max-w-0 p-0'>
                       {child(0)}
                     </TableCell>
                   </TableRow>

@@ -30,7 +30,8 @@ export async function openGroupBridge(
   action: Target,
   ids: number[],
   signal: AbortSignal,
-  onSaved: (ids: number[]) => void
+  onSaved: (ids: number[]) => void,
+  popover?: { onSaving: (saving: boolean) => void }
 ) {
   const headers = { 'X-Project-ID': project };
   const target = { pluginID: action.pluginID, action: action.key, revision: action.revision };
@@ -57,6 +58,7 @@ export async function openGroupBridge(
       return { groupID: item.groupID, version: item.version, value: item.value };
     });
     saving = true;
+    popover?.onSaving(true);
     try {
       let result: GroupRow[];
       try {
@@ -91,13 +93,14 @@ export async function openGroupBridge(
       return result;
     } finally {
       saving = false;
+      popover?.onSaving(false);
     }
   }
   const { currencyCode, currencyDisplayDecimals, timezone } = first.meta!;
   return {
     project,
     groupAction: { key: action.key, revision: action.revision },
-    context: { groups, currency: currencyCode, currencyDisplayDecimals, timezone },
+    context: { groups, currency: currencyCode, currencyDisplayDecimals, timezone, presentation: popover ? 'popover' : 'dialog' },
     save,
   };
 }

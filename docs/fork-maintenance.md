@@ -1,5 +1,14 @@
 # Fork 维护台账
 
+## rc1-fork.56 密钥分组列表插件列与快捷编辑（2026-12-25）
+
+本版沿用 `v1.0.0-rc1` 基线。宿主提供[列表展示和快捷编辑](zh/development/plugins.md#在分组列表中编辑)能力。升级后保留原有插件和授权，新增的列表展示权限需由站点所有者授予。
+
+- 同步上游时核对[分组列表查询](../internal/server/gql/key_management.resolvers.go)仅向获准查看该项目分组的用户展示当前页的插件字段。未授权 `show_group_list` 时不读取列表配置，授权后也不查询月度消费。
+- 运行 [TestGroupColumnPermissions](../internal/server/plugin/group_report_test.go) 和 [TestPluginGroupGraphQL](../internal/server/gql/plugin_group_test.go)，核对同一插件按字段名绑定浮窗、列表只读授权、保存回读和停用。检查[分组页](../frontend/src/features/key-groups/index.tsx)的单组快捷编辑与跨页批量选择。
+- 用[分组缓存测试](../frontend/src/features/key-groups/management-refresh.test.mjs)检查插件变更后立即返回列表的结果。单组配置异常时，仅该组的插件单元格显示「暂不可用」。
+- 先升级宿主，再升级使用 `key-group.columns` 或 `popover` 的插件。用 [TestMarketSources](../internal/server/plugin/market_test.go) 核对市场按 `show_group_list` 筛选版本，旧宿主仍能选到兼容版本。回退到不支持这些声明的宿主前，先备份配置并移除相关插件。无需数据库迁移。
+
 ## rc1-fork.55 潮闸模型熔断（2026-12-25）
 
 本版沿用 `v1.0.0-rc1` 基线。从 fork.54 升级无需迁移数据库。宿主接入 [xxy985 贡献的 Tidegate](https://github.com/Syh1906/axon-hub-plugins/pull/1)，插件包由独立市场发布。回退到 fork.54 前先备份规则、停用并删除潮闸插件。

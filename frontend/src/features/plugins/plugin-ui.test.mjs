@@ -45,6 +45,7 @@ test('批量弹窗只写本次所选的组，丢失响应时按当前值核对�
   const bridge = await open();
   assert.deepEqual(calls.map(c => c.ids.length), [100, 1]);
   assert.equal(bridge.context.groups.length, 101);
+  assert.equal(bridge.context.presentation, 'dialog');
   assert.equal(bridge.context.currencyDisplayDecimals, 4);
   assert.deepEqual(bridge.groupAction, { key: target.key, revision: target.revision });
   const change = groupID => ({ groupID, version: '1', value: { b: 2, a: 1 } });
@@ -62,6 +63,14 @@ test('批量弹窗只写本次所选的组，丢失响应时按当前值核对�
     setRequest(async () => { throw Object.assign(new GraphQLRequestError('denied'), { extensions: { code } }); });
     assert.deepEqual((await save(change(3)))[0], { groupID: 3, status: 'failed', error: code });
   }
+  const states = [];
+  setRequest(async () => ({ pluginGroupConfigs: [{ groupID: 4, status: 'ok', version: '1' }], meta: { currencyCode: 'CNY', timezone: 'Asia/Shanghai' } }));
+  const quick = await openGroupBridge('project-a', target, [4], session.signal, () => {}, { onSaving: state => states.push(state) });
+  assert.equal(quick.context.presentation, 'popover');
+  setRequest(async () => ({ savePluginGroupConfigs: [{ groupID: 4, status: 'saved' }] }));
+  await quick.save({ changes: [change(4)] }, session.signal);
+  assert.deepEqual(states, [true, false]);
+  await assert.rejects(quick.save({ changes: [change(4)] }, session.signal), /selection/);
   let batches = 0;
   setRequest(async () => {
     batches++;

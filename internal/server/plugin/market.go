@@ -532,18 +532,20 @@ func decodeMarketVersion(raw json.RawMessage, id string) (marketVersion, *semver
 	}
 	// Older hosts skip versions without a top-level axonhubVersion. Keep
 	// the complete requirement nested for capability-dependent releases.
-	if id == tidegateID {
+	if id == tidegateID || (strings.HasPrefix(id, marketIDPrefix) && len(item.Requires) != 0) {
+		capability := GrantGroupList
+		if id == tidegateID {
+			capability = GrantModelCircuit
+		}
 		var required struct {
 			AxonhubVersion string   `json:"axonhubVersion"`
 			Capabilities   []string `json:"capabilities"`
 		}
 		if item.AxonhubVersion != "" || json.Unmarshal(item.Requires, &required) != nil ||
-			len(required.Capabilities) != 1 || required.Capabilities[0] != GrantModelCircuit {
+			len(required.Capabilities) != 1 || required.Capabilities[0] != capability {
 			return marketVersion{}, nil, false
 		}
 		item.AxonhubVersion = required.AxonhubVersion
-	} else if strings.HasPrefix(id, marketIDPrefix) && len(item.Requires) != 0 {
-		return marketVersion{}, nil, false
 	}
 	item.Version = strings.TrimSpace(item.Version)
 	item.URL = strings.TrimSpace(item.URL)

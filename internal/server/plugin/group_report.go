@@ -28,6 +28,7 @@ type GroupReport struct {
 	Month       string       `json:"month"`
 	Currency    string       `json:"currency"`
 	AsOf        time.Time    `json:"asOf"`
+	ValidUntil  *time.Time   `json:"validUntil,omitempty"`
 	Unpriced    int          `json:"unpriced,omitempty"`
 }
 
@@ -43,8 +44,8 @@ type GroupBlock struct {
 type groupInput struct {
 	ProjectID int                    `json:"projectID"`
 	GroupID   int                    `json:"groupID"`
-	Cost      string                 `json:"cost"`
-	Unpriced  int                    `json:"unpriced"`
+	Cost      string                 `json:"cost,omitempty"`
+	Unpriced  *int                   `json:"unpriced,omitempty"`
 	Config    objects.JSONRawMessage `json:"config"`
 }
 
@@ -54,6 +55,7 @@ type GroupExport struct {
 }
 
 type groupBatch struct {
+	Slot         string       `json:"slot"`
 	Month        string       `json:"month"`
 	Currency     string       `json:"currency"`
 	Timezone     string       `json:"timezone"`
@@ -82,6 +84,34 @@ func IsGroupMonth(input biz.ConsumptionFilter, result *biz.ConsumptionResult) bo
 
 func (m *Manager) GroupReportJSON(ctx context.Context, slot string, result *biz.ConsumptionResult) objects.JSONRawMessage {
 	report, err := m.GroupReport(ctx, slot, result, nil)
+	return encodeGroupReport(ctx, report, err)
+}
+
+// 列表只传递已授权的当前页分组。费用统计仍由用量页和排行榜按需加载。
+func (m *Manager) GroupListJSON(ctx context.Context, page *biz.ManagedKeyGroups, meta *biz.SelfUsageMeta) objects.JSONRawMessage {
+	project, ok := contexts.GetProjectID(ctx)
+	if !ok || project <= 0 {
+		return nil
+	}
+	loc, err := time.LoadLocation(meta.Timezone)
+	if err != nil {
+		return encodeGroupReport(ctx, nil, err)
+	}
+	now := page.ServerTime.In(loc)
+	end := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, loc)
+	report := &GroupReport{Month: now.Format("2006-01"), AsOf: page.ServerTime, Currency: meta.CurrencyCode, ValidUntil: &end}
+	load := func(_ context.Context, start, end int) ([]groupInput, error) {
+		groups := make([]groupInput, end-start)
+		for i, item := range page.Items[start:end] {
+			groups[i] = groupInput{ProjectID: project, GroupID: item.ID}
+		}
+		return groups, nil
+	}
+	result, err := m.runGroupReport(ctx, objects.GroupListSlot, report, meta.Timezone, nil, len(page.Items), load)
+	return encodeGroupReport(ctx, result, err)
+}
+
+func encodeGroupReport(ctx context.Context, report *GroupReport, err error) objects.JSONRawMessage {
 	if err == nil && report == nil {
 		return nil
 	}
@@ -139,6 +169,23 @@ func (m *Manager) CheckGroupRevision(ctx context.Context, slot, expected string)
 }
 
 func (m *Manager) GroupReport(ctx context.Context, slot string, result *biz.ConsumptionResult, export *GroupExport) (*GroupReport, error) {
+	loc, err := time.LoadLocation(result.Timezone)
+	if err != nil {
+		return nil, err
+	}
+	report := &GroupReport{Month: result.RangeStart.In(loc).Format("2006-01"), Currency: result.CurrencyCode, AsOf: result.ResolvedAt}
+	if slot == objects.GroupSummarySlot && len(result.Entries) == 1 {
+		report.Unpriced = result.Entries[0].Metrics.UnpricedRequestCount
+	}
+	load := func(host context.Context, start, end int) ([]groupInput, error) {
+		return m.reportGroups(host, result.Entries[start:end])
+	}
+	return m.runGroupReport(ctx, slot, report, result.Timezone, export, len(result.Entries), load)
+}
+
+func (m *Manager) runGroupReport(ctx context.Context, slot string, report *GroupReport, timezone string, export *GroupExport,
+	count int, load func(context.Context, int, int) ([]groupInput, error),
+) (*GroupReport, error) {
 	gen := m.Current()
 	plugins := gen.groupPlugins(slot)
 	if len(plugins) == 0 {
@@ -151,15 +198,7 @@ func (m *Manager) GroupReport(ctx context.Context, slot string, result *biz.Cons
 		return nil, err
 	}
 	defer gen.Release()
-	loc, err := time.LoadLocation(result.Timezone)
-	if err != nil {
-		return nil, err
-	}
-	report := &GroupReport{Month: result.RangeStart.In(loc).Format("2006-01"), Currency: result.CurrencyCode, AsOf: result.ResolvedAt}
-	if slot == objects.GroupSummarySlot && len(result.Entries) == 1 {
-		report.Unpriced = result.Entries[0].Metrics.UnpricedRequestCount
-	}
-	_, err = authz.RunAsHost(ctx, m.client(ctx), "plugin-group-report", func(host context.Context) (struct{}, error) {
+	_, err := authz.RunAsHost(ctx, m.client(ctx), "plugin-group-report", func(host context.Context) (struct{}, error) {
 		host = contexts.WithPrimaryRead(host)
 		revision, versions, err := m.reportVersion(host, slot, plugins)
 		if err != nil {
@@ -179,13 +218,17 @@ func (m *Manager) GroupReport(ctx context.Context, slot string, result *biz.Cons
 			}
 			report.Blocks = append(report.Blocks, b)
 		}
-		for entries := range slices.Chunk(result.Entries, 64) {
+		for offset := 0; offset < count; offset += 64 {
 			if err := host.Err(); err != nil {
 				return struct{}{}, err
 			}
-			groups, keys, err := m.reportGroups(host, entries)
+			groups, err := load(host, offset, min(offset+64, count))
 			if err != nil {
 				return struct{}{}, err
+			}
+			keys := make([]string, len(groups))
+			for i, g := range groups {
+				keys[i] = GroupStorageKey(g.ProjectID, g.GroupID)
 			}
 			for i, p := range plugins {
 				b := &report.Blocks[i]
@@ -197,7 +240,7 @@ func (m *Manager) GroupReport(ctx context.Context, slot string, result *biz.Cons
 					for j, key := range keys {
 						groups[j].Config = configs[key].Value
 					}
-					input := groupBatch{Month: report.Month, Currency: report.Currency, AsOf: report.AsOf, Timezone: result.Timezone, Groups: groups}
+					input := groupBatch{Slot: slot, Month: report.Month, Currency: report.Currency, AsOf: report.AsOf, Timezone: timezone, Groups: groups}
 					if export != nil {
 						input.ExportLocale = export.Locale
 					}
@@ -228,30 +271,28 @@ func (m *Manager) GroupReport(ctx context.Context, slot string, result *biz.Cons
 	return report, nil
 }
 
-func (m *Manager) reportGroups(ctx context.Context, entries []*biz.ConsumptionEntry) ([]groupInput, []string, error) {
+func (m *Manager) reportGroups(ctx context.Context, entries []*biz.ConsumptionEntry) ([]groupInput, error) {
 	ids := make([]int, len(entries))
 	for i, e := range entries {
 		ids[i] = e.ID.ID
 	}
 	rows, err := m.client(ctx).APIKeyGroup.Query().Where(apikeygroup.IDIn(ids...)).Select(apikeygroup.FieldID, apikeygroup.FieldProjectID).All(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	projects := make(map[int]int, len(rows))
 	for _, g := range rows {
 		projects[g.ID] = g.ProjectID
 	}
 	groups := make([]groupInput, len(ids))
-	keys := make([]string, len(ids))
 	for i, id := range ids {
 		if projects[id] == 0 {
-			return nil, nil, biz.ErrRankingChanged
+			return nil, biz.ErrRankingChanged
 		}
-		metrics := entries[i].Metrics
-		keys[i] = GroupStorageKey(projects[id], id)
-		groups[i] = groupInput{ProjectID: projects[id], GroupID: id, Cost: strconv.FormatFloat(metrics.TotalCost, 'f', -1, 64), Unpriced: metrics.UnpricedRequestCount}
+		metrics := &entries[i].Metrics
+		groups[i] = groupInput{ProjectID: projects[id], GroupID: id, Cost: strconv.FormatFloat(metrics.TotalCost, 'f', -1, 64), Unpriced: &metrics.UnpricedRequestCount}
 	}
-	return groups, keys, nil
+	return groups, nil
 }
 
 // Reuse compiled code only. A request-hook VM may hold references to an
@@ -293,8 +334,9 @@ func evaluateGroupBatch(ctx context.Context, p *LoadedPlugin, batch groupBatch, 
 		return nil, err
 	}
 	var values []struct {
-		GroupID int            `json:"groupID"`
-		Values  map[string]any `json:"values"`
+		GroupID     int            `json:"groupID"`
+		Values      map[string]any `json:"values"`
+		Unavailable bool           `json:"unavailable"`
 	}
 	if err := json.Unmarshal(data, &values); err != nil || len(values) != len(batch.Groups) {
 		return nil, errors.New("group report row count or format mismatch")
@@ -303,6 +345,14 @@ func evaluateGroupBatch(ctx context.Context, p *LoadedPlugin, batch groupBatch, 
 	for i, r := range values {
 		if r.GroupID != batch.Groups[i].GroupID {
 			return nil, errors.New("group report order mismatch")
+		}
+		if r.Unavailable {
+			if batch.Slot != objects.GroupListSlot || r.Values != nil {
+				return nil, errors.New("invalid unavailable group row")
+			}
+			// 空行表示此分组不可用。含 null 的完整行仍表示字段未设置。
+			rows[i] = []any{}
+			continue
 		}
 		row := make([]any, len(fields))
 		for j, field := range fields {

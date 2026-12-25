@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { graphqlRequest } from '@/gql/graphql';
 import { toast } from 'sonner';
 import { ensureFreshAccessToken } from '@/lib/auth-session';
@@ -341,6 +341,16 @@ export async function installPlugin(
   return result.data.installPlugin as PluginInstallResult;
 }
 
+function refreshPluginQueries(client: QueryClient) {
+  client.invalidateQueries({ queryKey: ['plugins'] });
+  client.invalidateQueries({ queryKey: ['plugin-ui-session'] });
+  // resetQueries 会取消闲置查询的回收计时器。先移除无人订阅的缓存，再清空当前页面的旧操作和分组列。
+  for (const queryKey of [['pluginUIEntries'], ['managedKeyGroups']]) {
+    client.removeQueries({ queryKey, predicate: (query) => query.getObserversCount() === 0 });
+    client.resetQueries({ queryKey });
+  }
+}
+
 export function useInstallPlugin() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -354,10 +364,8 @@ export function useInstallPlugin() {
       grantedNetwork: string[] | null;
     }) => installPlugin(file, grantedPermissions, grantedNetwork),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['plugins'] });
+      refreshPluginQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: ['pluginMarket'] });
-      queryClient.invalidateQueries({ queryKey: ['pluginUIEntries'] });
-      queryClient.invalidateQueries({ queryKey: ['plugin-ui-session'] });
     },
   });
 }
@@ -396,10 +404,8 @@ export function useInstallPluginFromMarket() {
         grantedNetwork,
       }).then((data) => data.installPluginFromMarket),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['plugins'] });
+      refreshPluginQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: ['pluginMarket'] });
-      queryClient.invalidateQueries({ queryKey: ['pluginUIEntries'] });
-      queryClient.invalidateQueries({ queryKey: ['plugin-ui-session'] });
     },
   });
 }
@@ -417,10 +423,8 @@ export function useEnablePlugin() {
       grantedNetwork: string[];
     }) => graphqlRequest<{ enablePlugin: Plugin }>(ENABLE_PLUGIN_MUTATION, { id, grantedPermissions, grantedNetwork }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['plugins'] });
+      refreshPluginQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: ['pluginMarket'] });
-      queryClient.invalidateQueries({ queryKey: ['pluginUIEntries'] });
-      queryClient.invalidateQueries({ queryKey: ['plugin-ui-session'] });
     },
     onError: (error: Error) => {
       toast.error(error.message || i18n.t('plugins.actions.failed'));
@@ -433,9 +437,7 @@ export function useDisablePlugin() {
   return useMutation({
     mutationFn: (id: string) => graphqlRequest<{ disablePlugin: Plugin }>(DISABLE_PLUGIN_MUTATION, { id }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['plugins'] });
-      queryClient.invalidateQueries({ queryKey: ['pluginUIEntries'] });
-      queryClient.invalidateQueries({ queryKey: ['plugin-ui-session'] });
+      refreshPluginQueries(queryClient);
       toast.success(i18n.t('plugins.actions.disabled'));
     },
     onError: (error: Error) => {
@@ -450,9 +452,7 @@ export function useUpdatePluginSettings() {
     mutationFn: ({ id, priority, config }: { id: string; priority: number; config: Record<string, unknown> }) =>
       graphqlRequest<{ updatePluginSettings: Plugin }>(UPDATE_PLUGIN_SETTINGS_MUTATION, { id, priority, config }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['plugins'] });
-      queryClient.invalidateQueries({ queryKey: ['pluginUIEntries'] });
-      queryClient.invalidateQueries({ queryKey: ['plugin-ui-session'] });
+      refreshPluginQueries(queryClient);
       toast.success(i18n.t('plugins.config.saved'));
     },
     onError: (error: Error) => {
@@ -466,10 +466,8 @@ export function useDeletePlugin() {
   return useMutation({
     mutationFn: (id: string) => graphqlRequest<{ deletePlugin: boolean }>(DELETE_PLUGIN_MUTATION, { id }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['plugins'] });
+      refreshPluginQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: ['pluginMarket'] });
-      queryClient.invalidateQueries({ queryKey: ['pluginUIEntries'] });
-      queryClient.invalidateQueries({ queryKey: ['plugin-ui-session'] });
       toast.success(i18n.t('plugins.actions.deleted'));
     },
     onError: (error: Error) => {

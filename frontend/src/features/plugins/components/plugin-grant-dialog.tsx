@@ -80,6 +80,7 @@ export function PluginGrantDialog({
   const groupDetails: Record<string, string[]> = {
     write_group_settings: (groupAccess?.actions ?? []).map(action =>
       `${fieldName(action)} · ${t(action.supportsBatch ? 'plugins.groups.batch' : 'plugins.groups.single')}`),
+    show_group_list: fields.filter(field => field.slots?.includes('key-group.columns')).map(fieldName),
     show_group_summary: fields.filter(field => field.slots?.includes('key-group.usage.summary')).map(fieldName),
     show_group_columns: [
       t('plugins.groups.columns', { fields: fields.filter(field => field.slots?.includes('leaderboard.key-group.columns')).map(fieldName).join(', ') }),

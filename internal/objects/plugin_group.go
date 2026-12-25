@@ -8,6 +8,7 @@ import (
 
 const (
 	GroupActionSlot  = "key-group.actions"
+	GroupListSlot    = "key-group.columns"
 	GroupSummarySlot = "key-group.usage.summary"
 	GroupColumnsSlot = "leaderboard.key-group.columns"
 )
@@ -64,7 +65,7 @@ func (r *PluginGroupReport) validate() error {
 			return fmt.Errorf("group field %q has no destination", f.Key)
 		}
 		for i, slot := range f.Slots {
-			if (slot != GroupSummarySlot && slot != GroupColumnsSlot) || slices.Contains(f.Slots[:i], slot) {
+			if (slot != GroupSummarySlot && slot != GroupColumnsSlot && slot != GroupListSlot) || slices.Contains(f.Slots[:i], slot) {
 				return fmt.Errorf("invalid or duplicate group report slot %q", slot)
 			}
 		}

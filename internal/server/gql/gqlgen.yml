@@ -1186,6 +1186,9 @@ models:
   ManagedKeyGroups:
     model:
       - github.com/looplj/axonhub/internal/server/biz.ManagedKeyGroups
+    fields:
+      pluginColumns:
+        resolver: true
 
   ManagedKeyPage:
     model:

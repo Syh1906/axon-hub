@@ -157,9 +157,9 @@ Fields use camelCase. A field that is not open is rejected at install and is not
 | `configSchema` | no | JSON Schema object, described below |
 | `ui.pages` | no | Sidebar pages, described below |
 | `ui.actions` | no | Global toolbar and API key group actions that open plugin dialogs |
-| `ui.groupReport` | no | Monthly group summaries, leaderboard columns and Excel fields |
+| `ui.groupReport` | no | Key group list columns, monthly summaries, leaderboard columns and Excel fields |
 
-Plugins may request `read_channels`, `read_requests`, `read_dashboard`, `read_api_keys`, `read_projects`, `read_settings`, `write_channels`, `webhook` and the three grants for [API key group extensions](#api-key-group-extensions). Outbound URLs go in `network`. `read_plugins` and `write_plugins` are user scopes. Ordinary KV has no separate grant.
+Plugins may request `read_channels`, `read_requests`, `read_dashboard`, `read_api_keys`, `read_projects`, `read_settings`, `write_channels`, `webhook` and the grants for [API key group extensions](#api-key-group-extensions). Outbound URLs go in `network`. `read_plugins` and `write_plugins` are user scopes. Ordinary KV has no separate grant.
 
 A `network` entry is either an exact `https` URL or `{ "regex": "^https://api\\.example\\.com/v1/items/[0-9]+$" }`. An exact URL includes a path and no userinfo, query, or fragment, and it matches that path only. A regex is a full match, at most 256 characters, against the URL with query and fragment removed. The request may still carry a query. Redirects are not followed: statuses 301, 302, 303, 307, and 308 reject both `ctx.fetch` and `axonhub.fetch` Promises with `INVALID_STATE`.
 
@@ -336,7 +336,7 @@ Pages call `pluginKVList(namespace, prefix, first, after)` through `axonhub.grap
 }
 ```
 
-Supported slots are `app.header.actions` and `key-group.actions`. The only effect type is `dialog`. Keys, titles and entry paths follow page rules. Action keys must be unique within actions. The optional icon defaults to puzzle and accepts puzzle/search/activity/settings. The host rejects unknown fields, slots and effects.
+Both `app.header.actions` and `key-group.actions` support `effect.type: "dialog"`. Group actions also support `"popover"`. Keys, titles and entry paths follow page rules. Action keys must be unique within actions. The optional icon defaults to puzzle and accepts puzzle/search/activity/settings. The host rejects unknown fields, slots and effects.
 
 Dialogs reuse the page bridge, resources and permission checks. Actions-only plugins can use GraphQL, KV and granted fetch rules. Global actions receive `projectId: null` and an empty `context`. Ordinary GraphQL calls from dialogs omit the project header. Closing cancels pending requests. Reopening creates an independent session. Navigation closes the dialog.
 
@@ -349,8 +349,18 @@ Start with the standalone [group reference example](../../../plugins/examples/gr
 | Plugin grant | Manifest declaration | Audience |
 | --- | --- | --- |
 | `write_group_settings` | Set `ui.actions[].slot` to `key-group.actions` | Users who can edit key groups in the current project. Set `supportsBatch: true` to offer the same action for multiple selected groups |
+| `show_group_list` | Include `key-group.columns` in a field's `slots` | Signed-in users who can read the current project's key groups. This grant also works without editing access |
 | `show_group_summary` | Include `key-group.usage.summary` in a field's `slots` | Users viewing a managed group's usage. Date and session filters leave the whole group's current month unchanged |
 | `show_group_columns` | Include `leaderboard.key-group.columns` in a field's `slots` | Leaderboard readers viewing group costs for the current month or a full calendar month |
+
+### Edit a value in the group list
+
+Plugin columns appear after the fixed credit column. Set a group action's `effect.type` to `popover` and use the same `key` as a list field in that plugin. Editors can click a cell to open the popover. Readers see only the value.
+
+- Check `context.presentation` for a cell popover (`popover`) or a regular dialog (`dialog`). Batch actions open a regular dialog. If the plugin only has the editing grant, the row menu still opens the dialog for one group.
+- The host calls `groupReport` in page order. When `slot` is `key-group.columns`, compute values from the group settings and reporting month. The list skips usage queries and omits `cost` and `unpriced`.
+- If one group cannot be evaluated, keep its position and return `{ groupID, unavailable: true }` without `values`. The list displays “Unavailable” and disables editing for that row. For valid rows, `null` means unset and `0` means explicitly set to zero. Usage summaries, rankings and exports still require all requested fields.
+- For releases requesting `show_group_list`, the Syh1906 market puts the host version range in `requires.axonhubVersion` and sets `requires.capabilities` to `["show_group_list"]`. Omitting the top-level `axonhubVersion` from that index entry lets older hosts select a compatible version. Keep the top-level version range in the plugin manifest.
 
 ### Save settings for selected groups
 
@@ -370,7 +380,7 @@ Declare a `title` and 1 to 16 `fields` in `ui.groupReport`. Give each field a un
 
 Summary fields appear as separate metrics by default. Set `summaryDetailOf` to the `key` of a top-level metric in the same summary to show a detail below it. Details cannot refer to other details. Top-level numeric and money metrics can set `highlightPositive: true` to highlight values above zero. Both options affect only the summary layout. Exported fields keep their own columns.
 
-Export a synchronous `groupReport({ month, currency, timezone, asOf, groups, exportLocale })` function from the root [plugin.js](../../../plugins/examples/group-reference/plugin.js). The month uses `YYYY-MM`. Each group includes `projectID`, `groupID`, the billed `cost` as a decimal string, the count of `unpriced` requests and the plugin's `config`. Return `[{ groupID, values }]` in input order. Map field keys to numbers, text up to 512 bytes or null for missing values. Flag incomplete costs when requests are unpriced.
+Export a synchronous `groupReport({ slot, month, currency, timezone, asOf, groups, exportLocale })` function from the root [plugin.js](../../../plugins/examples/group-reference/plugin.js). The month uses `YYYY-MM`. Each group includes `projectID`, `groupID` and the plugin's `config`. Summaries and rankings also include the billed `cost` as a decimal string and the count of `unpriced` requests. Return `[{ groupID, values }]` in input order. Map field keys to numbers, text up to 512 bytes or null for missing values. Flag incomplete costs when requests are unpriced.
 
 The usage summary and monthly leaderboard include priced retries in `cost`. If several charges for the same request lack prices, `unpriced` increases by one. When `unpriced` is positive, `cost` represents only the known charges.
 
@@ -582,6 +592,10 @@ This source only accepts release assets from its repository that match the plugi
 Starting with `v1.0.0-rc1-fork.55`, the host accepts `apply_model_circuit_breaker` as the sole permission for `syh1906.tidegate`. The package declares its settings and permission. The host handles routing and rejects packages containing scripts, pages, or outbound rules. Each Tidegate version in the market index uses `requires.axonhubVersion` and `requires.capabilities: ["apply_model_circuit_breaker"]`. Omitting the top-level `axonhubVersion` lets older hosts skip the version.
 
 After installation, the site owner can add rules or import a legacy JSON file in the plugin details, save the settings, and grant permission to enable the plugin. Rules use only authorized candidates and respect the host's retry budget. Users with `read_plugins` can query `pluginModelCircuits(id: ID!)` for each primary model's status in the current process. API keys on the same request model share its counters. Restarting the process or disabling the plugin clears runtime state and preserves the saved rules. Import ignores `stateDir` and any cooldowns on disk.
+
+For tiered retries, the host checks primary models after the retry delay. It skips models in cooldown or with a recovery probe in progress without using a channel switch. If no candidate remains, the host returns the previous attempt's error.
+
+Legacy JSON files may set `stateDir` to `null`. When importing or reading saved rules, field names are case-insensitive and model names are case-sensitive. Avoid specifying the same field twice with different capitalization, such as `model` and `Model`.
 
 ### Upstream market
 

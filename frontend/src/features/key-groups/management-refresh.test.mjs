@@ -44,6 +44,43 @@ function fixture(t) {
   return { client, observe };
 }
 
+test('插件变更后立即清除旧的分组列和操作入口，重新读取当前页及再次打开的页面', async (t) => {
+  const { client } = fixture(t);
+  const source = ts.transpileModule(readFileSync(new URL('../plugins/data/plugins.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+  const hooks = {};
+  new Function('require', 'exports', source)((name) => ({
+    '@tanstack/react-query': { useQueryClient: () => client, useMutation: (options) => options },
+    'sonner': { toast: { success() {} } },
+    '@/lib/i18n': { default: { t: (key) => key } },
+  }[name] ?? {}), hooks);
+  const current = ['managedKeyGroups', 7, 'a', '', 'all', 0, 20, true];
+  const inactive = ['managedKeyGroups', 7, 'b', '', 'all', 20, 20, true];
+  const observer = new QueryObserver(client, { queryKey: current, staleTime: 10_000, queryFn: async () => 'updated' });
+  const page = { queryKey: inactive, staleTime: 10_000, queryFn: async () => 'new columns' };
+  client.setQueryData(['managedGroupKeys', 7, 'a'], 'members');
+  for (const hook of ['useInstallPlugin', 'useInstallPluginFromMarket', 'useEnablePlugin', 'useDisablePlugin',
+    'useUpdatePluginSettings', 'useDeletePlugin']) {
+    client.setQueryData(current, 'previous amount');
+    client.setQueryData(inactive, { pluginColumns: null });
+    client.setQueryData(['pluginUIEntries'], 'previous actions');
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      hooks[hook]().onSuccess();
+      assert.notEqual(observer.getCurrentResult().data, 'previous amount', hook);
+      assert.equal(client.getQueryState(inactive), undefined, hook);
+      assert.equal(client.getQueryState(['pluginUIEntries']), undefined, hook);
+      await new Promise(setImmediate);
+      assert.equal(observer.getCurrentResult().data, 'updated', hook);
+      assert.equal(await client.fetchQuery(page), 'new columns', hook);
+      assert.equal(client.getQueryData(['managedGroupKeys', 7, 'a']), 'members');
+    } finally {
+      unsubscribe();
+    }
+  }
+});
+
 test('耗尽筛选为空时仍识别被排除分组的加额截止；没有加额时不轮询', async (t) => {
   const source = ts.transpileModule(readFileSync(new URL('./data.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
@@ -76,6 +113,14 @@ test('耗尽筛选为空时仍识别被排除分组的加额截止；没有加�
   assert.ok(delay > 0 && delay <= 1001);
   await observer.refetch();
   assert.equal(options.refetchInterval(query), false);
+  const nextMonth = new Date(+schedule + 5000).toISOString();
+  const earlyGrant = new Date(+schedule + 1000).toISOString();
+  const page = { ...query.state.data, pluginColumns: { validUntil: nextMonth } };
+  client.setQueryData(options.queryKey, page);
+  const monthly = options.refetchInterval(query);
+  assert.ok(monthly > 1001 && monthly <= 5001);
+  client.setQueryData(options.queryKey, { ...page, nextGrantExpiry: earlyGrant });
+  assert.ok(options.refetchInterval(query) <= 1001);
 });
 
 test('详情和自助多窗口取最早的有效截止点，不受本机时钟偏差影响', () => {

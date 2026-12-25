@@ -105,6 +105,7 @@ func (m *Manager) UIEntries() *UIEntries {
 
 const (
 	GrantGroupSettings = "write_group_settings"
+	GrantGroupList     = "show_group_list"
 	GrantGroupSummary  = "show_group_summary"
 	GrantGroupColumns  = "show_group_columns"
 )
@@ -113,6 +114,8 @@ func groupActionRevision(p *LoadedPlugin) string { return fmt.Sprintf("%d:%s", p
 
 func reportGrant(slot string) string {
 	switch slot {
+	case objects.GroupListSlot:
+		return GrantGroupList
 	case objects.GroupSummarySlot:
 		return GrantGroupSummary
 	case objects.GroupColumnsSlot:

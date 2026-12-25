@@ -57,7 +57,7 @@ func newGroupFixture(t *testing.T) *groupFixture {
 	require.NoError(t, err)
 	installed, err := manager.Install(setup, pkg, nil, nil)
 	require.NoError(t, err)
-	require.NoError(t, manager.Enable(setup, installed.Plugin.ID, []string{plugin.GrantGroupSettings, plugin.GrantGroupSummary, plugin.GrantGroupColumns}, nil))
+	require.NoError(t, manager.Enable(setup, installed.Plugin.ID, []string{plugin.GrantGroupSettings, plugin.GrantGroupList, plugin.GrantGroupSummary, plugin.GrantGroupColumns}, nil))
 	apiKeys := biz.NewAPIKeyService(biz.APIKeyServiceParams{Ent: db, CacheConfig: cache, SystemService: system, KeyPrefix: "ah"})
 	t.Cleanup(apiKeys.Stop)
 	stats := biz.NewConsumptionService(db, system, cache, biz.ConsumptionConfig{})
@@ -194,6 +194,20 @@ func TestPluginGroupGraphQL(t *testing.T) {
 	saved := run(f.owner, save, args)
 	require.NotContains(t, saved, "errors")
 	require.Equal(t, "saved", saved["data"].(map[string]any)["savePluginGroupConfigs"].([]any)[0].(map[string]any)["status"])
+	list := `query{managedKeyGroups(search:"研发组",limit:1){items{id} pluginColumns}}`
+	reader := f.db.User.Create().SetEmail("reader@example.test").SetPassword("unused-test-hash").SetFirstName("Reader").
+		SetScopes([]string{"read_api_keys"}).SaveX(authz.WithTestBypass(t.Context()))
+	require.Equal(t, "GROUP_ACCESS_UNAVAILABLE", code(run(reader, save, args)))
+	listing := run(reader, list, nil)
+	require.NotContains(t, listing, "errors")
+	page := listing["data"].(map[string]any)["managedKeyGroups"].(map[string]any)
+	columns := page["pluginColumns"].(map[string]any)
+	require.NotEmpty(t, columns["validUntil"])
+	block := columns["blocks"].([]any)[0].(map[string]any)
+	require.Len(t, block["fields"], 1)
+	require.Equal(t, []any{[]any{42.5}}, block["rows"])
+	require.NotContains(t, block, "config")
+	require.Contains(t, run(viewer, list, nil), "errors")
 	query := `query($id:Int!){pluginGroupSummary(groupRef:$id) managedGroupUsageMeta(groupRef:$id){hasPluginSummary}}`
 	vars := map[string]any{"id": f.groups[0]}
 	require.Contains(t, run(viewer, query, vars), "errors")

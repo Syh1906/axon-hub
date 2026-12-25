@@ -466,6 +466,30 @@ func TestMarketSources(t *testing.T) {
 	upstream := marketPlugin("acme.notes", "Notes", "", marketVersionSpec("1.0.0", marketPackageURL("notes"), sha256Hex(old), "^1.0.0"))
 	upPath := marketIndexPath(t)
 
+	t.Run("group list requires a compatible host and keeps earlier releases", func(t *testing.T) {
+		item := maps.Clone(upgrade)
+		required := map[string]any{"axonhubVersion": "^1.0.0", "capabilities": []string{GrantGroupList}}
+		item["requires"] = required
+		check := func(want string) {
+			t.Helper()
+			body := marketIndex(t, marketPlugin(id, "Demo", "", item, previous))
+			index, err := parseMarketIndex(MarketSyh1906, body, "1.0.0")
+			require.NoError(t, err)
+			require.Len(t, index.offers, 1)
+			require.Equal(t, want, index.offers[0].Best.Version)
+			require.Equal(t, sha256Hex(old), index.published[id]["1.0.0"])
+			_, ok := index.find(id, "1.1.0")
+			require.Equal(t, want == "1.1.0", ok)
+		}
+		check("1.0.0")
+		delete(item, "axonhubVersion")
+		check("1.1.0")
+		for _, capabilities := range [][]string{{}, {"unknown"}, {GrantGroupList, "unknown"}, {GrantModelCircuit}} {
+			required["capabilities"] = capabilities
+			check("1.0.0")
+		}
+	})
+
 	t.Run("source ownership applies to legacy, combined and direct installation", func(t *testing.T) {
 		wrongRepo := marketVersionSpec("2.0.0", "https://github.com/other/repo/releases/download/demo-v2.0.0/demo-2.0.0.axplugin", sha256Hex(next), "^1.0.0")
 		manager, db, hits := newMarket(t, map[string]marketRoute{

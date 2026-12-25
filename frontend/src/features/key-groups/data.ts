@@ -5,6 +5,7 @@ import { buildGUID } from '@/lib/utils';
 import { usePermissions } from '@/hooks/usePermissions';
 import { budgetFields, type BudgetView, type BudgetRule } from '@/features/budgets/data';
 import { grantRefreshDelay } from '@/features/budgets/grant-refresh';
+import type { GroupReport } from '@/features/plugins/data/group-report';
 
 export type BudgetPatch = {
   rules?: BudgetRule[];
@@ -56,7 +57,14 @@ export type Member = {
   allowedIps: string[];
   profiles: { activeProfile: string } | null;
 };
-type GroupPage = { items: Group[]; total: number; ungroupedCount: number; serverTime: string; nextGrantExpiry: string | null };
+type GroupPage = {
+  items: Group[];
+  total: number;
+  ungroupedCount: number;
+  serverTime: string;
+  nextGrantExpiry: string | null;
+  pluginColumns?: GroupReport | null;
+};
 export const memberFields = 'id name type status updatedAt groupRef allowedIps profiles { activeProfile }';
 const resultFields = 'rowID success error groupID keyIDs';
 export function useManagementAPI() {
@@ -149,12 +157,20 @@ export function useManagedGroups(search: string, status: string, offset: number,
     enabled: !!project,
     refetchInterval: ({ state }) => {
       if (!state.data || state.status !== 'success') return false;
-      return grantRefreshDelay(state.data.serverTime, state.data.nextGrantExpiry, state.dataUpdatedAt);
+      const { serverTime, nextGrantExpiry, pluginColumns } = state.data;
+      const grant = grantRefreshDelay(serverTime, nextGrantExpiry, state.dataUpdatedAt);
+      const month = grantRefreshDelay(serverTime, pluginColumns?.validUntil ?? null, state.dataUpdatedAt);
+      return grant && month ? Math.min(grant, month) : grant || month;
     },
     queryFn: async ({ signal }) =>
       (
         await graphqlRequest<{ managedKeyGroups: GroupPage }>(
-          `query ManagedGroups($search:String!,$status:String!,$offset:Int!,$limit:Int!,$descending:Boolean!){managedKeyGroups(search:$search,status:$status,offset:$offset,limit:$limit,descending:$descending){total ungroupedCount serverTime nextGrantExpiry items{id name note enabled showChannelInSelfUsage revision keyCount createdAt budget{${budgetFields}}}}}`,
+          `query ManagedGroups($search:String!,$status:String!,$offset:Int!,$limit:Int!,$descending:Boolean!){
+            managedKeyGroups(search:$search,status:$status,offset:$offset,limit:$limit,descending:$descending){
+              total ungroupedCount serverTime nextGrantExpiry pluginColumns
+              items{id name note enabled showChannelInSelfUsage revision keyCount createdAt budget{${budgetFields}}}
+            }
+          }`,
           { search, status, offset, limit, descending },
           { 'X-Project-ID': project! },
           { signal }

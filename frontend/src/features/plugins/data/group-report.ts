@@ -7,6 +7,7 @@ export const groupReportSchema = z.object({
   month: z.string().optional(),
   currency: z.string().optional(),
   asOf: z.string().optional(),
+  validUntil: z.string().optional(),
   unpriced: z.number().optional(),
   blocks: z.array(z.object({
     pluginID: z.string(),

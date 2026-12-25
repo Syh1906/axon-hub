@@ -157,9 +157,9 @@ go run -C cmd/pack-plugin . ../../plugins/examples/<name>
 | `configSchema` | 否 | JSON Schema 对象，见下文 |
 | `ui.pages` | 否 | 侧栏页面，见下文 |
 | `ui.actions` | 否 | 全局工具栏或密钥分组操作，点击打开插件弹窗 |
-| `ui.groupReport` | 否 | 分组月度摘要、消耗榜列与 Excel 字段 |
+| `ui.groupReport` | 否 | 密钥分组列表字段、月度摘要、消耗榜列与 Excel 字段 |
 
-插件可申请 `read_channels`、`read_requests`、`read_dashboard`、`read_api_keys`、`read_projects`、`read_settings`、`write_channels`、`webhook` 以及[分组扩展](#密钥分组扩展)的三项专用权限。出站 URL 写在 `network`。`read_plugins` 和 `write_plugins` 属于用户权限。普通 KV 不占用插件权限。
+插件可申请 `read_channels`、`read_requests`、`read_dashboard`、`read_api_keys`、`read_projects`、`read_settings`、`write_channels`、`webhook` 以及[分组扩展](#密钥分组扩展)的专用权限。出站 URL 写在 `network`。`read_plugins` 和 `write_plugins` 属于用户权限。普通 KV 不占用插件权限。
 
 一条 `network` 规则要么是精确的 `https` URL，要么是 `{ "regex": "^https://api\\.example\\.com/v1/items/[0-9]+$" }`。精确 URL 必须带 path，不能有 userinfo、query 或 fragment，并且只匹配这条 path。正则对去掉 query 和 fragment 后的 URL 做全匹配，最长 256 个字符。实际请求仍可以带 query。宿主不跟随重定向；301、302、303、307、308 会使 `ctx.fetch` 和 `axonhub.fetch` 以 `INVALID_STATE` 拒绝 Promise。
 
@@ -336,7 +336,7 @@ export function onEvent(ctx, event) {
 }
 ```
 
-`slot` 接受 `app.header.actions` 和 `key-group.actions`。`effect.type` 只接受 `dialog`。key、title 和 entry 遵循页面规则，action key 在 actions 内唯一。icon 可省略（默认 puzzle），支持 puzzle/search/activity/settings。宿主拒绝未知字段、插槽和 effect。
+`slot` 接受 `app.header.actions` 和 `key-group.actions`。两者支持 `effect.type: "dialog"`，分组操作还支持 `"popover"`。key、title 和 entry 遵循页面规则，action key 在 actions 内唯一。icon 可省略（默认 puzzle），支持 puzzle/search/activity/settings。宿主拒绝未知字段、插槽和 effect。
 
 弹窗复用页面桥接、资源规则和权限检查。只有 actions 的插件也可调用 GraphQL、KV 和已授权的 fetch。全局操作的 `projectId` 为 null，`context` 为空对象。弹窗的通用 GraphQL 调用不带项目头。关闭弹窗会取消在途请求，重新打开使用独立会话。navigate 会关闭弹窗。
 
@@ -349,8 +349,18 @@ export function onEvent(ctx, event) {
 | 插件权限 | 声明位置 | 谁可以使用 |
 | --- | --- | --- |
 | `write_group_settings` | `ui.actions[].slot` 取 `key-group.actions` | 能编辑当前项目密钥分组的用户。加上 `supportsBatch: true` 后，勾选多组也能打开同一个操作 |
+| `show_group_list` | 字段的 `slots` 含 `key-group.columns` | 有权查看当前项目密钥分组的登录用户。可独立授予只读展示权限 |
 | `show_group_summary` | 字段的 `slots` 含 `key-group.usage.summary` | 从管理页查看该分组用量的用户。切换日期或会话不会改变全组本月摘要 |
 | `show_group_columns` | 字段的 `slots` 含 `leaderboard.key-group.columns` | 有权查看消耗排行榜的用户。只在分组费用榜选择本月或一个完整自然月时生效 |
+
+### 在分组列表中编辑
+
+插件列显示在「固定额度」右侧。将分组操作的 `effect.type` 设为 `popover`，并让操作和同一插件的列表字段使用相同的 `key`。有编辑权限的用户点击单元格即可打开浮窗。只读用户只能看到列值。
+
+- 插件通过 `context.presentation` 区分单元格浮窗（`popover`）和普通弹窗（`dialog`）。批量操作使用普通弹窗。若只授权编辑，单组操作仍可从行末菜单打开。
+- 列表按当前页的分组顺序调用 `groupReport`。当 `slot` 为 `key-group.columns` 时，使用分组配置和报表月份计算列值。此时宿主不查询消费，输入不含 `cost` 和 `unpriced`。
+- 若单个分组无法计算，保留该行的位置并返回 `{ groupID, unavailable: true }`，省略 `values`。列表将该行显示为「暂不可用」并关闭它的编辑入口。正常行的字段值 `null` 表示未设置，`0` 表示已设置为零。用量、排行榜和导出仍需返回完整字段。
+- Syh1906 市场将申请 `show_group_list` 的版本范围写入 `requires.axonhubVersion`，同时设置 `requires.capabilities` 为 `["show_group_list"]`。索引的该版本省略顶层 `axonhubVersion`，让旧宿主继续选择兼容版本。插件清单仍保留顶层版本范围。
 
 ### 保存选中分组的配置
 
@@ -370,7 +380,7 @@ export function onEvent(ctx, event) {
 
 用量摘要默认将每个字段单独展示。设置 `summaryDetailOf` 可将该字段作为明细放在同一摘要的指定主指标下方。填写主指标的 `key`，不能指向另一条明细。数值或金额主指标可设置 `highlightPositive: true`，在值大于零时突出显示。这两项仅影响摘要排版，导出时各字段仍占独立列。
 
-根目录的 [plugin.js](../../../plugins/examples/group-reference/plugin.js) 导出同步函数 `groupReport({ month, currency, timezone, asOf, groups, exportLocale })`。`month` 为 `YYYY-MM`。每组含 `projectID`、`groupID`、十进制计费金额字符串 `cost`、未计价请求数 `unpriced` 和本插件的 `config`。按输入顺序返回 `[{ groupID, values }]`，`values` 以字段 key 为键。金额和数值返回数字，文本最多 512 字节，缺失值返回 null。未计价请求可能使费用不完整，插件应明确标注。
+根目录的 [plugin.js](../../../plugins/examples/group-reference/plugin.js) 导出同步函数 `groupReport({ slot, month, currency, timezone, asOf, groups, exportLocale })`。`month` 为 `YYYY-MM`。每组含 `projectID`、`groupID` 和本插件的 `config`。用量摘要和榜单另含十进制计费金额字符串 `cost` 和未计价请求数 `unpriced`。按输入顺序返回 `[{ groupID, values }]`，`values` 以字段 key 为键。金额和数值返回数字，文本最多 512 字节，缺失值返回 null。未计价请求可能使费用不完整，插件应明确标注。
 
 用量摘要和月榜的 `cost` 包含重试产生的已计价费用。同一请求有多笔账单缺少价格时，`unpriced` 只增加 1。因此，`unpriced` 大于 0 时，`cost` 只代表已知费用。
 
@@ -582,6 +592,10 @@ Owner 启用插件时，授予的是 `permissions` 的子集和 `network` 的子
 从 `v1.0.0-rc1-fork.55` 起，宿主支持 `syh1906.tidegate` 单独申请 `apply_model_circuit_breaker`。该包只声明配置和权限，由宿主执行选路。它不能附带脚本、页面或出站规则。市场索引在该插件的每个版本中使用 `requires.axonhubVersion` 和 `requires.capabilities: ["apply_model_circuit_breaker"]`，省略顶层 `axonhubVersion`，让旧宿主跳过该版本。
 
 安装后由站点所有者在插件详情中添加模型规则，或导入旧版 JSON，保存后授权启用。规则仅作用于已获准的模型和渠道，沿用宿主的重试预算。使用 `read_plugins` 可通过 `pluginModelCircuits(id: ID!)` 查看当前进程中各主模型的状态。同一请求模型下的各密钥共享计数。重启或停用会清空运行状态，已保存的规则仍保留。导入时忽略 `stateDir` 和磁盘上的冷却记录。
+
+分层重试时，宿主在等待结束后检查主模型。仍在冷却或已有请求试探恢复的模型会被跳过，不占用切换次数。没有可用候选时，保留上一次请求的错误。
+
+旧版 JSON 可以将 `stateDir` 设为 `null`。导入和回读规则时，字段名不区分大小写，模型名区分大小写。请勿同时填写 `model` 和 `Model` 等同名字段。
 
 ### 上游市场
 
