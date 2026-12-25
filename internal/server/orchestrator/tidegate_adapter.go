@@ -1,5 +1,6 @@
 // 基于 xxy985 在 Syh1906/axon-hub-plugins 贡献的 Tidegate（Apache-2.0，af065e9）。
 // 宿主按已授权的插件配置加载规则，每次请求使用同一份策略。
+
 package orchestrator
 
 import (
@@ -13,14 +14,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
 	"github.com/looplj/axonhub/llm/streams"
-	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 // Split only models present in the host's selector result. A clone preserves
@@ -102,6 +104,7 @@ func (w *tgOutbound) alternatives(ctx context.Context, req *llm.Request, r *tgRo
 // including executor selection and timeout policy, remain available.
 type tgOutbound struct {
 	*PersistentOutboundTransformer
+
 	gate              *tgCircuit
 	ticket            tgTicket
 	active, onPrimary bool
@@ -114,11 +117,13 @@ type tgOutbound struct {
 
 type tgPipe struct {
 	preparedRequestPipeline
+
 	out *tgOutbound
 }
 
 type tgCandidateSelector struct {
 	pipeline.Middleware
+
 	out *tgOutbound
 }
 
@@ -432,7 +437,7 @@ func (w *tgOutbound) finish(ctx context.Context, v tgVerdict, err error) {
 		return
 	}
 	w.active = false
-	_, status := tgUpstreamResult(err)
+	status, _ := tgUpstreamResult(err)
 	w.gate.settle(ctx, w.ticket, v, status)
 }
 
@@ -440,6 +445,7 @@ func (w *tgOutbound) finish(ctx context.Context, v tgVerdict, err error) {
 // delivery acknowledgement and wait for the host's terminal decision.
 type tgStream struct {
 	streams.Stream[*httpclient.StreamEvent]
+
 	ctx  context.Context
 	w    *tgOutbound
 	once sync.Once

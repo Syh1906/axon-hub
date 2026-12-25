@@ -1,5 +1,6 @@
 // 基于 xxy985 在 Syh1906/axon-hub-plugins 贡献的 Tidegate（Apache-2.0，af065e9）。
 // 宿主按已授权的插件配置加载规则，每次请求使用同一份策略。
+
 package orchestrator
 
 import (
@@ -142,21 +143,21 @@ func (g *tgCircuit) settle(ctx context.Context, t tgTicket, v tgVerdict, code in
 
 // 接收响应和重试时的回复规则可以先后改写错误。熔断只使用上游结果，
 // 规则直接拒绝响应正文时，只有原始状态码，没有原始错误。
-func tgUpstreamResult(err error) (error, int) {
+func tgUpstreamResult(err error) (int, error) {
 	for {
 		rule, ok := errors.AsType[*ReplyRuleError](err)
 		if !ok {
-			return err, ExtractStatusCodeFromError(err)
+			return ExtractStatusCodeFromError(err), err
 		}
 		if rule.Original == nil {
-			return rule, rule.UpstreamStatus
+			return rule.UpstreamStatus, rule
 		}
 		err = rule.Original
 	}
 }
 
 func tgSkippedDispatch(err error) bool {
-	err, _ = tgUpstreamResult(err)
+	_, err = tgUpstreamResult(err)
 	return tgLocalSkip(err)
 }
 
@@ -170,7 +171,7 @@ func tgClassify(ctx context.Context, err error) tgVerdict {
 	if err == nil {
 		return tgSuccess
 	}
-	err, code := tgUpstreamResult(err)
+	code, err := tgUpstreamResult(err)
 	if tgLocalSkip(err) || invalidResponsesContinuation(err) ||
 		errors.Is(err, context.Canceled) || healthGateClientCanceled(ctx) {
 		return tgNeutral

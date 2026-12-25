@@ -1,5 +1,6 @@
 // 基于 xxy985 在 Syh1906/axon-hub-plugins 贡献的 Tidegate（Apache-2.0，af065e9）。
 // 宿主按已授权的插件配置加载规则，每次请求使用同一份策略。
+
 package orchestrator
 
 import (
@@ -10,6 +11,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
@@ -24,8 +28,6 @@ import (
 	"github.com/looplj/axonhub/llm/transformer/openai"
 	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 	"github.com/looplj/axonhub/llm/transformer/shared"
-	"github.com/stretchr/testify/require"
-	"github.com/tidwall/gjson"
 )
 
 const (
@@ -186,8 +188,13 @@ func tgFixtureCandidate(t *testing.T, id int, models ...string) *ChannelModelsCa
 	if len(models) == 1 {
 		retries = 1
 	}
-	ch := &ent.Channel{ID: id, Type: channel.TypeOpenai, BaseURL: "https://upstream.example.invalid/v1", SupportedModels: models,
-		Settings: &objects.ChannelSettings{MaxSingleChannelRetries: &retries, RetryableStatusCodes: []int{429}}}
+	ch := &ent.Channel{
+		ID:              id,
+		Type:            channel.TypeOpenai,
+		BaseURL:         "https://upstream.example.invalid/v1",
+		SupportedModels: models,
+		Settings:        &objects.ChannelSettings{MaxSingleChannelRetries: &retries, RetryableStatusCodes: []int{429}},
+	}
 	tr, err := openai.NewOutboundTransformer(ch.BaseURL, "fixture")
 	require.NoError(t, err)
 	c := &ChannelModelsCandidate{Channel: &biz.Channel{Channel: ch, Outbound: tr}, APIFormat: string(llm.APIFormatOpenAIChatCompletion)}
@@ -291,8 +298,10 @@ func TestTidegateContinuationOwner(t *testing.T) {
 		OriginalModel: tgDualTarget, LlmRequest: req, ResponsesContinuation: turn,
 		ChannelModelsCandidates: []*ChannelModelsCandidate{candidate(tgDualA), candidate(tgDualB)},
 	}
-	w := &tgOutbound{PersistentOutboundTransformer: &PersistentOutboundTransformer{state: state},
-		route: r, gate: a, gateModel: tgDualA, ticket: a.enter(ctx), active: true}
+	w := &tgOutbound{
+		PersistentOutboundTransformer: &PersistentOutboundTransformer{state: state},
+		route:                         r, gate: a, gateModel: tgDualA, ticket: a.enter(ctx), active: true,
+	}
 	raw, err := w.TransformRequest(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, tgDualB, gjson.GetBytes(raw.Body, "model").String())
@@ -334,9 +343,11 @@ func TestTidegatePipeline(t *testing.T) {
 			channels = []*biz.Channel{front.Channel, base.Channel}
 		}
 		ch.SetEnabledChannelsForTest(channels)
-		proc := &ChatCompletionOrchestrator{Plugins: PluginIntegration{Hooks: tgProvider{tidegate}}, channelSelector: &staticChannelSelector{candidates: candidates},
+		proc := &ChatCompletionOrchestrator{
+			Plugins: PluginIntegration{Hooks: tgProvider{tidegate}}, channelSelector: &staticChannelSelector{candidates: candidates},
 			Inbound: openai.NewInboundTransformer(), ChannelService: ch, RequestService: rs, UsageLogService: usage, PromptProvider: &stubPromptProvider{},
-			SystemService: sys, PipelineFactory: pipeline.NewFactory(exec), ModelMapper: NewModelMapper(), channelLimiterManager: NewChannelLimiterManager()}
+			SystemService: sys, PipelineFactory: pipeline.NewFactory(exec), ModelMapper: NewModelMapper(), channelLimiterManager: NewChannelLimiterManager(),
+		}
 		_, err := proc.Process(ctx, buildTestRequest(tgTarget, "ping", false))
 		if success {
 			require.NoError(t, err)
@@ -360,9 +371,11 @@ func TestTidegatePipeline(t *testing.T) {
 		other := tgFixtureCandidate(t, 201, actual)
 		other.Models[0].RequestModel = alias
 		ch.SetEnabledChannelsForTest([]*biz.Channel{other.Channel})
-		proc := &ChatCompletionOrchestrator{Plugins: PluginIntegration{Hooks: tgProvider{tidegate}}, channelSelector: &staticChannelSelector{candidates: []*ChannelModelsCandidate{other}},
+		proc := &ChatCompletionOrchestrator{
+			Plugins: PluginIntegration{Hooks: tgProvider{tidegate}}, channelSelector: &staticChannelSelector{candidates: []*ChannelModelsCandidate{other}},
 			Inbound: openai.NewInboundTransformer(), ChannelService: ch, RequestService: rs, UsageLogService: usage, PromptProvider: &stubPromptProvider{},
-			SystemService: sys, PipelineFactory: pipeline.NewFactory(exec), ModelMapper: NewModelMapper(), channelLimiterManager: NewChannelLimiterManager()}
+			SystemService: sys, PipelineFactory: pipeline.NewFactory(exec), ModelMapper: NewModelMapper(), channelLimiterManager: NewChannelLimiterManager(),
+		}
 		epoch, until, failures := tgShared.epoch, tgShared.until, len(tgShared.recent)
 		_, err := proc.Process(ctx, buildTestRequest(alias, "ping", false))
 		require.NoError(t, err)
@@ -418,9 +431,11 @@ func TestTidegatePipeline(t *testing.T) {
 	front, base := tgFixtureCandidate(t, 211, tgPrimary), tgFixtureCandidate(t, 212, tgPrimary, tgEast, tgWest)
 	base.Priority = 1
 	ch.SetEnabledChannelsForTest([]*biz.Channel{front.Channel, base.Channel})
-	proc := &ChatCompletionOrchestrator{Plugins: PluginIntegration{Hooks: tgProvider{tidegate}}, channelSelector: &staticChannelSelector{candidates: []*ChannelModelsCandidate{front, base}},
+	proc := &ChatCompletionOrchestrator{
+		Plugins: PluginIntegration{Hooks: tgProvider{tidegate}}, channelSelector: &staticChannelSelector{candidates: []*ChannelModelsCandidate{front, base}},
 		Inbound: openai.NewInboundTransformer(), ChannelService: ch, RequestService: rs, UsageLogService: usage, PromptProvider: &stubPromptProvider{},
-		SystemService: sys, PipelineFactory: pipeline.NewFactory(exec), ModelMapper: NewModelMapper(), channelLimiterManager: NewChannelLimiterManager()}
+		SystemService: sys, PipelineFactory: pipeline.NewFactory(exec), ModelMapper: NewModelMapper(), channelLimiterManager: NewChannelLimiterManager(),
+	}
 	served, err := proc.Process(ctx, buildTestRequest(tgTarget, "stream", true))
 	require.NoError(t, err)
 	require.True(t, tgShared.probing)
@@ -490,9 +505,11 @@ func TestTidegateManagedPipeline(t *testing.T) {
 			channels = append(channels, c.Channel)
 		}
 		ch.SetEnabledChannelsForTest(channels)
-		proc := &ChatCompletionOrchestrator{Plugins: PluginIntegration{Hooks: tgProvider{tidegate}}, channelSelector: &staticChannelSelector{candidates: candidates},
+		proc := &ChatCompletionOrchestrator{
+			Plugins: PluginIntegration{Hooks: tgProvider{tidegate}}, channelSelector: &staticChannelSelector{candidates: candidates},
 			Inbound: openai.NewInboundTransformer(), ChannelService: ch, RequestService: rs, UsageLogService: usage, PromptProvider: &stubPromptProvider{},
-			SystemService: sys, PipelineFactory: pipeline.NewFactory(exec), ModelMapper: NewModelMapper(), channelLimiterManager: NewChannelLimiterManager()}
+			SystemService: sys, PipelineFactory: pipeline.NewFactory(exec), ModelMapper: NewModelMapper(), channelLimiterManager: NewChannelLimiterManager(),
+		}
 		_, err := proc.Process(ctx, buildTestRequest(model, "managed", false))
 		models := make([]string, 0, len(exec.requests))
 		for _, r := range exec.requests {
@@ -585,7 +602,7 @@ func TestTidegateManagedPipeline(t *testing.T) {
 	tgSetRequestModels(firstFront, tgDualA)
 	secondFront := tgFixtureCandidate(t, 201, tgDualB)
 	tgSetRequestModels(secondFront, tgDualB)
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		_, err = run(tgDualTarget, []*ChannelModelsCandidate{firstFront}, []executorStep{failed()})
 		require.Error(t, err)
 		_, err = run(tgDualTarget, []*ChannelModelsCandidate{secondFront}, []executorStep{failed()})
@@ -618,6 +635,7 @@ func TestTidegateManagedPipeline(t *testing.T) {
 
 type tgRateExecutor struct {
 	*mockExecutor
+
 	models []string
 }
 
@@ -676,6 +694,7 @@ func tgRoutingFixture(t *testing.T, exec pipeline.Executor) (context.Context, *C
 
 type tgSwitchExecutor struct {
 	sequenceExecutor
+
 	beforeFailure func()
 }
 
@@ -858,6 +877,7 @@ func TestTidegateTitleSelection(t *testing.T) {
 
 type tgSkippedRetry struct {
 	preparedRequestPipeline
+
 	out  *tgOutbound
 	skip error
 }

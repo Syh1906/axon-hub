@@ -1,5 +1,6 @@
 // 基于 xxy985 在 Syh1906/axon-hub-plugins 贡献的 Tidegate（Apache-2.0，af065e9）。
 // 宿主按已授权的插件配置加载规则，每次请求使用同一份策略。
+
 package orchestrator
 
 import (
@@ -37,7 +38,7 @@ type tgRoute struct {
 	gates map[string]*tgCircuit
 }
 
-// One route per public name. All its lanes observe the same upstream quota.
+// ModelCircuitPolicy 为每个请求模型保存一条规则，同一规则的各组渠道共享主模型计数。
 type ModelCircuitPolicy map[string]*tgRoute
 
 // ParseModelCircuitPolicy accepts only routing data. The installer cannot supply a state directory.
