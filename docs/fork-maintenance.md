@@ -2,6 +2,8 @@
 
 ## rc1-fork.56 密钥分组列表插件列与快捷编辑（2026-12-25）
 
+[精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.56)从 `aef4fc932` 发布。[分支测试](https://github.com/Syh1906/axon-hub/actions/runs/51711132925)和[发布流程](https://github.com/Syh1906/axon-hub/actions/runs/51712198262)通过。Linux amd64 和 arm64 共用镜像摘要 `sha256:2fd5226be52c3430db2400830821a525f56ef427ab3bb08ed95711372fc2987b`。
+
 本版沿用 `v1.0.0-rc1` 基线。宿主提供[列表展示和快捷编辑](zh/development/plugins.md#在分组列表中编辑)能力。升级后保留原有插件和授权，新增的列表展示权限需由站点所有者授予。
 
 - 同步上游时核对[分组列表查询](../internal/server/gql/key_management.resolvers.go)仅向获准查看该项目分组的用户展示当前页的插件字段。未授权 `show_group_list` 时不读取列表配置，授权后也不查询月度消费。
