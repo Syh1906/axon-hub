@@ -577,6 +577,12 @@ Syh1906 reads the [axon-hub-plugins index](https://github.com/Syh1906/axon-hub-p
 
 This source only accepts release assets from its repository that match the plugin ID and version. Before upgrading, the host checks the installed version and file digest against the release history. A local package with different contents or a delisted version has no matching upgrade action. Verify its origin and configuration compatibility before uploading a replacement manually.
 
+### Tidegate model circuit breaker
+
+Starting with `v1.0.0-rc1-fork.55`, the host accepts `apply_model_circuit_breaker` as the sole permission for `syh1906.tidegate`. The package declares its settings and permission. The host handles routing and rejects packages containing scripts, pages, or outbound rules. Each Tidegate version in the market index uses `requires.axonhubVersion` and `requires.capabilities: ["apply_model_circuit_breaker"]`. Omitting the top-level `axonhubVersion` lets older hosts skip the version.
+
+After installation, the site owner can add rules or import a legacy JSON file in the plugin details, save the settings, and grant permission to enable the plugin. Rules use only authorized candidates and respect the host's retry budget. Users with `read_plugins` can query `pluginModelCircuits(id: ID!)` for each primary model's status in the current process. API keys on the same request model share its counters. Restarting the process or disabling the plugin clears runtime state and preserves the saved rules. Import ignores `stateDir` and any cooldowns on disk.
+
 ### Upstream market
 
 AxonHub fetches the [upstream index](https://raw.githubusercontent.com/looplj/axonhub/unstable/plugins/registry.json) online. Updating the index does not require an AxonHub release. The example plugins are not listed in the market.

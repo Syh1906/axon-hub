@@ -187,7 +187,15 @@ func TestPluginGraphQL(t *testing.T) {
 	require.Empty(t, data["plugins"])
 
 	fakeID := "gid://axonhub/Plugin/1"
+	const circuits = `query PluginModelCircuits($id: ID!) {
+		pluginModelCircuits(id: $id) { requestModel primaryModel phase failures retryAt }
+	}`
+	current = neither
+	denied, _ = post(circuits, map[string]any{"id": fakeID})
+	require.Contains(t, errorText(denied), "read_plugins")
 	current = reader
+	empty, raw := post(circuits, map[string]any{"id": fakeID})
+	require.Empty(t, mustData(empty, raw)["pluginModelCircuits"])
 	denied, _ = post(enablePluginMutation, map[string]any{"id": fakeID, "grantedPermissions": []string{}})
 	require.Contains(t, errorText(denied), "owner access required")
 	denied, _ = post(disablePluginMutation, map[string]any{"id": fakeID})

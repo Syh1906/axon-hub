@@ -11,9 +11,10 @@ import (
 // Request owns shared session cleanup through OnProcessEnd; Attempt must not
 // release that session a second time.
 type RequestHooks struct {
-	Request      pipeline.Middleware
-	Attempt      pipeline.Middleware
-	ForkForHedge func() (RequestHooks, error)
+	ModelCircuits ModelCircuitPolicy
+	Request       pipeline.Middleware
+	Attempt       pipeline.Middleware
+	ForkForHedge  func() (RequestHooks, error)
 }
 
 // RequestHookProvider captures request-scoped hooks, or returns empty hooks when

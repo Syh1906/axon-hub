@@ -268,6 +268,33 @@ export interface PluginMarketQueryResult {
   };
 }
 
+export interface ModelCircuit {
+  requestModel: string;
+  primaryModel: string;
+  phase: 'normal' | 'open' | 'ready' | 'probing';
+  failures: number;
+  retryAt: string | null;
+}
+
+export function useModelCircuits(id: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ['plugins', 'modelCircuits', id],
+    enabled,
+    gcTime: 0,
+    queryFn: async ({ signal }) => {
+      const data = await graphqlRequest<{ pluginModelCircuits: ModelCircuit[] }>(
+        `query PluginModelCircuits($id: ID!) {
+          pluginModelCircuits(id: $id) { requestModel primaryModel phase failures retryAt }
+        }`,
+        { id },
+        undefined,
+        { signal }
+      );
+      return data.pluginModelCircuits;
+    },
+  });
+}
+
 export function usePlugins() {
   return useQuery({
     queryKey: ['plugins'],

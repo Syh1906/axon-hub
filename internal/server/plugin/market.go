@@ -423,7 +423,7 @@ func parseMarketIndex(source MarketSource, body []byte, runtime string) (*market
 			data.published[id] = make(map[string]string)
 		}
 		for _, rawVersion := range versions {
-			parsed, sem, accept := decodeMarketVersion(rawVersion)
+			parsed, sem, accept := decodeMarketVersion(rawVersion, id)
 			if !accept {
 				continue
 			}
@@ -519,14 +519,30 @@ func decodeMarketPlugin(raw json.RawMessage) (string, string, string, []json.Raw
 	return id, name, plugin.Description, versions, true
 }
 
-func decodeMarketVersion(raw json.RawMessage) (marketVersion, *semver.Version, bool) {
+func decodeMarketVersion(raw json.RawMessage, id string) (marketVersion, *semver.Version, bool) {
 	var item struct {
-		Version        string `json:"version"`
-		URL            string `json:"url"`
-		SHA256         string `json:"sha256"`
-		AxonhubVersion string `json:"axonhubVersion"`
+		Version        string          `json:"version"`
+		URL            string          `json:"url"`
+		SHA256         string          `json:"sha256"`
+		AxonhubVersion string          `json:"axonhubVersion"`
+		Requires       json.RawMessage `json:"requires"`
 	}
 	if err := json.Unmarshal(raw, &item); err != nil {
+		return marketVersion{}, nil, false
+	}
+	// Older hosts skip versions without a top-level axonhubVersion. Keep
+	// the complete requirement nested for capability-dependent releases.
+	if id == tidegateID {
+		var required struct {
+			AxonhubVersion string   `json:"axonhubVersion"`
+			Capabilities   []string `json:"capabilities"`
+		}
+		if item.AxonhubVersion != "" || json.Unmarshal(item.Requires, &required) != nil ||
+			len(required.Capabilities) != 1 || required.Capabilities[0] != GrantModelCircuit {
+			return marketVersion{}, nil, false
+		}
+		item.AxonhubVersion = required.AxonhubVersion
+	} else if strings.HasPrefix(id, marketIDPrefix) && len(item.Requires) != 0 {
 		return marketVersion{}, nil, false
 	}
 	item.Version = strings.TrimSpace(item.Version)

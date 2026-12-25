@@ -1,6 +1,7 @@
 extend type Query {
   plugins: [Plugin!]!
   pluginRuntimeStatuses: [PluginRuntimeStatus!]!
+  pluginModelCircuits(id: ID!): [PluginModelCircuit!]!
   pluginCountersArePerInstance: Boolean!
   pluginMarket: [PluginMarketEntry!]!
   pluginMarketCatalog: PluginMarketCatalog!
@@ -62,6 +63,14 @@ type PluginConfigField {
   maximum: Float
   defaultJSON: String!
   required: Boolean!
+}
+
+type PluginModelCircuit {
+  requestModel: String!
+  primaryModel: String!
+  phase: String!
+  failures: Int!
+  retryAt: Time
 }
 
 type PluginRuntimeStatus {

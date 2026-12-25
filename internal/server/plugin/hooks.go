@@ -55,6 +55,12 @@ func (m *Manager) Middleware(ctx context.Context) (orchestrator.RequestHooks, er
 	if gen == nil {
 		return orchestrator.RequestHooks{}, nil
 	}
+	circuits := gen.modelCircuits()
+	if circuits != nil && !generationHasRequestHooks(gen) {
+		// The policy owns no JavaScript or files, so only its Go reference is needed.
+		gen.Release()
+		return orchestrator.RequestHooks{ModelCircuits: circuits}, nil
+	}
 	session := &requestHookSession{
 		manager:          m,
 		gen:              gen,
@@ -64,9 +70,10 @@ func (m *Manager) Middleware(ctx context.Context) (orchestrator.RequestHooks, er
 	contexts.SetRequestHookState(ctx, session)
 	request := &requestHookMiddleware{session: session}
 	return orchestrator.RequestHooks{
-		Request:      request,
-		Attempt:      pipeline.OnRawRequest("plugin-attempt-hooks", request.OnAttemptRawRequest),
-		ForkForHedge: request.forkForHedge,
+		ModelCircuits: circuits,
+		Request:       request,
+		Attempt:       pipeline.OnRawRequest("plugin-attempt-hooks", request.OnAttemptRawRequest),
+		ForkForHedge:  request.forkForHedge,
 	}, nil
 }
 
@@ -79,7 +86,7 @@ func acquireHookGeneration(ctx context.Context, current func() *Generation) (*Ge
 			return nil, err
 		}
 		gen := current()
-		if !generationHasRequestHooks(gen) {
+		if gen.modelCircuits() == nil && !generationHasRequestHooks(gen) {
 			return nil, nil
 		}
 		if err := gen.Acquire(); err != nil {

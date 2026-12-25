@@ -9,6 +9,8 @@ import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import type { Plugin } from '../data/plugins';
+import { CIRCUIT_GRANT } from '../data/model-circuits';
+import { CircuitDetails } from './model-circuit-editor';
 import { PluginConfigForm } from './plugin-config-form';
 import { PluginAvatar, PluginStatus } from './plugin-visuals';
 
@@ -50,82 +52,99 @@ export function PluginDetailSheet({ plugin, canWrite, canManage, onEditPermissio
               {plugin.description && <SheetDescription>{plugin.description}</SheetDescription>}
             </SheetHeader>
 
-            <ScrollArea className='min-h-0 flex-1'>
-              <div className='space-y-6 p-5'>
-                {plugin.runtimeError && (
-                  <Alert variant='destructive'>
-                    <IconAlertTriangle />
-                    <AlertDescription className='break-all'>{plugin.runtimeError}</AlertDescription>
-                  </Alert>
-                )}
-
-                <div className='grid grid-cols-2 gap-3'>
-                  <Stat label={t('plugins.fields.priority')} value={plugin.priority} />
-                  <Stat label={t('plugins.fields.overloaded')} value={plugin.overloaded ?? 0} />
-                  <Stat label={t('plugins.fields.protectedDrops')} value={plugin.protectedDrops ?? 0} />
-                  <Stat label={t('plugins.fields.overriddenByPassThrough')} value={plugin.overriddenByPassThrough ?? 0} />
-                </div>
-
-                <Section
-                  title={t('plugins.detail.access')}
-                  action={
-                    canManage &&
-                    plugin.enabled && (
-                      <Button type='button' variant='ghost' size='sm' className='h-7' onClick={() => onEditPermissions(plugin)}>
-                        <IconPencil className='size-3.5' />
-                        {t('plugins.detail.edit')}
-                      </Button>
-                    )
-                  }
-                >
-                  <div className='divide-y rounded-xl border'>
-                    <ChipRow
-                      label={t('plugins.fields.grantedPermissions')}
-                      items={plugin.grantedPermissions}
-                      total={plugin.manifestPermissions.length}
-                    />
-                    <ChipRow label={t('plugins.fields.grantedNetwork')} items={plugin.grantedNetwork} total={plugin.manifestNetwork.length} />
-                  </div>
-                </Section>
-
-                <Section title={t('plugins.hooks.title')}>
-                  <div className='divide-y rounded-xl border'>
-                    <ChipRow
-                      label={`${t('plugins.hooks.request')} · ${t(plugin.manifestHooks?.request?.enabled ? 'plugins.hooks.enabled' : 'plugins.hooks.disabled')}`}
-                      items={plugin.manifestHooks?.request?.requestTypes ?? []}
-                      total={0}
-                    />
-                    <ChipRow
-                      label={`${t('plugins.hooks.attempt')} · ${t(plugin.manifestHooks?.attempt?.enabled ? 'plugins.hooks.enabled' : 'plugins.hooks.disabled')}`}
-                      items={plugin.manifestHooks?.attempt?.apiFormats ?? []}
-                      total={0}
-                    />
-                  </div>
-                </Section>
-
-                <Section title={t('plugins.config.title')}>
-                  {canWrite ? (
-                    <PluginConfigForm plugin={plugin} />
-                  ) : (
-                    <div className='divide-y rounded-xl border'>
-                      {plugin.configFields.length === 0 && (
-                        <p className='text-muted-foreground p-3 text-sm'>{t('plugins.config.empty')}</p>
-                      )}
-                      {plugin.configFields.map((field) => (
-                        <div key={field.name} className='flex items-start justify-between gap-4 p-3 text-sm'>
-                          <span className='text-muted-foreground'>{field.title || field.name}</span>
-                          <span className='text-right break-all'>{formatConfigValue(plugin.config[field.name]) || t('plugins.none')}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </Section>
-              </div>
-            </ScrollArea>
+            {plugin.manifestPermissions.includes(CIRCUIT_GRANT) ? (
+              <CircuitDetails key={plugin.id} plugin={plugin} owner={canManage} onCancel={() => onOpenChange(false)}>
+                <PluginOverview plugin={plugin} canWrite={canWrite} canManage={canManage} onEditPermissions={onEditPermissions} isCircuit />
+              </CircuitDetails>
+            ) : (
+              <PluginOverview plugin={plugin} canWrite={canWrite} canManage={canManage} onEditPermissions={onEditPermissions} />
+            )}
           </>
         )}
       </SheetContent>
     </Sheet>
+  );
+}
+
+function PluginOverview({
+  plugin, canWrite, canManage, onEditPermissions, isCircuit = false,
+}: Omit<PluginDetailSheetProps, 'plugin' | 'onOpenChange'> & { plugin: Plugin; isCircuit?: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <ScrollArea className='min-h-0 flex-1'>
+      <div className='space-y-6 p-5'>
+        {plugin.runtimeError && (
+          <Alert variant='destructive'>
+            <IconAlertTriangle />
+            <AlertDescription className='break-all'>{plugin.runtimeError}</AlertDescription>
+          </Alert>
+        )}
+
+        <div className='grid grid-cols-2 gap-3'>
+          <Stat label={t('plugins.fields.priority')} value={plugin.priority} />
+          <Stat label={t('plugins.fields.overloaded')} value={plugin.overloaded ?? 0} />
+          <Stat label={t('plugins.fields.protectedDrops')} value={plugin.protectedDrops ?? 0} />
+          <Stat label={t('plugins.fields.overriddenByPassThrough')} value={plugin.overriddenByPassThrough ?? 0} />
+        </div>
+
+        <Section
+          title={t('plugins.detail.access')}
+          action={
+            canManage &&
+            plugin.enabled && (
+              <Button type='button' variant='ghost' size='sm' className='h-7' onClick={() => onEditPermissions(plugin)}>
+                <IconPencil className='size-3.5' />
+                {t('plugins.detail.edit')}
+              </Button>
+            )
+          }
+        >
+          <div className='divide-y rounded-xl border'>
+            <ChipRow
+              label={t('plugins.fields.grantedPermissions')}
+              items={plugin.grantedPermissions}
+              total={plugin.manifestPermissions.length}
+            />
+            <ChipRow label={t('plugins.fields.grantedNetwork')} items={plugin.grantedNetwork} total={plugin.manifestNetwork.length} />
+          </div>
+        </Section>
+
+        <Section title={t('plugins.hooks.title')}>
+          <div className='divide-y rounded-xl border'>
+            <ChipRow
+              label={`${t('plugins.hooks.request')} · ${t(plugin.manifestHooks?.request?.enabled ? 'plugins.hooks.enabled' : 'plugins.hooks.disabled')}`}
+              items={plugin.manifestHooks?.request?.requestTypes ?? []}
+              total={0}
+            />
+            <ChipRow
+              label={`${t('plugins.hooks.attempt')} · ${t(plugin.manifestHooks?.attempt?.enabled ? 'plugins.hooks.enabled' : 'plugins.hooks.disabled')}`}
+              items={plugin.manifestHooks?.attempt?.apiFormats ?? []}
+              total={0}
+            />
+          </div>
+        </Section>
+
+        {!isCircuit && (
+          <Section title={t('plugins.config.title')}>
+            {canWrite ? (
+              <PluginConfigForm plugin={plugin} />
+            ) : (
+              <div className='divide-y rounded-xl border'>
+                {plugin.configFields.length === 0 && (
+                  <p className='text-muted-foreground p-3 text-sm'>{t('plugins.config.empty')}</p>
+                )}
+                {plugin.configFields.map((field) => (
+                  <div key={field.name} className='flex items-start justify-between gap-4 p-3 text-sm'>
+                    <span className='text-muted-foreground'>{field.title || field.name}</span>
+                    <span className='text-right break-all'>{formatConfigValue(plugin.config[field.name]) || t('plugins.none')}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Section>
+        )}
+      </div>
+    </ScrollArea>
   );
 }
 

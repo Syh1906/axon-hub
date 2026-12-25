@@ -1287,6 +1287,9 @@ models:
   PluginConfigField:
     model:
       - github.com/looplj/axonhub/internal/server/plugin.ConfigField
+  PluginModelCircuit:
+    model:
+      - github.com/looplj/axonhub/internal/server/orchestrator.ModelCircuitStatus
   PluginRuntimeStatus:
     model:
       - github.com/looplj/axonhub/internal/server/plugin.RuntimeStatusView

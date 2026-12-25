@@ -122,6 +122,7 @@ func requestStreamFromContext(ctx context.Context) bool {
 
 // LoadBalancer applies multiple strategies to sort channels by priority.
 type LoadBalancer struct {
+	onSelect               func(ChannelSelectionTracker, int)
 	strategies             []LoadBalanceStrategy
 	metricsProvider        ChannelMetricsProvider
 	selectionTracker       ChannelSelectionTracker
@@ -187,6 +188,10 @@ func (lb *LoadBalancer) SortWithoutTracking(ctx context.Context, candidates []*C
 // TrackSelection records a selected channel.
 func (lb *LoadBalancer) TrackSelection(candidate *ChannelModelsCandidate) {
 	if candidate != nil && candidate.Channel != nil && lb.selectionTracker != nil {
+		if lb.onSelect != nil {
+			lb.onSelect(lb.selectionTracker, candidate.Channel.ID)
+			return
+		}
 		lb.selectionTracker.IncrementChannelSelection(candidate.Channel.ID)
 	}
 }

@@ -52,6 +52,7 @@ func (processor *ChatCompletionOrchestrator) requestPipeline(state *PersistenceS
 	inbound, outbound := NewPersistentTransformers(state, processor.Inbound, middlewares...)
 	outbound.quotaCheck = enforceQuota(inbound, processor.QuotaService)
 	outbound.replyRules = &replyRuleMiddleware{outbound: outbound, service: processor.SystemService}
+	guard, selector := tgWrapSelector(outbound, selectCandidates(inbound, processor.quotaProvider))
 	healthGateTracker := withHealthGate(outbound, processor.ChannelService.HealthGate(), retryPolicy.HealthGateOrDefault())
 
 	// Add inbound middlewares (executed after inbound.TransformRequest)
@@ -61,7 +62,7 @@ func (processor *ChatCompletionOrchestrator) requestPipeline(state *PersistenceS
 		applyAutoReasoningEffort(state.settings()),
 		checkApiKeyModelAccess(inbound),
 		applyModelMapping(inbound),
-		selectCandidates(inbound, processor.quotaProvider),
+		selector,
 		injectPrompts(inbound),
 		protectPrompts(inbound),
 		// Response pass-through middlewares run before persistRequest so the raw provider
@@ -153,6 +154,10 @@ func (processor *ChatCompletionOrchestrator) requestPipeline(state *PersistenceS
 
 	pipelineOpts = append(pipelineOpts, pipeline.WithMiddlewares(middlewares...))
 
+	if guard != nil {
+		wrapped := processor.PipelineFactory.Pipeline(inbound, guard, pipelineOpts...)
+		return &tgPipe{wrapped, guard}, outbound, healthGateTracker
+	}
 	pipe := processor.PipelineFactory.Pipeline(
 		inbound,
 		outbound,

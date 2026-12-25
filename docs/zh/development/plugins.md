@@ -577,6 +577,12 @@ Owner 启用插件时，授予的是 `permissions` 的子集和 `network` 的子
 
 独立来源只接受该仓库中与标识和版本匹配的 Release 附件。升级时会用已安装版本和文件摘要核对历史记录。若从本地上传了同名但内容不同的包，或旧版已下架，市场不提供自动匹配的升级入口。请先确认来源和配置兼容性，再手动上传。
 
+### 潮闸模型熔断
+
+从 `v1.0.0-rc1-fork.55` 起，宿主支持 `syh1906.tidegate` 单独申请 `apply_model_circuit_breaker`。该包只声明配置和权限，由宿主执行选路。它不能附带脚本、页面或出站规则。市场索引在该插件的每个版本中使用 `requires.axonhubVersion` 和 `requires.capabilities: ["apply_model_circuit_breaker"]`，省略顶层 `axonhubVersion`，让旧宿主跳过该版本。
+
+安装后由站点所有者在插件详情中添加模型规则，或导入旧版 JSON，保存后授权启用。规则仅作用于已获准的模型和渠道，沿用宿主的重试预算。使用 `read_plugins` 可通过 `pluginModelCircuits(id: ID!)` 查看当前进程中各主模型的状态。同一请求模型下的各密钥共享计数。重启或停用会清空运行状态，已保存的规则仍保留。导入时忽略 `stateDir` 和磁盘上的冷却记录。
+
 ### 上游市场
 
 AxonHub 在线读取[上游索引](https://raw.githubusercontent.com/looplj/axonhub/unstable/plugins/registry.json)。更新索引无需重新发布 AxonHub。示例插件不在市场里。

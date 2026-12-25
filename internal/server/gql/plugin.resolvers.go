@@ -11,6 +11,7 @@ import (
 
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/looplj/axonhub/internal/objects"
+	"github.com/looplj/axonhub/internal/server/orchestrator"
 	"github.com/looplj/axonhub/internal/server/plugin"
 	"github.com/samber/lo"
 )
@@ -215,6 +216,22 @@ func (r *queryResolver) PluginRuntimeStatuses(ctx context.Context) ([]*plugin.Ru
 		return nil, err
 	}
 	return manager.RuntimeStatusViews(), nil
+}
+
+// PluginModelCircuits is the resolver for the pluginModelCircuits field.
+func (r *queryResolver) PluginModelCircuits(ctx context.Context, id objects.GUID) ([]*orchestrator.ModelCircuitStatus, error) {
+	if err := requirePluginRead(ctx); err != nil {
+		return nil, err
+	}
+	manager, err := r.pluginManagerOrErr()
+	if err != nil {
+		return nil, err
+	}
+	rowID, err := pluginRowID(id)
+	if err != nil {
+		return nil, err
+	}
+	return manager.ModelCircuitStatuses(rowID), nil
 }
 
 // PluginCountersArePerInstance is the resolver for the pluginCountersArePerInstance field.

@@ -37,8 +37,10 @@ import (
 	"github.com/looplj/axonhub/internal/pkg/xcache/live"
 	"github.com/looplj/axonhub/internal/pkg/xerrors"
 	"github.com/looplj/axonhub/internal/pkg/xredis"
+	"github.com/looplj/axonhub/internal/scopes"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/events"
+	"github.com/looplj/axonhub/internal/server/orchestrator"
 )
 
 const (
@@ -616,6 +618,11 @@ func (m *Manager) upgradePlugin(ctx context.Context, current pluginRecord, zip [
 			saved = row.entity()
 			return errUpgradePreview
 		}
+		if row.Enabled {
+			if _, err := authorizedCircuits(&pkg.Manifest, plan.Granted, plan.Config, nil); err != nil {
+				return err
+			}
+		}
 		update := m.client(txCtx).Plugin.UpdateOneID(row.ID)
 		if market != nil && market.source == MarketSyh1906 {
 			update.Where(entplugin.PackageSha256EQ(row.PackageSHA256))
@@ -667,6 +674,9 @@ func (m *Manager) Enable(ctx context.Context, id int, granted []string, grantedN
 		if err != nil {
 			return err
 		}
+		if _, err := authorizedCircuits(&row.Manifest, normalized, row.Config, nil); err != nil {
+			return err
+		}
 		network, err := networkSubset(grantedNetwork, row.Manifest.NetworkGrants())
 		if err != nil {
 			return err
@@ -710,6 +720,17 @@ func (m *Manager) UpdateSettings(ctx context.Context, id int, priority int, conf
 		config = keepSecretValues(row.Manifest.ConfigSchema, row.Config, config)
 		if err := validateStoredConfig(row.Manifest.ConfigSchema, config); err != nil {
 			return err
+		}
+		if row.PluginID == tidegateID {
+			if !scopes.IsDirectOwner(txCtx) {
+				return xerrors.ForbiddenError("only the owner may change model circuit settings")
+			}
+			if err := validateCircuitManifest(&row.Manifest); err != nil {
+				return err
+			}
+			if _, err := circuitPolicy(&row.Manifest, config); err != nil {
+				return err
+			}
 		}
 		if row.Enabled {
 			if err := checkConfigForEnable(row.Manifest.ConfigSchema, config); err != nil {
@@ -874,7 +895,11 @@ func (m *Manager) buildGeneration(ctx context.Context, current *Generation) (*Ge
 			loaded = append(loaded, item)
 			continue
 		}
-		resource, err := m.resourceFor(ctx, row, prev[row.ID])
+		policy, err := authorizedCircuits(&row.Manifest, row.Granted, row.Config, prev[row.ID])
+		var resource *pluginResource
+		if err == nil {
+			resource, err = m.resourceFor(ctx, row, prev[row.ID])
+		}
 		if err != nil {
 			reason := err.Error()
 			item.Status = RuntimeStatusError
@@ -892,6 +917,7 @@ func (m *Manager) buildGeneration(ctx context.Context, current *Generation) (*Ge
 			item.resource = resource
 		}
 		item.Status = RuntimeStatusActive
+		item.circuits = policy
 		loaded = append(loaded, item)
 	}
 
@@ -1361,6 +1387,7 @@ type LoadedPlugin struct {
 
 	generation *Generation
 	resource   *pluginResource
+	circuits   orchestrator.ModelCircuitPolicy
 }
 
 // ResourceDir is the published UI directory, or empty when this row has no files loaded.

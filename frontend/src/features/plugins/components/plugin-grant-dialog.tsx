@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
+import { CIRCUIT_GRANT } from '../data/model-circuits';
 import type { Plugin, PluginUpgradePreview } from '../data/plugins';
 import type { PluginGrantMode } from '../hooks/use-plugin-grant-flow';
 import { resolvePluginTitle } from '../plugin-ui';
@@ -196,10 +197,10 @@ export function PluginGrantDialog({
                   id={inputID}
                   checked={selected.includes(permission)}
                   disabled={pending}
-                  danger={writePermission}
+                  danger={writePermission || permission === CIRCUIT_GRANT}
                   isNew={newPermissions.has(permission)}
                   onCheckedChange={(checked) => setSelected((current) => toggle(current, permission, checked))}
-                  details={groupDetails[permission]}
+                  details={permission === CIRCUIT_GRANT ? [t('plugins.circuit.grant')] : groupDetails[permission]}
                   label={Object.hasOwn(groupDetails, permission)
                     ? t(`plugins.groups.${permission}`) : permission}
                   hint={writePermission ? t('plugins.grant.writeAccess') : undefined}
@@ -240,7 +241,7 @@ export function PluginGrantDialog({
                 network.filter((rule) => selectedNetwork.includes(rule))
               )
             }
-            disabled={pending}
+            disabled={pending || (permissions.includes(CIRCUIT_GRANT) && !selected.includes(CIRCUIT_GRANT))}
           >
             {pending ? t('plugins.grant.pending') : t(CONFIRM_KEYS[mode])}
           </Button>

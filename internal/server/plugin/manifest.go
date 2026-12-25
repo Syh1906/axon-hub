@@ -58,6 +58,7 @@ type permissionGate struct {
 // pluginPermissionGates is the plugin permission vocabulary.
 // read_plugins and write_plugins are user scopes and are intentionally absent.
 var pluginPermissionGates = []permissionGate{
+	{name: GrantModelCircuit, open: true},
 	{name: GrantGroupSettings, open: true},
 	{name: GrantGroupSummary, open: true},
 	{name: GrantGroupColumns, open: true},
@@ -144,6 +145,9 @@ func ValidateManifest(manifest *objects.PluginManifest, axonhubVersion string) e
 		return err
 	}
 	if err := checkPermissions(manifest.Permissions); err != nil {
+		return err
+	}
+	if err := validateCircuitManifest(manifest); err != nil {
 		return err
 	}
 	if ui := manifest.UI; ui != nil {

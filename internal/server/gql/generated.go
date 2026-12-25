@@ -2138,6 +2138,14 @@ type ComplexityRoot struct {
 		Version          func(childComplexity int) int
 	}
 
+	PluginModelCircuit struct {
+		Failures     func(childComplexity int) int
+		Phase        func(childComplexity int) int
+		PrimaryModel func(childComplexity int) int
+		RequestModel func(childComplexity int) int
+		RetryAt      func(childComplexity int) int
+	}
+
 	PluginRuntimeStatus struct {
 		ID                      func(childComplexity int) int
 		Overloaded              func(childComplexity int) int
@@ -2517,6 +2525,7 @@ type ComplexityRoot struct {
 		PluginKv                        func(childComplexity int, namespace *string, key string) int
 		PluginMarket                    func(childComplexity int) int
 		PluginMarketCatalog             func(childComplexity int) int
+		PluginModelCircuits             func(childComplexity int, id objects.GUID) int
 		PluginRuntimeStatuses           func(childComplexity int) int
 		PluginUIEntries                 func(childComplexity int) int
 		Plugins                         func(childComplexity int) int
@@ -4197,6 +4206,7 @@ type QueryResolver interface {
 	APIKeyBudgetSummaries(ctx context.Context, ownerIDs []int, includeGroups bool) ([]*biz.BudgetView, error)
 	Plugins(ctx context.Context) ([]*plugin.InstalledPlugin, error)
 	PluginRuntimeStatuses(ctx context.Context) ([]*plugin.RuntimeStatusView, error)
+	PluginModelCircuits(ctx context.Context, id objects.GUID) ([]*orchestrator.ModelCircuitStatus, error)
 	PluginCountersArePerInstance(ctx context.Context) (bool, error)
 	PluginMarket(ctx context.Context) ([]*plugin.MarketEntry, error)
 	PluginMarketCatalog(ctx context.Context) (*plugin.MarketListing, error)
@@ -13633,6 +13643,37 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.complexity.PluginMarketEntry.Version(childComplexity), true
 
+	case "PluginModelCircuit.failures":
+		if e.complexity.PluginModelCircuit.Failures == nil {
+			break
+		}
+
+		return e.complexity.PluginModelCircuit.Failures(childComplexity), true
+	case "PluginModelCircuit.phase":
+		if e.complexity.PluginModelCircuit.Phase == nil {
+			break
+		}
+
+		return e.complexity.PluginModelCircuit.Phase(childComplexity), true
+	case "PluginModelCircuit.primaryModel":
+		if e.complexity.PluginModelCircuit.PrimaryModel == nil {
+			break
+		}
+
+		return e.complexity.PluginModelCircuit.PrimaryModel(childComplexity), true
+	case "PluginModelCircuit.requestModel":
+		if e.complexity.PluginModelCircuit.RequestModel == nil {
+			break
+		}
+
+		return e.complexity.PluginModelCircuit.RequestModel(childComplexity), true
+	case "PluginModelCircuit.retryAt":
+		if e.complexity.PluginModelCircuit.RetryAt == nil {
+			break
+		}
+
+		return e.complexity.PluginModelCircuit.RetryAt(childComplexity), true
+
 	case "PluginRuntimeStatus.id":
 		if e.complexity.PluginRuntimeStatus.ID == nil {
 			break
@@ -15541,6 +15582,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Query.PluginMarketCatalog(childComplexity), true
+	case "Query.pluginModelCircuits":
+		if e.complexity.Query.PluginModelCircuits == nil {
+			break
+		}
+
+		args, err := ec.field_Query_pluginModelCircuits_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.complexity.Query.PluginModelCircuits(childComplexity, args["id"].(objects.GUID)), true
 	case "Query.pluginRuntimeStatuses":
 		if e.complexity.Query.PluginRuntimeStatuses == nil {
 			break
@@ -25423,6 +25475,17 @@ func (ec *executionContext) field_Query_pluginKV_args(ctx context.Context, rawAr
 		return nil, err
 	}
 	args["key"] = arg1
+	return args, nil
+}
+
+func (ec *executionContext) field_Query_pluginModelCircuits_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "id", ec.unmarshalNID2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐGUID)
+	if err != nil {
+		return nil, err
+	}
+	args["id"] = arg0
 	return args, nil
 }
 
@@ -74354,6 +74417,151 @@ func (ec *executionContext) fieldContext_PluginMarketEntry_updateFrom(_ context.
 	return fc, nil
 }
 
+func (ec *executionContext) _PluginModelCircuit_requestModel(ctx context.Context, field graphql.CollectedField, obj *orchestrator.ModelCircuitStatus) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PluginModelCircuit_requestModel,
+		func(ctx context.Context) (any, error) {
+			return obj.RequestModel, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PluginModelCircuit_requestModel(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PluginModelCircuit",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PluginModelCircuit_primaryModel(ctx context.Context, field graphql.CollectedField, obj *orchestrator.ModelCircuitStatus) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PluginModelCircuit_primaryModel,
+		func(ctx context.Context) (any, error) {
+			return obj.PrimaryModel, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PluginModelCircuit_primaryModel(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PluginModelCircuit",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PluginModelCircuit_phase(ctx context.Context, field graphql.CollectedField, obj *orchestrator.ModelCircuitStatus) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PluginModelCircuit_phase,
+		func(ctx context.Context) (any, error) {
+			return obj.Phase, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PluginModelCircuit_phase(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PluginModelCircuit",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PluginModelCircuit_failures(ctx context.Context, field graphql.CollectedField, obj *orchestrator.ModelCircuitStatus) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PluginModelCircuit_failures,
+		func(ctx context.Context) (any, error) {
+			return obj.Failures, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PluginModelCircuit_failures(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PluginModelCircuit",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PluginModelCircuit_retryAt(ctx context.Context, field graphql.CollectedField, obj *orchestrator.ModelCircuitStatus) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PluginModelCircuit_retryAt,
+		func(ctx context.Context) (any, error) {
+			return obj.RetryAt, nil
+		},
+		nil,
+		ec.marshalOTime2ᚖtimeᚐTime,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_PluginModelCircuit_retryAt(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PluginModelCircuit",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Time does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _PluginRuntimeStatus_id(ctx context.Context, field graphql.CollectedField, obj *plugin.RuntimeStatusView) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -86692,6 +86900,59 @@ func (ec *executionContext) fieldContext_Query_pluginRuntimeStatuses(_ context.C
 			}
 			return nil, fmt.Errorf("no field named %q was found under type PluginRuntimeStatus", field.Name)
 		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Query_pluginModelCircuits(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Query_pluginModelCircuits,
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.resolvers.Query().PluginModelCircuits(ctx, fc.Args["id"].(objects.GUID))
+		},
+		nil,
+		ec.marshalNPluginModelCircuit2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋorchestratorᚐModelCircuitStatusᚄ,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Query_pluginModelCircuits(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Query",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "requestModel":
+				return ec.fieldContext_PluginModelCircuit_requestModel(ctx, field)
+			case "primaryModel":
+				return ec.fieldContext_PluginModelCircuit_primaryModel(ctx, field)
+			case "phase":
+				return ec.fieldContext_PluginModelCircuit_phase(ctx, field)
+			case "failures":
+				return ec.fieldContext_PluginModelCircuit_failures(ctx, field)
+			case "retryAt":
+				return ec.fieldContext_PluginModelCircuit_retryAt(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type PluginModelCircuit", field.Name)
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Query_pluginModelCircuits_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
 	}
 	return fc, nil
 }
@@ -161759,6 +162020,62 @@ func (ec *executionContext) _PluginMarketEntry(ctx context.Context, sel ast.Sele
 	return out
 }
 
+var pluginModelCircuitImplementors = []string{"PluginModelCircuit"}
+
+func (ec *executionContext) _PluginModelCircuit(ctx context.Context, sel ast.SelectionSet, obj *orchestrator.ModelCircuitStatus) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, pluginModelCircuitImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("PluginModelCircuit")
+		case "requestModel":
+			out.Values[i] = ec._PluginModelCircuit_requestModel(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "primaryModel":
+			out.Values[i] = ec._PluginModelCircuit_primaryModel(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "phase":
+			out.Values[i] = ec._PluginModelCircuit_phase(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "failures":
+			out.Values[i] = ec._PluginModelCircuit_failures(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "retryAt":
+			out.Values[i] = ec._PluginModelCircuit_retryAt(ctx, field, obj)
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
 var pluginRuntimeStatusImplementors = []string{"PluginRuntimeStatus"}
 
 func (ec *executionContext) _PluginRuntimeStatus(ctx context.Context, sel ast.SelectionSet, obj *plugin.RuntimeStatusView) graphql.Marshaler {
@@ -167501,6 +167818,28 @@ func (ec *executionContext) _Query(ctx context.Context, sel ast.SelectionSet) gr
 					}
 				}()
 				res = ec._Query_pluginRuntimeStatuses(ctx, field)
+				if res == graphql.Null {
+					atomic.AddUint32(&fs.Invalids, 1)
+				}
+				return res
+			}
+
+			rrm := func(ctx context.Context) graphql.Marshaler {
+				return ec.OperationContext.RootResolverMiddleware(ctx,
+					func(ctx context.Context) graphql.Marshaler { return innerFunc(ctx, out) })
+			}
+
+			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return rrm(innerCtx) })
+		case "pluginModelCircuits":
+			field := field
+
+			innerFunc := func(ctx context.Context, fs *graphql.FieldSet) (res graphql.Marshaler) {
+				defer func() {
+					if r := recover(); r != nil {
+						ec.Error(ctx, ec.Recover(ctx, r))
+					}
+				}()
+				res = ec._Query_pluginModelCircuits(ctx, field)
 				if res == graphql.Null {
 					atomic.AddUint32(&fs.Invalids, 1)
 				}
@@ -185614,6 +185953,60 @@ func (ec *executionContext) marshalNPluginMarketSource2ᚕgithubᚗcomᚋlooplj�
 	}
 
 	return ret
+}
+
+func (ec *executionContext) marshalNPluginModelCircuit2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋorchestratorᚐModelCircuitStatusᚄ(ctx context.Context, sel ast.SelectionSet, v []*orchestrator.ModelCircuitStatus) graphql.Marshaler {
+	ret := make(graphql.Array, len(v))
+	var wg sync.WaitGroup
+	isLen1 := len(v) == 1
+	if !isLen1 {
+		wg.Add(len(v))
+	}
+	for i := range v {
+		i := i
+		fc := &graphql.FieldContext{
+			Index:  &i,
+			Result: &v[i],
+		}
+		ctx := graphql.WithFieldContext(ctx, fc)
+		f := func(i int) {
+			defer func() {
+				if r := recover(); r != nil {
+					ec.Error(ctx, ec.Recover(ctx, r))
+					ret = nil
+				}
+			}()
+			if !isLen1 {
+				defer wg.Done()
+			}
+			ret[i] = ec.marshalNPluginModelCircuit2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋorchestratorᚐModelCircuitStatus(ctx, sel, v[i])
+		}
+		if isLen1 {
+			f(i)
+		} else {
+			go f(i)
+		}
+
+	}
+	wg.Wait()
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
+}
+
+func (ec *executionContext) marshalNPluginModelCircuit2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋorchestratorᚐModelCircuitStatus(ctx context.Context, sel ast.SelectionSet, v *orchestrator.ModelCircuitStatus) graphql.Marshaler {
+	if v == nil {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
+		}
+		return graphql.Null
+	}
+	return ec._PluginModelCircuit(ctx, sel, v)
 }
 
 func (ec *executionContext) marshalNPluginRuntimeStatus2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋpluginᚐRuntimeStatusViewᚄ(ctx context.Context, sel ast.SelectionSet, v []*plugin.RuntimeStatusView) graphql.Marshaler {

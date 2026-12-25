@@ -57,6 +57,9 @@ func ParsePackage(data []byte) (*Package, error) {
 		return nil, fmt.Errorf("invalid plugin manifest: %w", err)
 	}
 
+	if manifest.ID == tidegateID && len(contents.files) != 1 {
+		return nil, errors.New("Tidegate only accepts a declarative policy (manifest.json)")
+	}
 	var prog *pluginProgram
 	if contents.hasPluginJS() {
 		prog, err = compilePluginSources(contents)

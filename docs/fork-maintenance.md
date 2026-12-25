@@ -1,5 +1,13 @@
 # Fork 维护台账
 
+## rc1-fork.55 潮闸模型熔断（2026-12-25）
+
+本版沿用 `v1.0.0-rc1` 基线。从 fork.54 升级无需迁移数据库。宿主接入 [xxy985 贡献的 Tidegate](https://github.com/Syh1906/axon-hub-plugins/pull/1)，插件包由独立市场发布。回退到 fork.54 前先备份规则、停用并删除潮闸插件。
+
+- 同步上游时核对[插件加载与授权](../internal/server/plugin/model_circuits.go)和[市场版本筛选](../internal/server/plugin/market.go)。运行 [TestTidegateLifecycle](../internal/server/plugin/model_circuits_test.go)，确认安装后默认停用，只有站点所有者可修改规则，等效配置和兼容升级保留冷却状态。
+- 核对[请求编排](../internal/server/orchestrator/tidegate_adapter.go)与宿主选路、重试和流式结算的顺序。运行 [TestTidegate 系列测试](../internal/server/orchestrator/tidegate_guard_test.go)，确认只使用已有候选，主模型分别计数，冷却结束只允许一次并发试探，本地跳过不会覆盖上游结果。
+- 在[插件详情](../frontend/src/features/plugins/components/plugin-detail-sheet.tsx)核对旧配置导入、保存回读、取消和停用。状态只展示当前进程的计数与冷却时间，旧配置中的 `stateDir` 不会传给宿主。
+
 ## rc1-fork.54 分组用量摘要查询与金额精度（2026-12-25）
 
 本版沿用 `v1.0.0-rc1` 基线，提供 Linux amd64、arm64 镜像和固定摘要清单 `release.json`。从 fork.53 升级无需数据库迁移、插件升级或新增配置。回退时可切回 fork.53 镜像。
