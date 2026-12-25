@@ -1,5 +1,15 @@
 # Fork 维护台账
 
+## rc1-fork.57 潮闸重试选路和旧配置导入（2026-12-25）
+
+本版沿用 `v1.0.0-rc1` 基线。从 fork.56 升级无需数据库迁移。回退前备份规则并停用潮闸。
+
+- 核对[潮闸市场要求](zh/development/plugins.md#潮闸模型熔断)。运行 [TestTidegateLifecycle](../internal/server/plugin/model_circuits_test.go) 和 [TestMarketSources](../internal/server/plugin/market_test.go)，确认潮闸与分组列表各自匹配所需能力，插件授权范围不变。
+- 运行 [TestTidegateSkipUnavailablePrimariesOnRetry 和 TestTidegateCooldownDuringRetryDelay](../internal/server/orchestrator/tidegate_guard_test.go)，核对请求期间进入冷却或已有试探请求的主模型不占用切换次数，也不增加渠道选中次数。没有可用候选时保留上游错误。
+- 运行 [TestPipeline_RetryDelayCancellation](../llm/pipeline/pipeline_retry_test.go)，核对潮闸分级切换在等待后选路，普通重试顺序保持不变。
+- 运行 [TestTidegateBudgetStopBeforeRetryDelay 和 TestTidegateDispatchBudgetError](../internal/server/orchestrator/tidegate_guard_test.go)，核对本地预算和记账拒绝不计入熔断。全局拒绝立即返回，只拒绝当前候选时仍可切换。
+- 运行[旧配置导入和回读测试](../frontend/src/features/plugins/model-circuits.test.mjs)，核对 `stateDir: null` 和字段名大小写兼容性。
+
 ## rc1-fork.56 密钥分组列表插件列与快捷编辑（2026-12-25）
 
 [精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.56)从 `aef4fc932` 发布。[分支测试](https://github.com/Syh1906/axon-hub/actions/runs/51711132925)和[发布流程](https://github.com/Syh1906/axon-hub/actions/runs/51712198262)通过。Linux amd64 和 arm64 共用镜像摘要 `sha256:2fd5226be52c3430db2400830821a525f56ef427ab3bb08ed95711372fc2987b`。

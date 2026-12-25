@@ -108,6 +108,12 @@ func WithRetry(maxChannelRetries, maxSameChannelRetries int, retryDelay time.Dur
 	}
 }
 
+// WithRetryDelayBeforeSwitch lets NextChannel check live availability after
+// the retry delay. Same-channel retries keep their usual timing.
+func WithRetryDelayBeforeSwitch() Option {
+	return func(p *pipeline) { p.delayBeforeSwitch = true }
+}
+
 // WithRetriesDisabled marks the pipeline as running with the global retry policy
 // switched off. A channel-level override only adjusts the retry count while the
 // policy is enabled; it must not switch retries back on.
@@ -218,6 +224,7 @@ type pipeline struct {
 	maxSameChannelRetries   int
 	retriesDisabled         bool
 	retryDelay              time.Duration
+	delayBeforeSwitch       bool
 	emptyResponseDetection  bool
 	inboundFormat           llm.APIFormat
 	streamFirstEventTimeout time.Duration
@@ -533,21 +540,23 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 		}
 
 		// 2. If same-channel retry not possible/exhausted, try channel switching
-		if !canRetry {
-			if retryable, ok := p.Outbound.(Retryable); ok {
-				if channelSwitches < p.maxChannelRetries && retryable.HasMoreChannels() {
-					if err := retryable.NextChannel(ctx); err == nil {
-						channelSwitches++
-						sameChannelRetries = 0 // Reset same-channel attempts for new channel
-						canRetry = true
+		waitBeforeSwitch := !canRetry && p.delayBeforeSwitch
+		if !canRetry && channelSwitches < p.maxChannelRetries {
+			if retryable, ok := p.Outbound.(Retryable); ok && retryable.HasMoreChannels() {
+				if waitBeforeSwitch && !p.waitForRetry(ctx) {
+					return nil, lastErr
+				}
+				if err := retryable.NextChannel(ctx); err == nil {
+					channelSwitches++
+					sameChannelRetries = 0 // Reset same-channel attempts for new channel
+					canRetry = true
 
-						slog.DebugContext(ctx, "switched to next channel",
-							slog.Int("channel_switch_attempt", channelSwitches),
-							slog.Int("max_channel_retries", p.maxChannelRetries),
-						)
-					} else {
-						slog.WarnContext(ctx, "failed to switch to next channel", p.logError(err))
-					}
+					slog.DebugContext(ctx, "switched to next channel",
+						slog.Int("channel_switch_attempt", channelSwitches),
+						slog.Int("max_channel_retries", p.maxChannelRetries),
+					)
+				} else {
+					slog.WarnContext(ctx, "failed to switch to next channel", p.logError(err))
 				}
 			}
 		}
@@ -566,17 +575,8 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 			break
 		}
 
-		// Add retry delay if configured
-		if p.retryDelay > 0 {
-			timer := time.NewTimer(p.retryDelay)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				if !timer.Stop() {
-					<-timer.C
-				}
-				return nil, lastErr
-			}
+		if !waitBeforeSwitch && !p.waitForRetry(ctx) {
+			return nil, lastErr
 		}
 
 		slog.WarnContext(ctx, "request process failed, retrying...",
@@ -587,6 +587,20 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 	}
 
 	return nil, lastErr
+}
+
+func (p *pipeline) waitForRetry(ctx context.Context) bool {
+	if p.retryDelay <= 0 {
+		return true
+	}
+	timer := time.NewTimer(p.retryDelay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 func (p *pipeline) processRequest(ctx context.Context, request *llm.Request) (_ *Result, resultErr error) {

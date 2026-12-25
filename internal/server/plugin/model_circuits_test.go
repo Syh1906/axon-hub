@@ -54,15 +54,16 @@ func TestTidegateLifecycle(t *testing.T) {
 		require.Empty(t, parsed.offers)
 	}
 	rejected()
-	requirements := map[string]any{"axonhubVersion": "^1.0.0", "capabilities": []string{GrantModelCircuit}}
+	const capability = "model_circuit_breaker_v2"
+	requirements := map[string]any{"axonhubVersion": "^1.0.0", "capabilities": []string{capability}}
 	version["requires"] = requirements
 	rejected()
 	delete(version, "axonhubVersion")
-	for _, invalid := range [][]string{{}, {"other"}, {GrantModelCircuit, GrantModelCircuit}} {
+	for _, invalid := range [][]string{{}, {"other"}, {GrantModelCircuit}, {GrantGroupList}, {capability, capability}} {
 		requirements["capabilities"] = invalid
 		rejected()
 	}
-	requirements["capabilities"] = []string{GrantModelCircuit}
+	requirements["capabilities"] = []string{capability}
 	m, _, _ := newMarket(t, map[string]marketRoute{
 		"/Syh1906/axon-hub-plugins/main/registry.json": {body: index()},
 		path: {body: archive},

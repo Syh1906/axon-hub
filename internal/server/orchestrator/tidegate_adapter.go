@@ -55,8 +55,7 @@ func (w *tgOutbound) alternatives(ctx context.Context, req *llm.Request, r *tgRo
 		return cmp.Compare(a.tierPreference, b.tierPreference)
 	})
 
-	// Reserve only the first primary. Later choices recheck their gate when
-	// actually dispatched, so one request never holds two half-open probes.
+	// 首选之外的主模型在切换时才申请试探，避免同一请求占用多个试探机会。
 	var result []*ChannelModelsCandidate
 	var earliest time.Time
 	for _, c := range ordered {
@@ -81,14 +80,13 @@ func (w *tgOutbound) alternatives(ctx context.Context, req *llm.Request, r *tgRo
 			}
 			continue
 		}
-		ticket := g.enter(ctx)
+		ticket := w.enterPrimary(ctx, model, g)
 		if ticket.phase == tgBypass {
 			if earliest.IsZero() || ticket.until.Before(earliest) {
 				earliest = ticket.until
 			}
 			continue
 		}
-		w.gate, w.ticket, w.gateModel, w.active = g, ticket, model, true
 		result = append(result, c)
 	}
 	if len(result) == 0 {
@@ -174,6 +172,21 @@ func (p *tgCandidateSelector) OnInboundLlmRequest(ctx context.Context, req *llm.
 	return prepared, err
 }
 
+func (p *tgCandidateSelector) OnOutboundRawError(ctx context.Context, err error) {
+	p.Middleware.OnOutboundRawError(ctx, err)
+	w := p.out
+	if w.route == nil {
+		return
+	}
+	// 发往上游前的记账失败也会被转换成 HTTP 503。转换前识别本地拒绝，保留此前的主模型结果。
+	if denied, ok := errors.AsType[*biz.BudgetDenied](err); ok {
+		w.onPrimary = false
+		if !denied.CandidateOnly && w.state.BudgetStop == nil {
+			w.state.BudgetStop = err
+		}
+	}
+}
+
 func (p *tgPipe) ProcessPrepared(ctx context.Context, req *llm.Request, opts ...pipeline.Option) (*pipeline.Result, error) {
 	w := p.out
 	s := w.state
@@ -198,6 +211,7 @@ func (p *tgPipe) ProcessPrepared(ctx context.Context, req *llm.Request, opts ...
 		w.active = w.ticket.phase != tgBypass
 	}
 	if w.splitModels() {
+		opts = append(opts, pipeline.WithRetryDelayBeforeSwitch())
 		var routeErr error
 		s.ChannelModelsCandidates, routeErr = w.alternatives(ctx, req, r)
 		if routeErr != nil {
@@ -234,11 +248,43 @@ func (w *tgOutbound) SameChannelRetryLimit() (int, bool) {
 	return w.PersistentOutboundTransformer.SameChannelRetryLimit()
 }
 
+func (w *tgOutbound) HasMoreChannels() bool {
+	// 分层重试在切换前等待。全局预算已拒绝请求时，直接返回原错误。
+	if w.splitModels() && w.state.BudgetStop != nil {
+		return false
+	}
+	return w.PersistentOutboundTransformer.HasMoreChannels()
+}
+
 // 分层和试探模式下，同一渠道的多个模型可能隔着其他渠道被选中。
 // 每次重用渠道前，按该渠道上次尝试的状态执行宿主的重试检查。
 type tgChannelAttempt struct {
 	channel *biz.Channel
 	perf    *biz.PerformanceRecord
+}
+
+func (w *tgOutbound) enterPrimary(ctx context.Context, model string, gate *tgCircuit) tgTicket {
+	ticket := gate.enter(ctx)
+	if ticket.phase != tgBypass {
+		w.gate, w.ticket, w.gateModel = gate, ticket, model
+		w.active, w.onPrimary, w.lastPrimaryErr = true, false, nil
+	}
+	return ticket
+}
+
+// 首次选路后，其他请求可能触发冷却或占用试探。宿主一旦切换就会计数并消耗重试次数。
+func (w *tgOutbound) skipUnavailablePrimaries(ctx context.Context, next int) {
+	s := w.state
+	i := next
+	for i < len(s.ChannelModelsCandidates) {
+		model := s.ChannelModelsCandidates[i].Models[0].ActualModel
+		gate := w.route.gates[model]
+		if gate == nil || w.enterPrimary(ctx, model, gate).phase != tgBypass {
+			break
+		}
+		i++
+	}
+	s.ChannelModelsCandidates = slices.Delete(s.ChannelModelsCandidates, next, i)
 }
 
 func (w *tgOutbound) NextChannel(ctx context.Context) error {
@@ -256,8 +302,13 @@ func (w *tgOutbound) NextChannel(ctx context.Context) error {
 	}
 	w.attempts[current.ID] = attempt
 
+	w.finishPreviousPrimary(ctx)
 	next := s.CurrentCandidateIndex + 1
 	for next < len(s.ChannelModelsCandidates) {
+		w.skipUnavailablePrimaries(ctx, next)
+		if next == len(s.ChannelModelsCandidates) {
+			return errSkipCandidateByCircuitBreaker
+		}
 		candidate := s.ChannelModelsCandidates[next]
 		id := candidate.Channel.ID
 		previous, retried := w.attempts[id]
@@ -278,6 +329,7 @@ func (w *tgOutbound) NextChannel(ctx context.Context) error {
 		if err == nil {
 			break
 		}
+		w.finish(ctx, tgNeutral, nil)
 		if !errors.Is(err, errChannelUnavailableForRetry) {
 			return err
 		}
@@ -330,12 +382,10 @@ func (w *tgOutbound) TransformRequest(ctx context.Context, req *llm.Request) (*h
 		return nil, err
 	}
 	if gate := w.route.gates[selected]; gate != nil && !w.active {
-		ticket := gate.enter(ctx)
+		ticket := w.enterPrimary(ctx, selected, gate)
 		if ticket.phase == tgBypass {
 			return nil, w.skipOpenPrimary(ticket)
 		}
-		w.gate, w.ticket, w.gateModel = gate, ticket, selected
-		w.active, w.lastPrimaryErr = true, nil
 	}
 	w.onPrimary = w.active
 	return raw, nil

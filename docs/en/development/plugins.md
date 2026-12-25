@@ -589,7 +589,9 @@ This source only accepts release assets from its repository that match the plugi
 
 ### Tidegate model circuit breaker
 
-Starting with `v1.0.0-rc1-fork.55`, the host accepts `apply_model_circuit_breaker` as the sole permission for `syh1906.tidegate`. The package declares its settings and permission. The host handles routing and rejects packages containing scripts, pages, or outbound rules. Each Tidegate version in the market index uses `requires.axonhubVersion` and `requires.capabilities: ["apply_model_circuit_breaker"]`. Omitting the top-level `axonhubVersion` lets older hosts skip the version.
+Starting with `v1.0.0-rc1-fork.57`, the market can list `syh1906.tidegate`. Each version in the index uses `requires.axonhubVersion` and `requires.capabilities: ["model_circuit_breaker_v2"]` and omits the top-level `axonhubVersion`. Hosts running fork.55 or fork.56 support the permission but lack the retry fix, so they skip this version.
+
+Tidegate requests only `apply_model_circuit_breaker`. The package declares its settings and permission. The host handles routing and rejects packages containing scripts, pages, or outbound rules.
 
 After installation, the site owner can add rules or import a legacy JSON file in the plugin details, save the settings, and grant permission to enable the plugin. Rules use only authorized candidates and respect the host's retry budget. Users with `read_plugins` can query `pluginModelCircuits(id: ID!)` for each primary model's status in the current process. API keys on the same request model share its counters. Restarting the process or disabling the plugin clears runtime state and preserves the saved rules. Import ignores `stateDir` and any cooldowns on disk.
 

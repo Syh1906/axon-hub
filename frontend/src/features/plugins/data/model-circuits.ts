@@ -4,18 +4,35 @@ import type { Plugin } from './plugins';
 export const CIRCUIT_GRANT = 'apply_model_circuit_breaker';
 export const parameters = ['windowSeconds', 'threshold', 'cooldownMinutes'] as const;
 export const laneFields = ['apiKeyId', 'primaryChannelId', 'fallbackChannelId'] as const;
+
+// 旧插件和宿主都按字段名忽略大小写。只转换已声明的字段，模型名等值保持原样。
+function circuitObject<T extends z.ZodObject>(schema: T) {
+  const names = new Map(Object.keys(schema.shape).map((key) => [key.toLowerCase(), key]));
+  return z.preprocess((value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const result: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      const name = names.get(key.toLowerCase());
+      // 未知字段或同名字段的多种拼写交给严格校验，避免静默覆盖。
+      if (!name || Object.hasOwn(result, name)) return value;
+      result[name] = item;
+    }
+    return result;
+  }, schema);
+}
+
 const id = z.number().int().positive();
-const lane = z.object({ apiKeyId: id, primaryChannelId: id, fallbackChannelId: id }).strict();
+const lane = circuitObject(z.object({ apiKeyId: id, primaryChannelId: id, fallbackChannelId: id }).strict());
 const model = z.string().trim().min(1);
-const route = z.object({
+const route = circuitObject(z.object({
   model,
   primary: z.array(model).min(1),
   fallback: z.array(model).nullish().transform((value) => value ?? []),
   nativeRetries: z.boolean().nullish().transform((value) => value ?? false),
   lanes: z.array(lane).min(1),
-}).strict();
+}).strict());
 const routes = z.array(route).min(1);
-const legacy = z.object({ stateDir: z.string().optional(), routes }).strict();
+const legacy = circuitObject(z.object({ stateDir: z.string().nullish(), routes }).strict());
 
 export type CircuitRoute = z.infer<typeof route>;
 export type CircuitLane = z.infer<typeof lane>;

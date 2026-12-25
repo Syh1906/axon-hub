@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -695,12 +696,12 @@ func tgRoutingFixture(t *testing.T, exec pipeline.Executor) (context.Context, *C
 type tgSwitchExecutor struct {
 	sequenceExecutor
 
-	beforeFailure func()
+	beforeFailure func(model string)
 }
 
 func (e *tgSwitchExecutor) Do(ctx context.Context, request *httpclient.Request) (*httpclient.Response, error) {
 	if e.stepIdx == 0 && e.beforeFailure != nil {
-		e.beforeFailure()
+		e.beforeFailure(gjson.GetBytes(request.Body, "model").String())
 	}
 	return e.sequenceExecutor.Do(ctx, request)
 }
@@ -720,7 +721,7 @@ func TestTidegateSplitChannelRetry(t *testing.T) {
 				proc.channelSelector = &staticChannelSelector{candidates: []*ChannelModelsCandidate{first}}
 			}
 			if test.disable {
-				exec.beforeFailure = func() {
+				exec.beforeFailure = func(string) {
 					ent.FromContext(ctx).Channel.UpdateOneID(first.Channel.ID).SetStatus(channel.StatusDisabled).SaveX(ctx)
 				}
 			}
@@ -746,6 +747,193 @@ func TestTidegateSplitChannelRetry(t *testing.T) {
 	}
 }
 
+func TestTidegateSkipUnavailablePrimariesOnRetry(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		switches        int
+		probe, noBackup bool
+	}{
+		{name: "cooldown", switches: 1},
+		{name: "probe in use", switches: 1, probe: true},
+		{name: "three primaries unavailable", switches: 3},
+		{name: "no backup", switches: 1, noBackup: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			exec := &tgSwitchExecutor{}
+			ctx, proc, first, backup, _ := tgRoutingFixture(t, exec)
+			policy := proc.SystemService.RetryPolicyOrDefault(ctx)
+			policy.MaxChannelRetries = test.switches
+			require.NoError(t, proc.SystemService.SetRetryPolicy(ctx, policy))
+			route := *proc.Plugins.Hooks.(tgProvider).routes["gpt-6-luna"]
+			if test.switches == 3 {
+				route.Primary = append(route.Primary, "mapped-third", "mapped-fourth")
+			}
+			for _, model := range route.Primary[1:] {
+				first.Models = append(first.Models, biz.ChannelModelEntry{RequestModel: route.Model, ActualModel: model})
+			}
+			if test.noBackup {
+				proc.channelSelector = &staticChannelSelector{candidates: []*ChannelModelsCandidate{first}}
+			}
+			gates := tgInstallRoute(t, proc, route)[route.Model].gates
+			// 首发模型随机选取。等它发出请求后，再改变其余主模型的状态。
+			exec.beforeFailure = func(sent string) {
+				for _, model := range route.Primary {
+					if model == sent {
+						continue
+					}
+					gate := gates[model]
+					for range tgThreshold {
+						gate.settle(ctx, gate.enter(ctx), tgFailure, http.StatusServiceUnavailable)
+					}
+					if test.probe {
+						gate.now = func() time.Time { return gate.until }
+						require.Equal(t, tgProbe, gate.enter(ctx).phase)
+					}
+				}
+			}
+			exec.steps = []executorStep{
+				{err: &httpclient.Error{StatusCode: 503, Body: []byte(`{"error":{"type":"server_error","message":"busy"}}`)}},
+				{resp: &httpclient.Response{StatusCode: 200, Headers: http.Header{"Content-Type": {"application/json"}}, Body: []byte(`{"id":"resp_ok","object":"response","status":"completed","model":"gpt-6-luna","output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}`)}},
+			}
+			_, err := proc.Process(ctx, &httpclient.Request{Method: "POST", Body: []byte(`{"model":"gpt-6-luna","input":"hi"}`)})
+			if test.noBackup {
+				require.Equal(t, http.StatusServiceUnavailable, ExtractStatusCodeFromError(err))
+				require.Len(t, exec.requests, 1)
+			} else {
+				require.NoError(t, err)
+				require.Len(t, exec.requests, 2)
+				require.Equal(t, route.Fallback[0], gjson.GetBytes(exec.requests[1].Body, "model").String())
+			}
+			sent := gjson.GetBytes(exec.requests[0].Body, "model").String()
+			require.Equal(t, 1, gates[sent].snapshot().Failures)
+			for _, model := range route.Primary {
+				if model != sent {
+					require.Equal(t, test.probe, gates[model].probing)
+				}
+			}
+			primaryCount, err := proc.ChannelService.GetChannelMetrics(ctx, first.Channel.ID)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, primaryCount.RequestCount)
+			backupCount, err := proc.ChannelService.GetChannelMetrics(ctx, backup.Channel.ID)
+			require.NoError(t, err)
+			require.EqualValues(t, len(exec.requests)-1, backupCount.RequestCount)
+		})
+	}
+}
+
+func tgDelayedRetryFixture(t *testing.T, exec pipeline.Executor) (*tgPipe, *llm.Request) {
+	t.Helper()
+	now := time.Now()
+	route := tgFixture(t, 101, &now)[tgDualTarget]
+	front := tgFixtureCandidate(t, 201, tgDualA, tgDualB)
+	base := tgFixtureCandidate(t, 202, tgDualPaid)
+	base.Priority = 1
+	inbound := openai.NewInboundTransformer()
+	req, err := inbound.TransformRequest(t.Context(), buildTestRequest(tgDualTarget, "ping", false))
+	require.NoError(t, err)
+	state := &PersistenceState{
+		OriginalModel: tgDualTarget, LlmRequest: req,
+		ChannelModelsCandidates: []*ChannelModelsCandidate{front, base},
+	}
+	out := &tgOutbound{PersistentOutboundTransformer: &PersistentOutboundTransformer{state: state}, route: route}
+	selector := &tgCandidateSelector{Middleware: &pipeline.DummyMiddleware{}, out: out}
+	pipe := pipeline.NewFactory(exec).Pipeline(inbound, out, pipeline.WithMiddlewares(selector), pipeline.WithRetry(1, 0, time.Second))
+	return &tgPipe{pipe, out}, req
+}
+
+func TestTidegateCooldownDuringRetryDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		start := time.Now()
+		exec := &tgSwitchExecutor{}
+		pipe, req := tgDelayedRetryFixture(t, exec)
+		route := pipe.out.route
+		exec.beforeFailure = func(sent string) {
+			for _, model := range route.Primary {
+				if model == sent {
+					continue
+				}
+				gate := route.gates[model]
+				time.AfterFunc(time.Second/2, func() {
+					for range tgThreshold {
+						gate.settle(ctx, gate.enter(ctx), tgFailure, http.StatusServiceUnavailable)
+					}
+				})
+			}
+		}
+		exec.steps = []executorStep{
+			{err: &httpclient.Error{StatusCode: 503}},
+			{resp: &httpclient.Response{StatusCode: 200, Body: buildMockOpenAIResponse("retry", tgDualPaid, "ok", 1, 2)}},
+		}
+		_, err := pipe.ProcessPrepared(ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, time.Second, time.Since(start))
+		require.Len(t, exec.requests, 2)
+		require.Equal(t, tgDualPaid, gjson.GetBytes(exec.requests[1].Body, "model").String())
+	})
+}
+
+func TestTidegateBudgetStopBeforeRetryDelay(t *testing.T) {
+	for _, candidateOnly := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			exec := &mockExecutor{response: &httpclient.Response{
+				StatusCode: 200, Body: buildMockOpenAIResponse("retry", tgDualTarget, "ok", 1, 2),
+			}}
+			pipe, req := tgDelayedRetryFixture(t, exec)
+			denied := &biz.BudgetDenied{Reason: "insufficient_budget", CandidateOnly: candidateOnly}
+			admission := pipeline.OnRawRequest("budget-admission", func(_ context.Context, raw *httpclient.Request) (*httpclient.Request, error) {
+				if pipe.out.state.CurrentCandidateIndex != 0 {
+					return raw, nil
+				}
+				if !candidateOnly {
+					pipe.out.state.BudgetStop = denied
+				}
+				return nil, denied
+			})
+			start := time.Now()
+			_, err := pipe.ProcessPrepared(t.Context(), req, pipeline.WithMiddlewares(admission))
+			if candidateOnly {
+				require.NoError(t, err)
+				require.Equal(t, time.Second, time.Since(start))
+				require.EqualValues(t, 1, exec.requestCalls.Load())
+				return
+			}
+			require.ErrorIs(t, err, denied)
+			require.Zero(t, time.Since(start))
+			require.Zero(t, exec.requestCalls.Load())
+		})
+	}
+}
+
+func TestTidegateDispatchBudgetError(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		for _, candidateOnly := range []bool{false, true} {
+			synctest.Test(t, func(t *testing.T) {
+				denied := &biz.BudgetDenied{Reason: "accounting_unavailable"}
+				if candidateOnly {
+					denied = &biz.BudgetDenied{Reason: "pricing_unavailable", CandidateOnly: true}
+				}
+				exec := &mockExecutor{err: denied}
+				pipe, req := tgDelayedRetryFixture(t, exec)
+				req.Stream = &stream
+				start := time.Now()
+				_, err := pipe.ProcessPrepared(t.Context(), req)
+				require.Equal(t, http.StatusServiceUnavailable, ExtractStatusCodeFromError(err))
+				for _, model := range pipe.out.route.Primary {
+					require.Zero(t, pipe.out.route.gates[model].snapshot().Failures)
+				}
+				if candidateOnly {
+					require.Equal(t, time.Second, time.Since(start))
+					require.EqualValues(t, 2, exec.requestCalls.Load())
+				} else {
+					require.Zero(t, time.Since(start))
+					require.EqualValues(t, 1, exec.requestCalls.Load())
+				}
+			})
+		}
+	}
+}
+
 // 不同档位的候选可能让请求在尝试备用渠道之后回到原渠道。
 func TestTidegateReturnToChannel(t *testing.T) {
 	for _, change := range []string{"disable channel", "disable credential"} {
@@ -766,9 +954,12 @@ func TestTidegateReturnToChannel(t *testing.T) {
 			require.NoError(t, w.NextChannel(ctx))
 			require.Same(t, backup, s.CurrentCandidate)
 			if change == "disable channel" {
+				probe := w.route.gates["mapped-second"]
+				probe.until = time.Now().Add(-time.Minute)
 				client.Channel.UpdateOneID(first.Channel.ID).SetStatus(channel.StatusDisabled).SaveX(ctx)
 				require.ErrorIs(t, w.NextChannel(ctx), errChannelUnavailableForRetry)
 				require.Same(t, backup, s.CurrentCandidate)
+				require.Equal(t, "ready", probe.snapshot().Phase)
 				return
 			}
 			client.Channel.UpdateOneID(first.Channel.ID).SetDisabledAPIKeys([]objects.DisabledAPIKey{{Key: "fixture-old"}}).SaveX(ctx)

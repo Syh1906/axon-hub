@@ -37,6 +37,9 @@ const (
 	Syh1906MarketIndexURL = "https://raw.githubusercontent.com/Syh1906/axon-hub-plugins/main/registry.json"
 	marketIDPrefix        = "syh1906."
 
+	// fork.55 和 fork.56 已能授权熔断，但尚未修复重试选路。市场按宿主能力筛选版本。
+	tidegateMarketCapability = "model_circuit_breaker_v2"
+
 	marketIndexMaxBytes = 1 << 20
 	marketIndexTTL      = 5 * time.Minute
 	marketFetchTimeout  = 15 * time.Second
@@ -535,7 +538,7 @@ func decodeMarketVersion(raw json.RawMessage, id string) (marketVersion, *semver
 	if id == tidegateID || (strings.HasPrefix(id, marketIDPrefix) && len(item.Requires) != 0) {
 		capability := GrantGroupList
 		if id == tidegateID {
-			capability = GrantModelCircuit
+			capability = tidegateMarketCapability
 		}
 		var required struct {
 			AxonhubVersion string   `json:"axonhubVersion"`

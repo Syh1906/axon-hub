@@ -589,7 +589,9 @@ Owner 启用插件时，授予的是 `permissions` 的子集和 `network` 的子
 
 ### 潮闸模型熔断
 
-从 `v1.0.0-rc1-fork.55` 起，宿主支持 `syh1906.tidegate` 单独申请 `apply_model_circuit_breaker`。该包只声明配置和权限，由宿主执行选路。它不能附带脚本、页面或出站规则。市场索引在该插件的每个版本中使用 `requires.axonhubVersion` 和 `requires.capabilities: ["apply_model_circuit_breaker"]`，省略顶层 `axonhubVersion`，让旧宿主跳过该版本。
+从 `v1.0.0-rc1-fork.57` 起，插件市场可显示 `syh1906.tidegate`。索引在每个版本中使用 `requires.axonhubVersion` 和 `requires.capabilities: ["model_circuit_breaker_v2"]`，省略顶层 `axonhubVersion`。fork.55 和 fork.56 已支持熔断权限，但缺少重试修复，会跳过该版本。
+
+潮闸只申请 `apply_model_circuit_breaker`。该包只声明配置和权限，由宿主执行选路。它不能附带脚本、页面或出站规则。
 
 安装后由站点所有者在插件详情中添加模型规则，或导入旧版 JSON，保存后授权启用。规则仅作用于已获准的模型和渠道，沿用宿主的重试预算。使用 `read_plugins` 可通过 `pluginModelCircuits(id: ID!)` 查看当前进程中各主模型的状态。同一请求模型下的各密钥共享计数。重启或停用会清空运行状态，已保存的规则仍保留。导入时忽略 `stateDir` 和磁盘上的冷却记录。
 

@@ -484,7 +484,7 @@ func TestMarketSources(t *testing.T) {
 		check("1.0.0")
 		delete(item, "axonhubVersion")
 		check("1.1.0")
-		for _, capabilities := range [][]string{{}, {"unknown"}, {GrantGroupList, "unknown"}, {GrantModelCircuit}} {
+		for _, capabilities := range [][]string{{}, {"unknown"}, {GrantGroupList, "unknown"}, {GrantModelCircuit}, {"model_circuit_breaker_v2"}} {
 			required["capabilities"] = capabilities
 			check("1.0.0")
 		}

@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
@@ -477,6 +479,39 @@ func TestPipeline_Process_RetryLogic(t *testing.T) {
 		require.Nil(t, res)
 		require.Equal(t, 4, execCalls)
 	})
+}
+
+func TestPipeline_RetryDelayCancellation(t *testing.T) {
+	for _, test := range []struct {
+		options      []Option
+		wantSwitches int
+	}{
+		{wantSwitches: 1},
+		{options: []Option{WithRetryDelayBeforeSwitch()}, wantSwitches: 0},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			upstreamErr := errors.New("upstream unavailable")
+			calls, switches := 0, 0
+			executor := &mockExecutor{do: func(context.Context, *httpclient.Request) (*httpclient.Response, error) {
+				calls++
+				return nil, upstreamErr
+			}}
+			outbound := &mockOutbound{
+				hasMoreChannels: func() bool { return true },
+				nextChannel: func(context.Context) error {
+					switches++
+					return nil
+				},
+			}
+			p := NewFactory(executor).Pipeline(&mockInbound{}, outbound, append(test.options, WithRetry(1, 0, 2*time.Second))...)
+			_, err := p.Process(ctx, &httpclient.Request{})
+			require.ErrorIs(t, err, upstreamErr)
+			require.Equal(t, 1, calls)
+			require.Equal(t, test.wantSwitches, switches)
+		})
+	}
 }
 
 func TestPipeline_Process_RetryPreservesOriginalStreamIntent(t *testing.T) {
