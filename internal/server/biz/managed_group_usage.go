@@ -102,16 +102,18 @@ type groupBillingRange struct {
 
 // 月度摘要只读取日榜的分组合计。指针用于区分缺失字段和明确的零值。
 type groupBillingDay struct {
-	RangeStart, RangeEnd   time.Time
-	Timezone, CurrencyCode string
-	GroupCosts             map[int]decimal.Decimal
-	Entries                []struct {
-		ID      objects.GUID
+	RangeStart   time.Time               `json:"rangeStart"`
+	RangeEnd     time.Time               `json:"rangeEnd"`
+	Timezone     string                  `json:"timezone"`
+	CurrencyCode string                  `json:"currencyCode"`
+	GroupCosts   map[int]decimal.Decimal `json:"groupCosts"`
+	Entries      []struct {
+		ID      objects.GUID `json:"id"`
 		Metrics struct {
-			TotalCost            *float64
-			UnpricedRequestCount *int
-		}
-	}
+			TotalCost            *float64 `json:"totalCost"`
+			UnpricedRequestCount *int     `json:"unpricedRequestCount"`
+		} `json:"metrics"`
+	} `json:"entries"`
 }
 
 func (d *groupBillingDay) decode(payload []byte, start time.Time, currency string) bool {
