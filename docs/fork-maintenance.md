@@ -2,6 +2,8 @@
 
 ## rc1-fork.57 潮闸重试选路和旧配置导入（2026-12-25）
 
+[精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.57)从 `5fc896390` 发布。[分支测试](https://github.com/Syh1906/axon-hub/actions/runs/51718049595)和[发布流程](https://github.com/Syh1906/axon-hub/actions/runs/51719268495)通过，镜像已连接临时 PostgreSQL 完成启动和版本检查。唯一附件 `release.json` 中的镜像摘要与 GHCR 上的 Linux amd64 和 arm64 多架构清单一致，为 `sha256:c6ccb21db2526c48943f4d55235f98ce2d931919753d77333553c1b8106ed818`。
+
 本版沿用 `v1.0.0-rc1` 基线。从 fork.56 升级无需数据库迁移。回退前备份规则并停用潮闸。
 
 - 核对[潮闸市场要求](zh/development/plugins.md#潮闸模型熔断)。运行 [TestTidegateLifecycle](../internal/server/plugin/model_circuits_test.go) 和 [TestMarketSources](../internal/server/plugin/market_test.go)，确认潮闸与分组列表各自匹配所需能力，插件授权范围不变。
@@ -1907,7 +1909,7 @@ fork 改动，由用户决定。
 
 ### GitHub 独立发布与两层上游追溯
 
-- 最新正式版及双机更新见本文顶部 rc1-fork.2 条目；以下保留历史。旧 beta12-fork.4记录见[历史记录](#beta12-fork4-正式发布与双机更新2026-11-09)；下方旧版本条目保留历史，不代表当前部署。
+- 最新正式版和产物核验结果见[台账顶部](#fork-维护台账)。各环境的部署进度以运维记录为准。以下保留历史版本信息，包括 [beta12-fork.4 发布与更新记录](#beta12-fork4-正式发布与双机更新2026-11-09)。
 
 - 第三版发布（2026-11-08）：[`v1.0.0-beta12-fork.3`](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-beta12-fork.3)，源码 `8f984fe5a53861a4a8a2c15133112955fff8a7f3`；沿用 looplj beta12 与 ChouUn 继承来源，`prerelease=false`、`publishBinaries=false`，新加坡时间 19:17:28 正式发布并设为最新版本。[本版更新日志](../.github/release-notes.md)说明新增字段、索引、幂等回填与回退限制。
   同提交 [Test 42474088065](https://github.com/Syh1906/axon-hub/actions/runs/42474088065)、[Build 42474088206](https://github.com/Syh1906/axon-hub/actions/runs/42474088206)、[Lint 42474088158](https://github.com/Syh1906/axon-hub/actions/runs/42474088158)、[Govulncheck 42474088134](https://github.com/Syh1906/axon-hub/actions/runs/42474088134) 均成功。[精简发布 42474580388](https://github.com/Syh1906/axon-hub/actions/runs/42474580388)复用该 Test，完成双架构构建、合成和临时 PostgreSQL 启动检查。唯一附件 release.json 为 847 字节，SHA-256 `68ef9f4b0c59ff2dbb85c52ccd3acde0195573d79e122d4f67b844107a4728a1` 与下载内容一致。
