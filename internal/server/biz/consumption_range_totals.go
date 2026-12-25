@@ -66,7 +66,11 @@ func (r *consumptionRangeTotals) add(day *ConsumptionResult) {
 			entity.entry.Models = nil
 			r.entries[entry.ID] = entity
 		}
-		entity.total.add(consumptionMetricGroup(entry.Metrics))
+		group := consumptionMetricGroup(entry.Metrics)
+		if amount, ok := day.GroupCosts[entry.ID.ID]; ok {
+			group.ExactCost = &amount
+		}
+		entity.total.add(group)
 		for _, model := range entry.Models {
 			rangeGroup(entity.models, model.Model).add(consumptionMetricGroup(model.Metrics))
 		}

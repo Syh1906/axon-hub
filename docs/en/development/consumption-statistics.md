@@ -157,6 +157,15 @@ Live local frontend/backend integration with an isolated SQLite database passed 
 
 Key and group dimensions can filter a specific group. Options come from groups with usage in the selected reporting scope. Ungrouped and deleted keys are excluded from group rankings. Identically named groups in different projects remain separate IDs. Global labels append the project name; a single-project scope keeps the original group name. Historical usage follows current membership; renames and reassignment change cache revisions immediately. Existing page permissions remain in force. See [API Key self usage](../guides/self-usage.md#managing-key-groups) for management, default filters and public group reporting.
 
+When a plugin provides a monthly usage summary, groups in the same project share a one-minute summary cache. The host checks access before passing only the requested group's data to the plugin.
+
+- On a cache miss, the host reuses completed daily group cost snapshots for the current month in the reporting time zone. The currency, calculation version, membership and billing revisions must match. One query covers live and archived bills for today and any dates without a valid snapshot.
+- The host adds group costs as decimals across bills, hours, days and months. The summary and ranking share daily totals. The reimbursement plugin rounds the monthly total. If a group list is missing, an ID repeats or a cost disagrees with its decimal total, the summary reads that day's bills and the ranking schedules the day for recalculation when it reads the snapshot.
+- After an upgrade, existing workers regenerate shared hourly cost snapshots, daily group cost snapshots and all-time group cost rankings. Key, user and model rankings retain their original cost calculation. Moving a key changes the project's group revision. With no usable snapshots, the summary reads the whole month's bills and the first request may take longer.
+- During a rolling upgrade, an older replica sharing the database may claim a new group statistics job. The ranking can temporarily show a calculation error for that date. Once all replicas have been upgraded and the failed job's 30-second retry interval has elapsed, refresh the ranking to request recalculation.
+
+On the first page of a ranked monthly report, the server waits up to 500 ms if just one day is pending. This applies to both the current month and a custom range covering a full calendar month. On notification or timeout, the server checks the revisions again using the original query time. The browser continues polling if the ranking is still pending. Subsequent pages and exports use the revision displayed on the first page.
+
 ## Page reads and browser caching
 
 Ordinary admin data reads have a 35-second client deadline, including response-body consumption. Initialization and current-user checks have a 10-second deadline and offer explicit retry on failure. Mutations, channel tests and model streams retain their separate contracts. Queries wired to cancellation stop obsolete reads when filters change or pages unmount; timed-out reads are not repeatedly retried automatically.

@@ -1,6 +1,7 @@
 package biz
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -8,13 +9,195 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
+	"github.com/looplj/axonhub/internal/ent/consumptionsnapshot"
 	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/ent/usagearchive"
 	"github.com/looplj/axonhub/internal/ent/usagelog"
+	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/pkg/xcache"
 	"github.com/looplj/axonhub/internal/scopes"
 )
+
+func TestManagedGroupMonthReusesValidHistory(t *testing.T) {
+	t.Run("SQLite", func(t *testing.T) { checkGroupMonthHistory(t, newConsumptionFixture(t)) })
+	t.Run("PostgreSQL", func(t *testing.T) { checkGroupMonthHistory(t, newStatisticsPostgresFixture(t)) })
+}
+
+func checkGroupMonthHistory(t *testing.T, f *consumptionFixture) {
+	t.Helper()
+	group := f.client.APIKeyGroup.Create().SetProjectID(f.project.ID).SetName("group").SaveX(f.ctx)
+	f.key.Update().SetGroupRef(group.ID).ExecX(f.ctx)
+	start := time.Date(2025, 12, 1, 0, 0, 0, 0, f.service.system.TimeLocation(f.ctx))
+	today := start.AddDate(0, 0, 4)
+	end := start.AddDate(0, 1, 0).UTC()
+	f.addRequest(t, start.Add(-time.Second), "a", request.StatusCompleted, 1, 0, 0, 0, 500, nil)
+	f.addRequest(t, start, "a", request.StatusCompleted, 1, 0, 0, 0, 1.12345678, nil)
+	f.addRequest(t, start, "a", request.StatusCanceled, 0, 0, 0, 0, 0, nil)
+	bill, _ := f.addRequest(t, start.AddDate(0, 0, 1), "b", request.StatusCompleted, 1, 0, 0, 0, 2, nil)
+	f.addRequest(t, today.Add(-time.Second), "c", request.StatusCompleted, 1, 0, 0, 0, 4, nil)
+	f.addRequest(t, today, "d", request.StatusCompleted, 1, 0, 0, 0, 8, nil)
+	f.addRequest(t, end, "d", request.StatusCompleted, 1, 0, 0, 0, 1000, nil)
+	first, last := start.Format(time.DateOnly), today.Format(time.DateOnly)
+	input := ConsumptionFilter{Period: ConsumptionPeriodCustom, StartDate: &first, EndDate: &last, Dimension: ConsumptionDimensionAPIKeyGroup, Metric: ConsumptionMetricCost, OmitPerformance: true}
+	viewer := contexts.WithProjectID(contexts.WithUser(f.ctx, f.user), f.project.ID)
+	page, err := f.readSlices(t, viewer, input, nil, "usage")
+	require.NoError(t, err)
+	require.Len(t, page.Slices, 5)
+	input.Period, input.StartDate, input.EndDate = ConsumptionPeriodMonth, nil, nil
+
+	var reads []string
+	f.service.client = ent.NewClient(ent.Driver(f.client.Driver()), ent.Debug(), ent.Log(func(args ...any) {
+		if stmt := fmt.Sprint(args...); strings.Contains(stmt, "usage_logs") {
+			reads = append(reads, stmt)
+		}
+	}))
+	check := func(t *testing.T, id int, cost string, expected ...time.Time) {
+		t.Helper()
+		reads = nil
+		facts, err := f.service.groupMonthFacts(f.ctx, f.project.ID, input, start, today, end, "USD")
+		require.NoError(t, err)
+		require.Len(t, facts.rows, 1)
+		row := facts.rows[0]
+		require.Equal(t, id, row.EntityID)
+		require.Equal(t, cost, fmt.Sprintf("%.8f", row.Cost))
+		require.Equal(t, 1, row.UnpricedRequests)
+		require.Len(t, reads, 1)
+		for _, boundary := range expected {
+			require.Contains(t, reads[0], boundary.UTC().Format("2006-01-02 15:04:05"))
+		}
+	}
+	check(t, group.ID, "15.12345678", today, end)
+	job := f.client.ConsumptionSnapshot.Query().Where(consumptionsnapshot.QueryNotNil(), consumptionsnapshot.RangeStartEQ(start.UTC())).OnlyX(f.ctx)
+	var payload map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(job.Payload, &payload))
+	var entries []json.RawMessage
+	require.NoError(t, json.Unmarshal(payload["entries"], &entries))
+	duplicate, err := json.Marshal(append(entries, entries[0]))
+	require.NoError(t, err)
+	for name, value := range map[string]json.RawMessage{"missing": nil, "null": []byte("null"), "empty": []byte("[]"), "duplicate": duplicate} {
+		t.Run(name, func(t *testing.T) {
+			if value == nil {
+				delete(payload, "entries")
+			} else {
+				payload["entries"] = value
+			}
+			data, err := json.Marshal(payload)
+			require.NoError(t, err)
+			f.client.ConsumptionSnapshot.UpdateOneID(job.ID).SetPayload(data).ExecX(f.ctx)
+			defer f.client.ConsumptionSnapshot.UpdateOneID(job.ID).SetPayload(job.Payload).ExecX(f.ctx)
+			check(t, group.ID, "15.12345678", start, nextConsumptionDay(start), today, end)
+		})
+	}
+	// 补账后，已发布的快照自身仍显示就绪，需要与账单修订号核对。
+	f.client.UsageLog.Update().Where(usagelog.RequestIDEQ(bill.ID)).SetTotalCost(12).ExecX(f.ctx)
+	check(t, group.ID, "25.12345678", start.AddDate(0, 0, 1), start.AddDate(0, 0, 2), today, end)
+	f.client.ConsumptionSnapshot.Update().Where(consumptionsnapshot.QueryNotNil(), consumptionsnapshot.RangeStartEQ(start.UTC())).SetPayload([]byte("{}")).ExecX(f.ctx)
+	check(t, group.ID, "25.12345678", start, start.AddDate(0, 0, 2), today, end)
+	other := f.client.APIKeyGroup.Create().SetProjectID(f.project.ID).SetName("other").SaveX(f.ctx)
+	f.key.Update().SetGroupRef(other.ID).ExecX(f.ctx)
+	check(t, other.ID, "25.12345678", start, end)
+}
+
+func TestManagedGroupMonthSnapshotPrecision(t *testing.T) {
+	for name, fixture := range map[string]func(*testing.T) *consumptionFixture{
+		"SQLite": newConsumptionFixture, "PostgreSQL": newStatisticsPostgresFixture, "MySQL": newStatisticsMySQLFixture,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fixture(t)
+			start := time.Date(2025, 12, 1, 0, 0, 0, 0, f.service.system.TimeLocation(f.ctx))
+			today := start.AddDate(0, 0, 2)
+			end := start.AddDate(0, 1, 0).UTC()
+			want := map[int]float64{}
+			addGroup := func(name string, total float64) {
+				group := f.client.APIKeyGroup.Create().SetProjectID(f.project.ID).SetName(name).SaveX(f.ctx)
+				f.key = f.client.APIKey.Create().SetName(name).SetKey("fixture-" + name).SetUserID(f.user.ID).
+					SetProjectID(f.project.ID).SetGroupRef(group.ID).SaveX(f.ctx)
+				want[group.ID] = total
+			}
+			addGroup("hourly", 5000000.0002)
+			f.addRequest(t, start, "a", request.StatusCompleted, 1, 0, 0, 0, 5000000, nil)
+			for h := 1; h <= 20; h++ {
+				f.addRequest(t, start.Add(time.Duration(h)*time.Hour), "a", request.StatusCompleted, 1, 0, 0, 0, 0.00001, nil)
+			}
+			// 插件读取最短十进制字符串后按第九位舍入。逐日舍入也会改变跨日合计。
+			for i, name := range []string{"same-hour", "two-days", "today"} {
+				addGroup(name, 0.100000005)
+				f.addRequest(t, start, "a", request.StatusCompleted, 1, 0, 0, 0, 0.01, nil)
+				f.addRequest(t, start.AddDate(0, 0, i), "a", request.StatusCompleted, 1, 0, 0, 0, 0.090000005, nil)
+			}
+			addGroup("archived", 0.100000005)
+			req, _ := f.addRequest(t, start, "a", request.StatusCompleted, 1, 0, 0, 0, 0.01, nil)
+			f.client.UsageLog.Create().SetRequestID(req.ID).SetProjectID(f.project.ID).SetAPIKeyID(f.key.ID).
+				SetChannelID(f.channel.ID).SetModelID("a").SetTotalCost(0.090000005).SaveX(f.ctx)
+			require.NoError(t, ArchiveRequestStatistics(f.ctx, f.client, []int{req.ID}))
+			bills := f.client.UsageLog.Query().Where(usagelog.RequestIDEQ(req.ID)).Select(ArchivedUsageFields...).AllX(f.ctx)
+			require.NoError(t, ArchiveUsageStatistics(f.ctx, f.client, bills))
+			f.client.UsageLog.Delete().Where(usagelog.RequestIDEQ(req.ID)).ExecX(f.ctx)
+			input := ConsumptionFilter{Period: ConsumptionPeriodMonth, Dimension: ConsumptionDimensionAPIKeyGroup, Metric: ConsumptionMetricCost, OmitPerformance: true}
+			check := func(t *testing.T, entries []*ConsumptionEntry) {
+				t.Helper()
+				got := make(map[int]float64)
+				for _, entry := range entries {
+					got[entry.ID.ID] = entry.Metrics.TotalCost
+				}
+				require.Equal(t, want, got)
+			}
+			checkSummary := func(t *testing.T) {
+				facts, err := f.service.groupMonthFacts(f.ctx, f.project.ID, input, start, today, end, "USD")
+				require.NoError(t, err)
+				check(t, consumptionEntries(facts.rows, input))
+			}
+			t.Run("direct", checkSummary)
+			ctx := f.viewer(t, f.project.ID, "read_leaderboard")
+			input.ProjectID = &objects.GUID{Type: ent.TypeProject, ID: f.project.ID}
+			asOf := today.Add(12 * time.Hour)
+			page, err := f.service.RankedPage(ctx, input, false, 0, nil, nil, true, nil, &asOf)
+			require.NoError(t, err)
+			require.True(t, page.Pending)
+			for range 3 {
+				require.NoError(t, f.service.fillConsumptionSnapshot(f.ctx))
+			}
+			t.Run("snapshots", checkSummary)
+			// 损坏的日榜不能作为已完成的月榜或导出结果发布。
+			job := f.client.ConsumptionSnapshot.Query().Where(consumptionsnapshot.QueryNotNil(), consumptionsnapshot.RangeStartEQ(start.UTC())).OnlyX(f.ctx)
+			var broken map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(job.Payload, &broken))
+			delete(broken, "entries")
+			data, err := json.Marshal(broken)
+			require.NoError(t, err)
+			f.client.ConsumptionSnapshot.UpdateOneID(job.ID).SetPayload(data).ExecX(f.ctx)
+			page, err = f.service.RankedPage(ctx, input, false, 0, nil, nil, true, nil, &asOf)
+			require.NoError(t, err)
+			require.True(t, page.Pending)
+			require.NoError(t, f.service.fillConsumptionSnapshot(f.ctx))
+			page, err = f.service.RankedPage(ctx, input, false, 0, nil, nil, true, nil, &asOf)
+			require.NoError(t, err)
+			require.False(t, page.Pending)
+			t.Run("ranking", func(t *testing.T) { check(t, page.Result.Entries) })
+			export, err := f.service.ExportRanking(ctx, input, RankingSnapshot{Revision: page.Result.Revision, AsOf: asOf}, nil, true, nil, nil, true)
+			require.NoError(t, err)
+			check(t, export.Entries)
+
+			t.Run("shared-key-hour", func(t *testing.T) {
+				// 同一请求的两笔费用按原有密钥榜口径求和，不能受分组榜的十进制合计影响。
+				day := start.Format(time.DateOnly)
+				keys := input
+				keys.Dimension, keys.GroupRef = ConsumptionDimensionAPIKey, f.key.GroupRef
+				keys.Period, keys.StartDate, keys.EndDate = ConsumptionPeriodCustom, &day, &day
+				direct, err := f.service.query(f.ctx, keys, "leaderboard", f.project.ID)
+				require.NoError(t, err)
+				require.Len(t, direct.Entries, 1)
+				daily, err := f.readSlices(t, ctx, keys, nil, "leaderboard")
+				require.NoError(t, err)
+				require.Len(t, daily.Slices, 1)
+				require.Len(t, daily.Slices[0].Entries, 1)
+				require.Equal(t, direct.Entries[0].Metrics.TotalCost, daily.Slices[0].Entries[0].Metrics.TotalCost)
+			})
+		})
+	}
+}
 
 func TestManagedGroupMonthReadsOnlyBillingFacts(t *testing.T) {
 	t.Run("SQLite", func(t *testing.T) { checkManagedGroupMonth(t, newConsumptionFixture(t)) })

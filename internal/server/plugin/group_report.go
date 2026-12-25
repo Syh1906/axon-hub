@@ -78,8 +78,7 @@ func IsGroupMonth(input biz.ConsumptionFilter, result *biz.ConsumptionResult) bo
 	if err != nil {
 		return false
 	}
-	start := result.RangeStart.In(loc)
-	return start.Day() == 1 && start.AddDate(0, 1, 0).Equal(result.RangeEnd)
+	return biz.IsConsumptionMonth(*result.RangeStart, result.RangeEnd, loc)
 }
 
 func (m *Manager) GroupReportJSON(ctx context.Context, slot string, result *biz.ConsumptionResult) objects.JSONRawMessage {

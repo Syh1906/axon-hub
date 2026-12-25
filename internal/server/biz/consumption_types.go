@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/shopspring/decimal"
+
 	"github.com/looplj/axonhub/internal/objects"
 )
 
@@ -127,6 +129,8 @@ func (e *ConsumptionEntry) ModelDetails(entryIDs []*objects.GUID) []*Consumption
 }
 
 type ConsumptionResult struct {
+	// 分组日快照保留舍入前的合计，月榜和摘要共享同一份金额。
+	GroupCosts         map[int]decimal.Decimal         `json:"groupCosts,omitempty"`
 	Revision           string                          `json:"revision"`
 	CacheSamples       []*ConsumptionCacheSample       `json:"cacheSamples"`
 	PerformanceSamples []*ConsumptionPerformanceSample `json:"performanceSamples"`
@@ -221,6 +225,16 @@ func consumptionDateStart(date time.Time, location *time.Location) time.Time {
 func nextConsumptionDay(start time.Time) time.Time {
 	y, m, d := start.Date()
 	return consumptionDateStart(time.Date(y, m, d+1, 0, 0, 0, 0, time.UTC), start.Location())
+}
+
+// IsConsumptionMonth 按报表时区分别取两个月的起点，避免沿用调钟当日的起始小时。
+func IsConsumptionMonth(start, end time.Time, location *time.Location) bool {
+	local := start.In(location)
+	if local.Day() != 1 || !start.Equal(consumptionDateStart(local, location)) {
+		return false
+	}
+	next := time.Date(local.Year(), local.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+	return end.Equal(consumptionDateStart(next, location))
 }
 
 // consumptionRange uses calendar days in the configured system timezone.

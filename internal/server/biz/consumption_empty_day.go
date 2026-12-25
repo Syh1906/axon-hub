@@ -45,7 +45,12 @@ func (s *ConsumptionService) emptyConsumptionDay(ctx context.Context, q consumpt
 		if err != nil {
 			return nil, err
 		}
-		return &ConsumptionResult{RangeStart: &q.Start, RangeEnd: q.End, Timezone: q.Timezone, CurrencyCode: q.Currency, GeneratedAt: at, ResolvedAt: at}, nil
+		result := &ConsumptionResult{RangeStart: &q.Start, RangeEnd: q.End, Timezone: q.Timezone, CurrencyCode: q.Currency, GeneratedAt: at, ResolvedAt: at}
+		if q.Filter.exactGroupCost() {
+			// 空日明确保存空列表，读取时才能区分空日和缺少分组数据的快照。
+			result.Entries = []*ConsumptionEntry{}
+		}
+		return result, nil
 	})
 	return result, version, err
 }

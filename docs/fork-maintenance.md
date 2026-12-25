@@ -1,5 +1,11 @@
 # Fork 维护台账
 
+## rc1-fork.58 分组月度摘要与消耗月榜提速（2026-12-25）
+
+本版沿用 `v1.0.0-rc1` 基线，按精简正式版发布。从 fork.57 升级无需数据库迁移或升级报销插件。共享费用小时快照和分组费用统计使用版本 7，首次读取可能需要重算。回退时使用 fork.57 镜像，保留数据库和插件配置。
+
+同步上游时按[分组统计维护检查表](fork-maintenance-consumption.md#rc1-fork58-分组月度摘要与消耗月榜提速)核对历史快照失效、跨日金额精度、报表时区、项目权限和导出版本。密钥、用户和模型榜沿用原有金额计算方式。
+
 ## rc1-fork.57 潮闸重试选路和旧配置导入（2026-12-25）
 
 [精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.57)从 `5fc896390` 发布。[分支测试](https://github.com/Syh1906/axon-hub/actions/runs/51718049595)和[发布流程](https://github.com/Syh1906/axon-hub/actions/runs/51719268495)通过，镜像已连接临时 PostgreSQL 完成启动和版本检查。唯一附件 `release.json` 中的镜像摘要与 GHCR 上的 Linux amd64 和 arm64 多架构清单一致，为 `sha256:c6ccb21db2526c48943f4d55235f98ce2d931919753d77333553c1b8106ed818`。

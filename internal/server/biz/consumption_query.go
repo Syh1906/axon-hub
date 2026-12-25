@@ -7,6 +7,8 @@ import (
 
 	"entgo.io/ent/dialect"
 	"entgo.io/ent/dialect/sql"
+	"github.com/shopspring/decimal"
+
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/apikey"
 	"github.com/looplj/axonhub/internal/ent/channel"
@@ -33,6 +35,7 @@ type consumptionGroup struct {
 	Requests            int                       `json:"requests"`
 	Tokens              int64                     `json:"tokens"`
 	Cost                float64                   `json:"cost"`
+	ExactCost           *decimal.Decimal          `json:"exact_cost,omitempty"`
 	BilledCost          float64                   `json:"billed_cost"`
 	ChannelCost         float64                   `json:"channel_cost"`
 	ChannelRecords      int                       `json:"channel_records"`
@@ -53,6 +56,37 @@ type consumptionGroup struct {
 	FirstTokenCount     int64                     `json:"first_token_count"`
 	SpeedSum            float64                   `json:"speed_sum"`
 	SpeedCount          int64                     `json:"speed_count"`
+}
+
+// 分组榜使用共享的密钥小时数据。每次尝试先按十进制计入请求，再合并到小时和分组。
+func (input ConsumptionFilter) exactGroupCost() bool {
+	return input.Metric == ConsumptionMetricCost && (input.Dimension == consumptionKeyModelFacts || input.Dimension == ConsumptionDimensionAPIKeyGroup)
+}
+
+func decimalCostValue(db, column string) string {
+	switch db {
+	case dialect.Postgres:
+		return "CAST((" + column + ") AS numeric)"
+	case dialect.MySQL:
+		return "CAST((" + column + ") AS DECIMAL(65,30))"
+	default:
+		return column
+	}
+}
+
+func decimalCostSum(db, column string) string {
+	if db == dialect.SQLite {
+		return "axon_decimal_sum(" + column + ")"
+	}
+	return "COALESCE(SUM(" + decimalCostValue(db, column) + "),0)"
+}
+
+func (input ConsumptionFilter) appendRequestCost(q *sql.Selector, column string) {
+	// 密钥、用户和模型榜共用小时数据，仍按原口径计算每个请求的金额。
+	q.AppendSelect(sql.As("COALESCE(SUM("+column+"),0)", "total_cost"))
+	if input.exactGroupCost() {
+		q.AppendSelect(sql.As(decimalCostSum(q.Dialect(), column), "exact_total_cost"))
+	}
 }
 
 // usageForConsumption collapses usage rows before joining attempts, so neither
@@ -95,7 +129,7 @@ func usageForConsumption(projectID int, dialect string, start *time.Time, end ti
 	for _, field := range []string{"prompt_tokens", "completion_tokens", "total_tokens", "prompt_cached_tokens", "prompt_write_cached_tokens"} {
 		query.AppendSelect(sql.As("COALESCE(SUM("+table.C(field)+"), 0)", field))
 	}
-	query.AppendSelect(sql.As("COALESCE(SUM("+amount+"),0)", "total_cost"))
+	input.appendRequestCost(query, amount)
 	query.AppendSelect(sql.As(sql.Count("*"), "usage_count"))
 	query.AppendSelect(sql.As("COUNT("+amount+")", "priced_count"))
 	return query.As("usage")
@@ -250,6 +284,9 @@ func (s *ConsumptionService) queryGroupsFactsSnapshot(ctx context.Context, proje
 		if input.Metric == ConsumptionMetricCost {
 			billed, channel := consumptionCostAmounts(u, input.Dimension)
 			appendConsumptionAmounts(q, billed, channel)
+		}
+		if input.exactGroupCost() {
+			q.AppendSelect(sql.As(decimalCostSum(q.Dialect(), u.C("exact_total_cost")), "exact_cost"))
 		}
 		q.AppendSelect(
 			sql.As("SUM("+consumptionUnpriced(u)+")", "unpriced_requests"),

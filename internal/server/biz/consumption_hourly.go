@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/looplj/axonhub/internal/ent"
@@ -29,6 +30,10 @@ type consumptionHourPayload struct {
 
 func (s *ConsumptionService) consumptionHours(ctx context.Context, query consumptionDayQuery, withPayload bool) ([]consumptionHour, error) {
 	query.Filter = consumptionHourlyFilter(query.Filter)
+	if query.Filter.exactGroupCost() {
+		// 密钥、用户、分组和模型仍共用一份小时数据，旧版小时缺少十进制金额。
+		query.Version = consumptionGroupCostVersion
+	}
 	revisions, err := readStatisticsRevisions(ctx, s.client, query.Project, query.Start, query.End, query.Filter.Dimension)
 	if err != nil {
 		return nil, err
@@ -191,7 +196,9 @@ func (s *ConsumptionService) readConsumptionHour(ctx context.Context, query cons
 		if err := json.Unmarshal(hour.stored.Payload, &payload); err != nil {
 			return nil, fmt.Errorf("decode consumption hour: %w", err)
 		}
-		return &payload, nil
+		if !query.Filter.exactGroupCost() || !slices.ContainsFunc(payload.Rows, func(row consumptionGroup) bool { return row.ExactCost == nil }) {
+			return &payload, nil
+		}
 	}
 	facts, err := s.queryGroupsFactsSnapshot(ctx, query.Project, consumptionHourlyFilter(query.Filter), &hour.start, hour.end)
 	if err != nil {

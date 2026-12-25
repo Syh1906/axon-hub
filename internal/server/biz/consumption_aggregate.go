@@ -67,6 +67,14 @@ func (total *consumptionGroup) add(row consumptionGroup) {
 	total.Requests += row.Requests
 	total.Tokens += row.Tokens
 	total.Cost += row.Cost
+	if row.ExactCost != nil {
+		if total.ExactCost == nil {
+			total.ExactCost = row.ExactCost
+		} else {
+			sum := total.ExactCost.Add(*row.ExactCost)
+			total.ExactCost = &sum
+		}
+	}
 	total.ChannelCost += row.ChannelCost
 	total.ChannelRecords += row.ChannelRecords
 	total.BilledCost += row.BilledCost
@@ -106,6 +114,9 @@ func sortConsumptionModels(models []*ConsumptionModel, input ConsumptionFilter) 
 }
 
 func (r consumptionGroup) metrics() ConsumptionMetrics {
+	if r.ExactCost != nil {
+		r.Cost = r.ExactCost.InexactFloat64()
+	}
 	metrics := ConsumptionMetrics{RequestCount: r.Requests, TotalTokens: r.Tokens, TotalCost: r.Cost, CacheRequests: r.CacheRequests, CacheReadTokens: r.CacheRead, CacheInputTokens: r.CacheInput, CacheCreationCost: r.CacheCreationCost}
 	if r.ChannelRecords > 0 {
 		metrics.ChannelCost = &r.ChannelCost

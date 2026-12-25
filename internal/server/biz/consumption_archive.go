@@ -72,6 +72,12 @@ func (s *ConsumptionService) queryArchivedGroups(ctx context.Context, projectID 
 		if input.Metric == ConsumptionMetricCache {
 			q.Where(sql.ExprP(cache))
 		}
+		if input.exactGroupCost() {
+			// CASE 两个分支的类型要一致，避免保留账单被转回浮点数。
+			saved := decimalCostValue(q.Dialect(), q.C("total_cost"))
+			exact := "CASE WHEN " + u.C("usage_count") + " IS NOT NULL THEN " + u.C("exact_total_cost") + " ELSE " + saved + " END"
+			q.AppendSelect(sql.As(decimalCostSum(q.Dialect(), exact), "exact_cost"))
+		}
 		q.AppendSelect(sql.As(sql.Count("*"), "requests"),
 			sql.As("SUM(CASE WHEN "+complete+" THEN 0 ELSE 1 END)", "unpriced_requests"),
 			sql.As("SUM(CASE WHEN "+q.C("speed_version")+" = "+speedVersion+" THEN "+q.C("speed_sum")+" ELSE 0 END)", "speed_sum"),

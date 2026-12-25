@@ -2,19 +2,21 @@ package biz
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
-	"entgo.io/ent/dialect"
 	"entgo.io/ent/dialect/sql"
+	"github.com/shopspring/decimal"
 
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/apikey"
 	"github.com/looplj/axonhub/internal/ent/apikeygroup"
+	"github.com/looplj/axonhub/internal/ent/consumptionsnapshot"
 	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/ent/schema/schematype"
 	"github.com/looplj/axonhub/internal/ent/usagearchive"
@@ -94,11 +96,147 @@ func (s *APIKeyService) ManagedGroupMonth(ctx context.Context, stats *Consumptio
 	}, nil
 }
 
+type groupBillingRange struct {
+	start, end time.Time
+}
+
+// 月度摘要只读取日榜的分组合计。指针用于区分缺失字段和明确的零值。
+type groupBillingDay struct {
+	RangeStart, RangeEnd   time.Time
+	Timezone, CurrencyCode string
+	GroupCosts             map[int]decimal.Decimal
+	Entries                []struct {
+		ID      objects.GUID
+		Metrics struct {
+			TotalCost            *float64
+			UnpricedRequestCount *int
+		}
+	}
+}
+
+func (d *groupBillingDay) decode(payload []byte, start time.Time, currency string) bool {
+	if json.Unmarshal(payload, d) != nil || !d.RangeStart.Equal(start) || !d.RangeEnd.Equal(nextConsumptionDay(start)) ||
+		d.Timezone != start.Location().String() || d.CurrencyCode != currency ||
+		d.Entries == nil || len(d.Entries) != len(d.GroupCosts) {
+		return false
+	}
+	seen := make(map[int]bool, len(d.Entries))
+	for _, entry := range d.Entries {
+		id := entry.ID.ID
+		amount, ok := d.GroupCosts[id]
+		if entry.ID.Type != ent.TypeAPIKeyGroup || id <= 0 || seen[id] || !ok ||
+			entry.Metrics.TotalCost == nil || amount.InexactFloat64() != *entry.Metrics.TotalCost ||
+			entry.Metrics.UnpricedRequestCount == nil || *entry.Metrics.UnpricedRequestCount < 0 {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
+}
+
+// 修订、日榜和补查的账单须来自同一数据库快照，避免补账或移组时混用不同版本。
+func (s *ConsumptionService) groupMonthFacts(ctx context.Context, projectID int, input ConsumptionFilter, start, today, end time.Time, currency string) (*consumptionFacts, error) {
+	return readStatisticsSnapshot(ctx, s.client, true, func(client *ent.Client) (*consumptionFacts, error) {
+		history, err := groupMonthHistory(ctx, client, projectID, input, start, today, currency)
+		if err != nil {
+			return nil, err
+		}
+
+		var missing []groupBillingRange
+		from := start.UTC()
+		for _, day := range history {
+			if from.Before(day.RangeStart) {
+				missing = append(missing, groupBillingRange{from, day.RangeStart.UTC()})
+			}
+			from = day.RangeEnd.UTC()
+		}
+		// 最后一段包含今天。没有可用日榜时，仍然只查一次整月账单。
+		missing = append(missing, groupBillingRange{from, end})
+		facts, err := groupBillingRows(ctx, client, projectID, missing)
+		if err != nil || len(history) == 0 {
+			return facts, err
+		}
+
+		// 跨日用十进制累加，插件按整月合计做一次舍入。
+		type total struct {
+			cost     decimal.Decimal
+			unpriced int
+		}
+		totals := make(map[int]*total)
+		add := func(id int, cost decimal.Decimal, unpriced int) {
+			sum := rangeGroup(totals, id)
+			sum.cost = sum.cost.Add(cost)
+			sum.unpriced += unpriced
+		}
+		for _, day := range history {
+			for _, entry := range day.Entries {
+				add(entry.ID.ID, day.GroupCosts[entry.ID.ID], *entry.Metrics.UnpricedRequestCount)
+			}
+		}
+		for _, row := range facts.rows {
+			add(row.EntityID, *row.ExactCost, row.UnpricedRequests)
+		}
+		facts.rows = facts.rows[:0]
+		for id, sum := range totals {
+			facts.rows = append(facts.rows, consumptionGroup{EntityID: id, Cost: sum.cost.InexactFloat64(), UnpricedRequests: sum.unpriced})
+		}
+		return facts, nil
+	})
+}
+
+// 按日期返回可复用的项目日榜。摘要读取不登记任务，也不修改原有任务的状态。
+func groupMonthHistory(ctx context.Context, client *ent.Client, projectID int, input ConsumptionFilter, start, today time.Time, currency string) ([]groupBillingDay, error) {
+	var dates []time.Time
+	var keys []string
+	for day := start; day.Before(today); {
+		next := nextConsumptionDay(day)
+		key, _, err := consumptionDayKey(projectID, input, day, next, currency)
+		if err != nil {
+			return nil, err
+		}
+		dates = append(dates, day)
+		keys = append(keys, key)
+		day = next
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	jobs, err := client.ConsumptionSnapshot.Query().Where(
+		consumptionsnapshot.ProjectIDEQ(projectID), consumptionsnapshot.CacheKeyIn(keys...),
+		consumptionsnapshot.Pending(false), consumptionsnapshot.Failed(false), consumptionsnapshot.GeneratedAtGT(time.Unix(0, 0).UTC()),
+	).Select(consumptionsnapshot.FieldCacheKey, consumptionsnapshot.FieldSourceVersion, consumptionsnapshot.FieldSnapshotVersion,
+		consumptionsnapshot.FieldFingerprint, consumptionsnapshot.FieldPayload).All(ctx)
+	if err != nil || len(jobs) == 0 {
+		return nil, err
+	}
+	revisions, err := readStatisticsRevisions(ctx, client, projectID, start.UTC(), today.UTC(), input.Dimension)
+	if err != nil {
+		return nil, err
+	}
+	versions := statisticsDayVersions(revisions, dates, consumptionVersion(input))
+	byKey := make(map[string]*ent.ConsumptionSnapshot, len(jobs))
+	for _, job := range jobs {
+		byKey[job.CacheKey] = job
+	}
+	history := make([]groupBillingDay, 0, len(jobs))
+	for i, key := range keys {
+		job := byKey[key]
+		if job == nil || job.SourceVersion != versions[i] || job.SnapshotVersion != versions[i] || job.Fingerprint != versions[i] {
+			continue
+		}
+		var day groupBillingDay
+		if day.decode(job.Payload, dates[i], currency) {
+			history = append(history, day)
+		}
+	}
+	return history, nil
+}
+
 // 同一条查询合计在线和归档请求，避免归档过程中重复或遗漏账单。
-func (s *ConsumptionService) groupMonthFacts(ctx context.Context, projectID int, start, end time.Time) (*consumptionFacts, error) {
+func groupBillingRows(ctx context.Context, client *ent.Client, projectID int, ranges []groupBillingRange) (*consumptionFacts, error) {
 	var rows []consumptionGroup
-	err := s.client.Request.Query().Modify(func(q *sql.Selector) {
-		q.From(groupMonthRequests(q.Dialect(), projectID, start, end))
+	err := client.Request.Query().Modify(func(q *sql.Selector) {
+		q.From(groupMonthRequests(q.Dialect(), projectID, ranges))
 		key := sql.Table(apikey.Table)
 		q.Join(key).OnP(sql.And(sql.ColumnsEQ(q.C("api_key_id"), key.C("id")), sql.ColumnsEQ(q.C("project_id"), key.C("project_id"))))
 		group := key.C("group_ref")
@@ -109,30 +247,36 @@ func (s *ConsumptionService) groupMonthFacts(ctx context.Context, projectID int,
 		amount := CallerCostColumn(bills)
 		noBill := bills.C("request_id") + " IS NULL"
 		cost := "CASE WHEN " + noBill + " THEN " + q.C("saved_cost") + " ELSE " + amount + " END"
-		if q.Dialect() == dialect.Postgres {
-			// 整月逐笔累加浮点数时，小额账单的误差可能影响第八位小数。
-			cost = "CAST((" + cost + ") AS numeric)"
-		}
 		priced := "(" + amount + ") IS NOT NULL OR (" + noBill + " AND " + q.C("saved_complete") + ")"
 		q.Where(sql.NotNull(group)).GroupBy(group).Select(
 			sql.As(group, "entity_id"),
-			sql.As("COALESCE(SUM("+cost+"), 0)", "cost"),
+			sql.As(decimalCostSum(q.Dialect(), cost), "exact_cost"),
 			sql.As("COUNT(DISTINCT CASE WHEN "+priced+" THEN NULL ELSE "+q.C("id")+" END)", "unpriced_requests"),
 		)
 	}).Scan(ctx, &rows)
 	if err != nil {
 		return nil, fmt.Errorf("query group monthly costs: %w", err)
 	}
+	for i := range rows {
+		rows[i].Cost = rows[i].ExactCost.InexactFloat64()
+	}
 	return &consumptionFacts{rows: rows}, nil
 }
 
-func groupMonthRequests(dialect string, projectID int, start, end time.Time) *sql.Selector {
+func groupMonthRequests(dialect string, projectID int, ranges []groupBillingRange) *sql.Selector {
+	inRange := func(column string) *sql.Predicate {
+		parts := make([]*sql.Predicate, 0, len(ranges))
+		for _, span := range ranges {
+			parts = append(parts, sql.And(sql.GTE(column, span.start), sql.LT(column, span.end)))
+		}
+		return sql.Or(parts...)
+	}
 	d := sql.Dialect(dialect)
 	r := sql.Table(request.Table)
 	r.SetDialect(dialect)
 	live := d.Select(r.C("id"), r.C("project_id"), r.C("api_key_id"), "NULL AS saved_cost", "FALSE AS saved_complete").From(r)
 	live.Where(sql.And(
-		sql.EQ(r.C("project_id"), projectID), sql.GTE(r.C("created_at"), start), sql.LT(r.C("created_at"), end),
+		sql.EQ(r.C("project_id"), projectID), inRange(r.C("created_at")),
 		sql.In(r.C("status"), string(request.StatusCompleted), string(request.StatusFailed), string(request.StatusCanceled)),
 	))
 	excludeArchivedRequests(live)
@@ -144,7 +288,7 @@ func groupMonthRequests(dialect string, projectID int, start, end time.Time) *sq
 		sql.As(a.C("total_cost"), "saved_cost"), sql.As(complete, "saved_complete")).From(a)
 	archived.Where(sql.And(
 		sql.EQ(a.C("kind"), string(usagearchive.KindRequest)), sql.EQ(a.C("project_id"), projectID),
-		sql.GTE(a.C("occurred_at"), start), sql.LT(a.C("occurred_at"), end),
+		inRange(a.C("occurred_at")),
 	))
 	return live.UnionAll(archived).As(request.Table)
 }

@@ -23,6 +23,73 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestConsumptionMonthWaitsForLastDay(t *testing.T) {
+	f := newConsumptionFixture(t)
+	ctx := f.viewer(t, f.project.ID, "read_leaderboard")
+	// 当地十月从 01:00 开始，十一月从 00:00 开始。
+	require.NoError(t, f.service.system.SetGeneralSettings(f.ctx, SystemGeneralSettings{Timezone: "America/Asuncion", CurrencyCode: "USD"}))
+	start := time.Date(2023, 10, 1, 1, 0, 0, 0, f.service.system.TimeLocation(f.ctx))
+	asOf := start.AddDate(0, 0, 2).Add(12 * time.Hour)
+	for i := range 3 {
+		f.addRequest(t, start.AddDate(0, 0, i), "a", request.StatusCompleted, 1, 0, 0, 0, float64(i+1), nil)
+	}
+	group := f.client.APIKeyGroup.Create().SetProjectID(f.project.ID).SetName("group").SaveX(f.ctx)
+	f.key.Update().SetGroupRef(group.ID).ExecX(f.ctx)
+	input := ConsumptionFilter{Period: ConsumptionPeriodMonth, Dimension: ConsumptionDimensionAPIKeyGroup, Metric: ConsumptionMetricCost, OmitPerformance: true}
+	page, err := f.service.RankedPage(ctx, input, false, 0, nil, nil, true, nil, &asOf)
+	require.NoError(t, err)
+	require.True(t, page.Pending)
+	for range 2 {
+		require.NoError(t, f.service.fillConsumptionSnapshot(f.ctx))
+	}
+	last := f.client.ConsumptionSnapshot.Query().Where(consumptionsnapshot.Pending(true)).OnlyX(f.ctx)
+	subscribed := func() bool {
+		f.service.ready.mu.Lock()
+		defer f.service.ready.mu.Unlock()
+		return f.service.ready.waiting[last.CacheKey] != nil
+	}
+	readWhileWaiting := func(ctx context.Context, filter ConsumptionFilter, action func()) {
+		t.Helper()
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Errorf("read monthly ranking: %v", p)
+				}
+			}()
+			page, err = f.service.RankedPage(ctx, filter, false, 0, nil, nil, true, nil, &asOf)
+		})
+		defer wg.Wait()
+		require.Eventually(t, subscribed, time.Second, time.Millisecond)
+		action()
+	}
+	custom := input
+	custom.Period, custom.StartDate, custom.EndDate = ConsumptionPeriodCustom, new("2023-10-01"), new("2023-10-31")
+	leaving, cancel := context.WithCancel(ctx)
+	defer cancel()
+	readWhileWaiting(leaving, custom, cancel)
+	require.ErrorIs(t, err, context.Canceled)
+	require.False(t, subscribed())
+
+	waiting, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	page, err = f.service.RankedPage(waiting, input, false, 0, nil, nil, true, nil, &asOf)
+	require.NoError(t, err)
+	require.True(t, page.Pending)
+	require.True(t, asOf.Equal(page.ResolvedAt))
+	require.False(t, subscribed())
+
+	readWhileWaiting(ctx, input, func() { require.NoError(t, f.service.fillConsumptionSnapshot(f.ctx)) })
+	require.NoError(t, err)
+	require.False(t, subscribed())
+	require.False(t, page.Pending)
+	require.True(t, asOf.Equal(page.ResolvedAt))
+	require.Equal(t, 6.0, page.Result.Entries[0].Metrics.TotalCost)
+	export, err := f.service.ExportRanking(ctx, input, RankingSnapshot{Revision: page.Result.Revision, AsOf: asOf}, nil, true, nil, nil, true)
+	require.NoError(t, err)
+	require.Equal(t, page.Result.Entries, export.Entries)
+}
+
 func TestConsumptionRankedPageRevisions(t *testing.T) {
 	f := newConsumptionFixture(t)
 	now := time.Now().Add(-3 * time.Hour)

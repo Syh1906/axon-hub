@@ -33,7 +33,7 @@ func joinPostgresConsumptionUsage(s *sql.Selector, requestID string, input Consu
 	for _, field := range []string{"prompt_tokens", "completion_tokens", "total_tokens", "prompt_cached_tokens", "prompt_write_cached_tokens"} {
 		q.AppendSelect(sql.As("COALESCE(SUM("+rows.C(field)+"),0)", field))
 	}
-	q.AppendSelect(sql.As("COALESCE(SUM("+amount+"),0)", "total_cost"))
+	input.appendRequestCost(q, amount)
 	q.AppendSelect(sql.As(sql.Count("*"), "usage_count"), sql.As("COUNT("+amount+")", "priced_count"))
 	q.Having(sql.ExprP("COUNT(*) > 0"))
 	statement, _ := q.Query()

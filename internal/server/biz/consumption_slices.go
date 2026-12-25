@@ -120,8 +120,12 @@ func (s *ConsumptionService) verifyConsumptionDays(ctx context.Context, projectI
 }
 
 const consumptionSnapshotVersion = 3
+const consumptionGroupCostVersion = 7
 
 func consumptionVersion(input ConsumptionFilter) int {
+	if input.exactGroupCost() {
+		return consumptionGroupCostVersion
+	}
 	if input.Dimension == ConsumptionDimensionChannel {
 		return 6
 	}
@@ -292,6 +296,16 @@ func (s *ConsumptionService) readSlices(ctx context.Context, input ConsumptionFi
 		if len(waiting) > 0 && len(waiting) != len(dates) {
 			return nil, fmt.Errorf("invalid pending consumption date")
 		}
+		if input.revisionsOnly {
+			// 「本月」和自选自然月都能在一页内核对全部日期。
+			month := input.Period == ConsumptionPeriodMonth
+			if input.Period == ConsumptionPeriodCustom {
+				month = IsConsumptionMonth(*start, end, location)
+			}
+			wait = wait && month
+		} else {
+			wait = wait && len(dates) == 1
+		}
 		var completed <-chan struct{}
 		var release func()
 		defer func() {
@@ -301,6 +315,11 @@ func (s *ConsumptionService) readSlices(ctx context.Context, input ConsumptionFi
 		}()
 		// 同一页的修订、账目、渠道名称和搜索结果必须来自同一个数据库快照。
 		_, err = readStatisticsSnapshot(ctx, s.client, false, func(client *ent.Client) (bool, error) {
+			if release != nil {
+				// 事务重试时，待完成的日期可能已经改变。
+				release()
+				completed, release = nil, nil
+			}
 			reader := *s
 			reader.client = client
 			page.Days, page.Slices, page.Pending, page.UseRankedPage = page.Days[:0], page.Slices[:0], false, false
@@ -314,6 +333,8 @@ func (s *ConsumptionService) readSlices(ctx context.Context, input ConsumptionFi
 				return false, err
 			}
 
+			var pendingKey string
+			pendingDays := 0
 			for i, date := range dates {
 				job := jobs[i]
 				state := &ConsumptionSliceRevision{Start: date.UTC()}
@@ -365,10 +386,8 @@ func (s *ConsumptionService) readSlices(ctx context.Context, input ConsumptionFi
 						return false, fmt.Errorf("consumption summary calculation failed; retry after %s", job.LeaseUntil.Format(time.RFC3339))
 					}
 
-					page.Pending = true
-					if wait && completed == nil && len(dates) == 1 {
-						completed, release = s.ready.subscribe(job.CacheKey)
-					}
+					pendingDays++
+					pendingKey = job.CacheKey
 
 				}
 
@@ -376,6 +395,10 @@ func (s *ConsumptionService) readSlices(ctx context.Context, input ConsumptionFi
 
 			}
 
+			page.Pending = pendingDays > 0
+			if wait && pendingDays == 1 {
+				completed, release = s.ready.subscribe(pendingKey)
+			}
 			return true, nil
 		})
 		if err != nil {
@@ -602,6 +625,17 @@ func requestConsumptionDays(ctx context.Context, client *ent.Client, projectID i
 		}
 
 		for _, job := range data {
+			if input.exactGroupCost() {
+				var day groupBillingDay
+				if !day.decode(job.Payload, job.RangeStart.In(dates[0].Location()), currency) {
+					// 月榜还需要模型明细。让原任务重算损坏的日期，防止把缺行的结果交给导出。
+					job.Pending, job.GeneratedAt = true, time.Unix(0, 0).UTC()
+					if err := client.ConsumptionSnapshot.UpdateOneID(job.ID).ClearPayload().SetPending(true).
+						SetGeneratedAt(job.GeneratedAt).SetRequestedAt(now).Exec(ctx); err != nil {
+						return nil, err
+					}
+				}
+			}
 			*byKey[job.CacheKey] = *job
 		}
 

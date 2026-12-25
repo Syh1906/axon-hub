@@ -91,6 +91,9 @@ func projectConsumptionKeys(ctx context.Context, client *ent.Client, projectID i
 	index := make(map[entityModel]int, len(rows))
 	out := rows[:0]
 	for _, row := range rows {
+		if input.Dimension != ConsumptionDimensionAPIKeyGroup {
+			row.ExactCost = nil
+		}
 		if input.Dimension == ConsumptionDimensionModel {
 			row.EntityID = 0
 			row.Name = row.Model

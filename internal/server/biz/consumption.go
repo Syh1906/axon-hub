@@ -12,6 +12,7 @@ import (
 
 	"github.com/eko/gocache/lib/v4/store"
 	lru "github.com/hashicorp/golang-lru/v2"
+	"github.com/shopspring/decimal"
 
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
@@ -208,6 +209,8 @@ func (s *ConsumptionService) queryWithFacts(ctx context.Context, input Consumpti
 		key := fmt.Sprintf("consumption:v9:%x:%s", sha256.Sum256(keyInput), keyRevision)
 		if input.Dimension == ConsumptionDimensionChannel {
 			key += fmt.Sprintf(":channel-v%d", consumptionVersion(input))
+		} else if input.exactGroupCost() {
+			key += fmt.Sprintf(":group-cost-v%d", consumptionVersion(input))
 		} else if input.Metric == ConsumptionMetricCost {
 			key += ":channel-cost-v1"
 		}
@@ -227,7 +230,8 @@ func (s *ConsumptionService) queryWithFacts(ctx context.Context, input Consumpti
 			if facts == nil {
 				switch {
 				case view == managedGroupMonthView:
-					facts, err = s.groupMonthFacts(ctx, projectID, *start, end)
+					today := consumptionDateStart(now.In(location), location)
+					facts, err = s.groupMonthFacts(ctx, projectID, input, start.In(location), today, end, settings.CurrencyCode)
 				case input.DailySnapshot:
 					// 日期 worker 已开启包含指纹与所有显示字段的读取事务。
 					facts, err = s.queryGroupsFactsSnapshot(ctx, projectID, input, start, end)
@@ -294,6 +298,12 @@ func (s *ConsumptionService) queryWithFacts(ctx context.Context, input Consumpti
 			}
 			sortConsumptionEntries(entries, input)
 			result := &ConsumptionResult{Entries: entries, ModelEntries: modelEntries, GeneratedAt: now, ResolvedAt: now, RangeStart: start, RangeEnd: end, Timezone: location.String(), CurrencyCode: settings.CurrencyCode}
+			if input.DailySnapshot && input.exactGroupCost() {
+				result.GroupCosts = make(map[int]decimal.Decimal, len(entries))
+				for _, row := range rows {
+					result.GroupCosts[row.EntityID] = result.GroupCosts[row.EntityID].Add(*row.ExactCost)
+				}
+			}
 			for _, sample := range facts.cache {
 				result.CacheSamples = append(result.CacheSamples, &ConsumptionCacheSample{ChannelID: objects.GUID{Type: ent.TypeChannel, ID: sample.ChannelID}, Model: sample.Model, Samples: sample.Samples, Eligible: sample.Eligible, Theoretical: sample.Theoretical, Observed: sample.Observed})
 			}

@@ -151,6 +151,10 @@ func TestGroupReportBatchBoundaries(t *testing.T) {
 	result := &biz.ConsumptionResult{Timezone: "UTC", RangeStart: &start, RangeEnd: start.AddDate(0, 1, 0)}
 	filter := biz.ConsumptionFilter{Dimension: biz.ConsumptionDimensionAPIKeyGroup, Metric: biz.ConsumptionMetricCost, Period: biz.ConsumptionPeriodCustom}
 	require.True(t, IsGroupMonth(filter, result))
+	october := time.Date(2023, 10, 1, 4, 0, 0, 0, time.UTC)
+	require.True(t, IsGroupMonth(filter, &biz.ConsumptionResult{
+		Timezone: "America/Asuncion", RangeStart: &october, RangeEnd: time.Date(2023, 11, 1, 3, 0, 0, 0, time.UTC),
+	}))
 	result.RangeEnd = start.AddDate(0, 0, 1)
 	require.False(t, IsGroupMonth(filter, result))
 	result.RangeEnd = start.AddDate(0, 1, 0)

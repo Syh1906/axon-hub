@@ -104,8 +104,10 @@ func (s *ConsumptionService) orderedRanking(ctx context.Context, input Consumpti
 		var first *ConsumptionSlicePage
 		var states []*ConsumptionSliceRevision
 		var cursor *time.Time
+		// 只有首次取榜可以等待月榜就绪，翻页和导出仍按指定版本核对。
+		wait := revision == nil
 		for {
-			page, err := s.ReadSlices(ctx, manifest, cursor, nil, asOf, false, view)
+			page, err := s.readSlices(ctx, manifest, cursor, nil, asOf, false, view, wait)
 			if err != nil {
 				return nil, time.Time{}, err
 			}

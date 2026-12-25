@@ -2,6 +2,15 @@
 
 [返回 Fork 维护台账](fork-maintenance.md#用量统计与消耗排行榜)
 
+## rc1-fork.58 分组月度摘要与消耗月榜提速
+
+同步上游时核对[分组摘要与月榜的读取规则](zh/development/consumption-statistics.md#密钥分组)。分组费用日快照和共享费用小时快照使用版本 7。分组费用累计榜按新版本重建，无需数据库迁移或升级插件。
+
+- 运行 [TestManagedGroupMonthReusesValidHistory](../internal/server/biz/consumption_pricing_test.go)，确认摘要只补查未覆盖的日期，费用与未计价请求数在补账、移组和快照损坏后仍然正确。
+- 运行 [TestManagedGroupMonthSnapshotPrecision](../internal/server/biz/consumption_pricing_test.go)，核对整月直查、历史快照、月榜和导出中的跨小时小额账单、归档重试和第九位舍入边界，并确认共享小时数据保留密钥榜的原有金额。SQLite 使用项目驱动注册的 `axon_decimal_sum`。
+- 运行 [TestConsumptionMonthWaitsForLastDay](../internal/server/biz/consumption_ranked_test.go)，确认最后一天发布后月榜能在同一次请求中返回，取消或超时后释放订阅。
+- 运行 [TestPluginGroupGraphQL 和 TestPluginGroupReadAfterWrite](../internal/server/gql/plugin_group_test.go)，核对项目权限、移组后的缓存失效、报表列和 Excel 导出版本。
+
 ## rc1-fork.38 全历史用量和消耗累计
 
 两个入口可在累计榜单就绪后分别切读，Excel 跟随管理区所选榜单。缺省保留按日生成的读取路径。累计榜单首次建账显示天数，补价、撤销或发现更早记录后按日期修正，发布前继续显示上一版的截止时间。同步上游时核对三个 `consumption_rollup*` 表、`statistics_revisions.metadata_versions`、按入口回退、闲置期间的事实保留和扣回，以及同版本分页／导出。新增表由 Ent 建立。[切换和回退说明](zh/development/consumption-statistics.md)
