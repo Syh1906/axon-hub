@@ -179,8 +179,13 @@ func TestBudgetResponsesLargeCapWithPositiveSharedBalance(t *testing.T) {
 	outbound, err := openairesponses.NewOutboundTransformer(ch.BaseURL, "fixture-key")
 	require.NoError(t, err)
 	ch.Outbound = outbound
-	executor := &mockExecutor{response: &httpclient.Response{StatusCode: 200, Headers: http.Header{"Content-Type": []string{"application/json"}},
-		Body: []byte(`{"id":"resp-cap","object":"response","model":"gpt-4","status":"completed","output":[],"usage":{"input_tokens":20000,"output_tokens":348,"total_tokens":20348}}`)}}
+	executor := &mockExecutor{
+		response: &httpclient.Response{
+			StatusCode: 200,
+			Headers:    http.Header{"Content-Type": {"application/json"}},
+			Body:       []byte(`{"id":"resp-cap","object":"response","model":"gpt-4","status":"completed","output":[],"usage":{"input_tokens":20000,"output_tokens":348,"total_tokens":20348}}`),
+		},
+	}
 	processor := &ChatCompletionOrchestrator{channelSelector: &staticChannelSelector{candidates: channelsToTestCandidates([]*biz.Channel{ch}, "gpt-4")}, Inbound: openairesponses.NewInboundTransformer(), RequestService: requests, ChannelService: usage.ChannelService, PromptProvider: &stubPromptProvider{}, SystemService: system, UsageLogService: usage, PipelineFactory: pipeline.NewFactory(executor), ModelMapper: NewModelMapper(), channelLimiterManager: NewChannelLimiterManager()}
 	processor.channelSelector.(*staticChannelSelector).candidates[0].ModelCard = &objects.ModelCard{Limit: objects.ModelCardLimit{Context: 872000, Output: 128000}}
 	body := []byte(`{"model":"gpt-4","max_output_tokens":128000,"input":"` + strings.Repeat("x", 86745) + `"}`)

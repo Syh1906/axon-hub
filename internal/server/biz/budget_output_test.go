@@ -144,9 +144,7 @@ func TestBudgetOnlyOneLargeRequestPerSharedBalance(t *testing.T) {
 	results := make(chan error, 8)
 	var workers sync.WaitGroup
 	for i := range cap(results) {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
+		workers.Go(func() {
 			defer func() {
 				if value := recover(); value != nil {
 					results <- fmt.Errorf("admission worker panic: %v", value)
@@ -157,7 +155,7 @@ func TestBudgetOnlyOneLargeRequestPerSharedBalance(t *testing.T) {
 				_, err = f.service.reserveQuotedAttempt(f.ctx, f.key.ProjectID, keys[i%2], i+1, i+1, q, nil)
 			}
 			results <- err
-		}()
+		})
 	}
 	workers.Wait()
 	close(results)
