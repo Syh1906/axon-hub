@@ -2116,15 +2116,15 @@ fork 改动，由用户决定。
 
 ## Bugfix Topics
 
-### 系统和项目所有权变更（2026-12-27，待发布）
+### 系统和项目所有权变更（2026-12-27，rc1-fork.60）
 
 - 本地提交 `7ee50dbdb` 回移[上游所有权校验](https://github.com/looplj/axonhub/commit/32e476e1c79a548997d7501976c162e94a81afc3)中与用户更新、加入项目和成员更新相关的部分。仅系统所有者能授予或撤销系统所有权。项目所有者只能管理自己项目的所有权，系统所有者可以管理所有项目。
 - 保留本分支的目标用户权限检查、角色授权上限和插件限制。普通表单省略 `isOwner` 或回传持久化原值时不写这一列，避免覆盖并发变更。插件必须省略该字段。
 - 项目成员权限与角色变更在同一事务中保存。只改成员身份或权限时不写系统用户表。角色写入被拒绝时，成员变更一并回滚。无需数据库迁移。
-- 加入项目和更新成员后，调用方可以通过返回的成员记录继续查询关联用户和项目。服务自行提交时解除记录与已结束事务的绑定。调用方传入事务或只传入事务客户端时，关联查询继续使用该事务，提交或回滚由调用方决定。
+- 提交 `13de39450` 修正加入项目和更新成员后的关联查询。服务自行提交时解除记录与已结束事务的绑定。调用方传入事务或只传入事务客户端时，关联查询继续使用该事务，提交或回滚由调用方决定。
 - 同步上游时运行 `go test ./internal/server/biz -run '^Test(OwnerChange|UpdateUserPermissionEscalation|ProjectOwnershipPermissions|ProjectMembershipReturnAfterSave|UserEditsPreserveConcurrentOwnership|UpdateProjectUser|AddUserToProject|PluginScopedUserAndRoleManagement)'`，核对拒绝后的持久化状态、普通编辑和成员保存后的关联查询。
 
-### 执行记录读取范围（2026-12-27，待发布）
+### 执行记录读取范围（2026-12-27，rc1-fork.60）
 
 - 本地提交 `7e0f9cc7d` 参考[上游执行记录授权修复](https://github.com/looplj/axonhub/commit/6d0373d7e4d5434fbf4e424d66b13e3978e74d7d)，让执行详情和关联执行列表复用所属请求的读取策略。额外核对请求存在且项目一致，执行记录的写入规则保持原样。无需数据库迁移。
 - 保留管理端按项目查看其他成员请求的语义。[项目服务账号](zh/guides/permissions.md#服务账号密钥的作用域)持有 `read_requests` 即可只读查询本项目请求和执行，个人密钥不能凭该作用域取得同等权限。推理调用原有的 `write_requests` 规则不变。
