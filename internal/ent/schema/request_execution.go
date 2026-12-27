@@ -20,10 +20,13 @@ type RequestExecution struct {
 	ent.Schema
 }
 
-// Apply the API key's project boundary to every execution read, including
-// standalone nodes. Other callers keep their existing execution access.
+// Direct nodes and request edges share the request's read rules. Execution
+// writes have a separate lifecycle and do not inherit request mutations.
 func (RequestExecution) Policy() ent.Policy {
-	return privacy.Policy{Query: privacy.QueryPolicy{scopes.APIKeyProjectRequestReadRule()}}
+	return privacy.Policy{Query: privacy.QueryPolicy{
+		scopes.RequestExecutionParentRule(),
+		Request{}.Policy(),
+	}}
 }
 
 func (RequestExecution) Mixin() []ent.Mixin {

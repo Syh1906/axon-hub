@@ -10,7 +10,9 @@ import (
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
+	"github.com/looplj/axonhub/internal/ent/apikey"
 	"github.com/looplj/axonhub/internal/ent/enttest"
+	"github.com/looplj/axonhub/internal/ent/privacy"
 	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/ent/usagelog"
 	"github.com/looplj/axonhub/internal/scopes"
@@ -153,6 +155,76 @@ func TestUserProjectScopeReadRequestsRulePreservesProjectAudit(t *testing.T) {
 	otherProject := contexts.WithProjectID(contexts.WithUser(context.Background(), projectRequestUser(2, projectID+1, false, nil)), projectID+1)
 	_, err = client.Request.Get(ent.NewContext(otherProject, client), creatorRequest.ID)
 	require.True(t, ent.IsNotFound(err))
+}
+
+func TestRequestExecutionProjectAccess(t *testing.T) {
+	db := enttest.NewEntClient(t, "sqlite3", "file:ent?mode=memory&_fk=0")
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	seed := authz.WithTestBypass(ent.NewContext(t.Context(), db))
+	project := db.Project.Create().SetName("current").SaveX(seed)
+	other := db.Project.Create().SetName("other").SaveX(seed)
+	addRequest := func(projectID int) *ent.Request {
+		return db.Request.Create().SetProjectID(projectID).SetUserID(2).SetSource(request.SourcePlayground).
+			SetModelID("test").SetStatus("completed").SetRequestBody([]byte("{}")).SaveX(seed)
+	}
+	addExecution := func(projectID, requestID int) *ent.RequestExecution {
+		return db.RequestExecution.Create().SetProjectID(projectID).SetRequestID(requestID).
+			SetModelID("test").SetStatus("completed").SetRequestBody([]byte("{}")).SaveX(seed)
+	}
+	own, outside := addRequest(project.ID), addRequest(other.ID)
+	visible := addExecution(project.ID, own.ID)
+	addExecution(other.ID, outside.ID)
+	// A denormalized project ID must not admit an execution from a different parent.
+	addExecution(project.ID, outside.ID)
+	addExecution(other.ID, own.ID)
+	addExecution(project.ID, outside.ID+1) // No parent request.
+
+	userCtx := func(user *ent.User) context.Context {
+		ctx := contexts.WithUser(authz.NewUserContext(t.Context(), user.ID), user)
+		return contexts.WithProjectID(ctx, project.ID)
+	}
+	keyCtx := func(kind apikey.Type, permissions ...string) context.Context {
+		key := &ent.APIKey{ID: 1, Type: kind, ProjectID: project.ID, Scopes: permissions}
+		return contexts.WithAPIKey(authz.NewAPIKeyContext(t.Context(), key.ID, key.ProjectID), key)
+	}
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		allowed bool
+	}{
+		{"project reader", userCtx(projectRequestUser(1, project.ID, false, nil)), true},
+		{"project owner", userCtx(&ent.User{ID: 1, Edges: ent.UserEdges{
+			ProjectUsers: []*ent.UserProject{{ProjectID: project.ID, IsOwner: true}},
+		}}), true},
+		{"system reader in selected project", userCtx(&ent.User{ID: 1, Scopes: []string{"read_requests"}}), true},
+		{"other project reader", userCtx(projectRequestUser(1, other.ID, false, nil)), false},
+		{"user without scope", userCtx(&ent.User{ID: 1}), false},
+		{"read-only service account", keyCtx(apikey.TypeServiceAccount, "read_requests"), true},
+		{"service account without scope", keyCtx(apikey.TypeServiceAccount), false},
+		{"personal key without inference grant", keyCtx(apikey.TypePersonal, "read_requests"), false},
+		{"personal inference key", keyCtx(apikey.TypePersonal, "write_requests"), true},
+		{"inference key", keyCtx(apikey.TypeUser, "write_requests"), true},
+		{"anonymous", t.Context(), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := ent.NewContext(tc.ctx, db)
+			requests, requestErr := db.Request.Query().IDs(ctx)
+			executions, executionErr := db.RequestExecution.Query().IDs(ctx)
+			related, relatedErr := own.QueryExecutions().IDs(ctx)
+			if !tc.allowed {
+				for _, err := range []error{requestErr, executionErr, relatedErr} {
+					require.ErrorIs(t, err, privacy.Deny)
+				}
+				return
+			}
+			require.NoError(t, requestErr)
+			require.NoError(t, executionErr)
+			require.NoError(t, relatedErr)
+			require.Equal(t, []int{own.ID}, requests)
+			require.Equal(t, []int{visible.ID}, executions)
+			require.Equal(t, executions, related)
+		})
+	}
 }
 
 func projectRequestUser(id, projectID int, isOwner bool, systemScopes []string) *ent.User {
