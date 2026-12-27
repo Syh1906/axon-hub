@@ -15,6 +15,7 @@ import (
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
 	"github.com/looplj/axonhub/llm/streams"
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 )
 
 type budgetAdmission struct {
@@ -52,6 +53,9 @@ func (m *budgetAdmission) OnOutboundRawRequest(ctx context.Context, raw *httpcli
 		}
 		return raw, nil
 	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	var denied *biz.BudgetDenied
 	if !errors.As(err, &denied) {
 		log.Error(ctx, "budget admission failed", log.Cause(err))
@@ -62,37 +66,29 @@ func (m *budgetAdmission) OnOutboundRawRequest(ctx context.Context, raw *httpcli
 	}
 	return nil, denied
 }
+
 func (s *PersistenceState) reservePricedAttempt(ctx context.Context, raw *httpclient.Request) (bool, error) {
 	service := s.UsageLogService.BudgetService
+	if s.video != nil {
+		// 视频抽帧可能触发多轮内部推理，每一轮仍需覆盖完整预估。
+		amount, err := service.Estimate(ctx, s.RequestExec, s.LlmRequest, raw, estimatePromptTokens(s.LlmRequest))
+		return service.ReserveAttempt(ctx, s.APIKey.ProjectID, s.APIKey.ID, s.Request.ID, s.RequestExec.ID, amount, err, s.RequestExec.CostSnapshot)
+	}
 	var quote biz.BudgetQuote
 	var quoteErr error
-	continuation := s.ResponsesContinuation
-	needsHistory := continuation != nil && continuation.lane == nil && !continuation.complete && continuation.owner != nil &&
-		continuation.owner.Origin.Generation != 0
-	if needsHistory {
-		quoteErr = biz.ErrBudgetNeedsHistoryQuote
-	} else if s.LlmRequest == nil || s.LlmRequest.RequestType != llm.RequestTypeTokenCount {
-		quote, quoteErr = service.Quote(ctx, s.RequestExec, s.LlmRequest, raw, estimatePromptTokens(s.LlmRequest))
-	}
-	held, err := service.ReserveQuotedAttempt(ctx, s.APIKey.ProjectID, s.APIKey.ID, s.Request.ID, s.RequestExec.ID, quote, quoteErr, s.RequestExec.CostSnapshot)
-	if errors.Is(err, biz.ErrBudgetNeedsHistoryQuote) {
-		if continuation.owner.Snapshot == nil {
-			quoteErr = continuation.loadHTTPSnapshot(ctx)
-		} else {
-			quoteErr = nil
-		}
-		if quoteErr == nil {
-			full, restoreErr := expandResponsesSnapshot(raw.Body, continuation.owner.Snapshot)
-			quoteErr = restoreErr
-			if restoreErr == nil {
-				input := *raw
-				input.Body, input.JSONBody = full, full
-				quote, quoteErr = service.Quote(ctx, s.RequestExec, s.LlmRequest, &input, estimatePromptTokens(s.LlmRequest))
+	if s.LlmRequest == nil || s.LlmRequest.RequestType != llm.RequestTypeTokenCount {
+		input := raw
+		// 只用本地可恢复的上下文。快照被淘汰时按增量估算，不阻断健康连接。
+		if c := s.ResponsesContinuation; c != nil && !c.complete && c.owner != nil && c.owner.Snapshot != nil {
+			if full, err := expandResponsesSnapshot(raw.Body, c.owner.Snapshot); err == nil {
+				expanded := *raw
+				expanded.Body, expanded.JSONBody = full, full
+				input = &expanded
 			}
 		}
-		held, err = service.ReserveQuotedAttempt(ctx, s.APIKey.ProjectID, s.APIKey.ID, s.Request.ID, s.RequestExec.ID, quote, quoteErr, s.RequestExec.CostSnapshot)
+		quote, quoteErr = service.Quote(ctx, s.RequestExec, s.LlmRequest, input, estimatePromptTokens(s.LlmRequest))
 	}
-	return held, err
+	return service.ReserveQuotedAttempt(ctx, s.APIKey.ProjectID, s.APIKey.ID, s.Request.ID, s.RequestExec.ID, quote, quoteErr, s.RequestExec.CostSnapshot)
 }
 
 func (m *budgetAdmission) OnOutboundRawError(ctx context.Context, _ error) {
@@ -175,7 +171,7 @@ func (e *budgetExecutor) Do(ctx context.Context, request *httpclient.Request) (*
 		}
 		return nil, ownerErr
 	}
-	return response, e.releaseUnsent(ctx, err)
+	return response, e.releaseUnsent(ctx, request, err)
 }
 func (e *budgetExecutor) DoStream(ctx context.Context, request *httpclient.Request) (streams.Stream[*httpclient.StreamEvent], error) {
 	cancel := func() {}
@@ -198,7 +194,7 @@ func (e *budgetExecutor) DoStream(ctx context.Context, request *httpclient.Reque
 		return nil, ownerErr
 	}
 	if err != nil {
-		err = e.releaseUnsent(ctx, err)
+		err = e.releaseUnsent(ctx, request, err)
 		cancel()
 		return nil, err
 	}
@@ -206,13 +202,22 @@ func (e *budgetExecutor) DoStream(ctx context.Context, request *httpclient.Reque
 		cancel()
 		return stream, nil
 	}
-	return &budgetStream{Stream: stream, ctx: ctx, service: e.service, executionID: e.execution.ID, attempt: e.attempt, cancel: cancel, meter: e.state.httpMeter}, nil
+	checkRefusal := e.execution.Selection != nil && e.execution.Selection.UpstreamTransport == responses.TransportWebSocket
+	return &budgetStream{Stream: stream, ctx: ctx, service: e.service, executionID: e.execution.ID, attempt: e.attempt, cancel: cancel, meter: e.state.httpMeter, checkRefusal: checkRefusal}, nil
 }
 
 // MarkSent fences the transport before checkout. Only the transport can
 // attest that a local continuation failure occurred before any provider write.
-func (e *budgetExecutor) releaseUnsent(ctx context.Context, cause error) error {
+func (e *budgetExecutor) releaseUnsent(ctx context.Context, request *httpclient.Request, cause error) error {
 	if !transportConfirmedUnsent(cause) {
+		// 上游明确拒收时释放费用，保留真实的派发记录。
+		if e.held && !request.IsVideoCreate() && canRetryBillingDispatch(request, cause) {
+			persistCtx, cancel := xcontext.DetachWithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			if err := e.service.ReleaseUnwrittenAttempt(persistCtx, e.execution.ID); err != nil {
+				return errors.Join(cause, &biz.BudgetDenied{Reason: "accounting_unavailable"})
+			}
+		}
 		return cause
 	}
 	persistCtx, cancel := xcontext.DetachWithTimeout(ctx, 10*time.Second)
@@ -229,13 +234,38 @@ func transportConfirmedUnsent(err error) bool {
 
 type budgetStream struct {
 	streams.Stream[*httpclient.StreamEvent]
-	meter       *httpAttemptMeter
-	ctx         context.Context
-	service     *biz.BudgetService
-	executionID int
-	attempt     *biz.BudgetAttempt
-	cancel      context.CancelFunc
+	checkRefusal bool
+	current      *httpclient.StreamEvent
+	meter        *httpAttemptMeter
+	ctx          context.Context
+	service      *biz.BudgetService
+	executionID  int
+	attempt      *biz.BudgetAttempt
+	cancel       context.CancelFunc
 }
+
+// WS 在建立流之后才收到拒收帧。只有第一帧能证明上游没有开始执行。
+func (s *budgetStream) Next() bool {
+	s.current = nil
+	if !s.Stream.Next() {
+		return false
+	}
+	s.current = s.Stream.Current()
+	if s.checkRefusal {
+		s.checkRefusal = false
+		cause := responses.TopLevelWebSocketError([]*httpclient.StreamEvent{s.current})
+		if rejection, ok := errors.AsType[*httpclient.Error](cause); ok && !errors.Is(cause, httpclient.ErrRequestMayHaveExecuted) && biz.BillingRequestRejected(rejection.StatusCode) {
+			ctx, cancel := xcontext.DetachWithTimeout(s.ctx, 10*time.Second)
+			defer cancel()
+			if err := s.service.ReleaseUnwrittenAttempt(ctx, s.executionID); err != nil {
+				log.Error(ctx, "release rejected WebSocket attempt", log.Cause(err))
+			}
+		}
+	}
+	return true
+}
+
+func (s *budgetStream) Current() *httpclient.StreamEvent { return s.current }
 
 func (s *budgetStream) Close() error {
 	if s.cancel != nil {

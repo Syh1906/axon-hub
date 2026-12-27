@@ -33,12 +33,13 @@ func TestBudgetQuoteReservesOutputButOnlySettlesUsage(t *testing.T) {
 	quote, err := f.service.Quote(f.ctx, exec, &llm.Request{}, nil, 80000)
 	require.NoError(t, err)
 	require.Equal(t, "1.12768000", quote.estimate.String())
-	require.Equal(t, "0.96384000", quote.minimum.String())
+	require.Zero(t, quote.minimum)
 	explicit, err := f.service.Quote(f.ctx, exec, &llm.Request{MaxTokens: new(int64(8192))}, nil, 80000)
 	require.NoError(t, err)
 	_, err = f.service.ReserveQuotedAttempt(f.ctx, f.key.ProjectID, f.key.ID, 1, 1, explicit, nil)
-	require.ErrorContains(t, err, "exceeds available budget 1.00000000")
-	require.Zero(t, f.db.BudgetCharge.Query().CountX(f.ctx))
+	require.NoError(t, err)
+	require.Equal(t, "1.12768000", f.creditView(t).Windows[1].Reserved)
+	require.NoError(t, f.service.EndAttempt(f.ctx, 1))
 	short, err := f.service.Estimate(f.ctx, exec, &llm.Request{MaxTokens: new(int64(1000))}, nil, 80000)
 	require.NoError(t, err)
 	require.Equal(t, "0.84000000", short.String())
@@ -47,7 +48,7 @@ func TestBudgetQuoteReservesOutputButOnlySettlesUsage(t *testing.T) {
 	held, err := f.service.ReserveQuotedAttempt(f.ctx, f.key.ProjectID, f.key.ID, 4, 4, quote, nil)
 	require.NoError(t, err)
 	require.True(t, held)
-	require.Equal(t, "1.00000000", f.creditView(t).Windows[1].Reserved)
+	require.Equal(t, "1.12768000", f.creditView(t).Windows[1].Reserved)
 	require.NoError(t, f.service.EndAttempt(f.ctx, 4))
 
 	f.applyCreditRow(t, f.creditRow(t, &FixedCreditInput{Balance: new("1"), ExpectedAvailable: "0"}))
@@ -66,22 +67,22 @@ func TestBudgetQuoteReservesOutputButOnlySettlesUsage(t *testing.T) {
 	require.Equal(t, "0.00000000", *view.FixedReserved)
 }
 
-func TestBudgetAdaptiveHoldUsesTightestBalance(t *testing.T) {
+func TestBudgetMixedFeesRequireFixedCostOnBothAccounts(t *testing.T) {
 	f := newBudgetFixture(t)
 	f.configure(t, "key", f.key.ID, "1.05")
 	f.applyCreditRow(t, f.creditRow(t, &FixedCreditInput{Balance: new("0.4"), ExpectedAvailable: "0"},
 		&BudgetRuleInput{Period: budget.Daily, Mode: budget.Fixed, Limit: "0.6"}))
-	quote := BudgetQuote{estimate: budgetAmount(t, "1.12768"), minimum: budgetAmount(t, "0.96384")}
+	quote := BudgetQuote{estimate: budgetAmount(t, "1.12768"), minimum: budgetAmount(t, "0.96384"), inflight: true}
 	reserve := func(id int) error {
-		_, err := f.service.ReserveQuotedAttempt(f.ctx, f.key.ProjectID, f.key.ID, id, id, quote, nil)
+		_, err := f.service.reserveQuotedAttempt(f.ctx, f.key.ProjectID, f.key.ID, id, id, quote, nil)
 		return err
 	}
 	require.NoError(t, reserve(1))
 	require.NoError(t, reserve(1))
-	require.ErrorContains(t, reserve(2), "no budget currently available")
+	require.ErrorContains(t, reserve(2), "budget_in_use")
 	require.Equal(t, "0.40000000", *f.creditView(t).FixedReserved)
 	for _, account := range f.db.BudgetAccount.Query().AllX(f.ctx) {
-		require.EqualValues(t, budgetAmount(t, "1"), account.Reserved)
+		require.EqualValues(t, quote.estimate, account.Reserved)
 	}
 	require.NoError(t, f.service.MarkSent(f.ctx, 1))
 	require.Error(t, f.service.ResizeUnwrittenAttempt(f.ctx, 1, quote.estimate, nil))
@@ -249,8 +250,8 @@ func TestBudgetQuoteWithImplicitOutputFitsRemainingGroupBudget(t *testing.T) {
 	quote, err := f.service.Estimate(f.ctx, exec, req, raw, 0)
 	require.NoError(t, err)
 	require.NoError(t, f.service.Reserve(f.ctx, f.key.ProjectID, f.key.ID, 2, 2, quote, nil))
-	// 输入按 188218 个 Token 的最高候选单价预留，输出按 8192 个预留。
-	require.Equal(t, "2.20986000", quote.String())
+	// 输入按 141163 个 Token 的最高候选单价预留，输出按 8192 个预留。
+	require.Equal(t, "1.73931000", quote.String())
 	require.Equal(t, body, string(raw.Body))
 	require.Nil(t, req.MaxTokens)
 	require.Nil(t, req.MaxCompletionTokens)
@@ -280,14 +281,13 @@ func TestBudgetQuoteOutputLimitSources(t *testing.T) {
 		req        llm.Request
 		body       string
 		want       string
-		minimum    string
 	}{
-		{"small model", 2048, llm.Request{}, "{}", "0.00204800", "0.00204800"},
-		{"medium model", 6000, llm.Request{}, "{}", "0.00600000", "0.00409600"},
-		{"large model", 128000, llm.Request{}, "{}", "0.00819200", "0.00409600"},
-		{"explicit completion limit", 128000, llm.Request{MaxCompletionTokens: lo.ToPtr(int64(64000))}, "{}", "0.06400000", "0.06400000"},
-		{"final output override", 128000, llm.Request{MaxTokens: lo.ToPtr(int64(4096))}, `{"max_output_tokens":32000}`, "0.03200000", "0.03200000"},
-		{"final output matches default", 128000, llm.Request{}, `{"max_output_tokens":8192}`, "0.00819200", "0.00819200"},
+		{"small model", 2048, llm.Request{}, "{}", "0.00204800"},
+		{"medium model", 6000, llm.Request{}, "{}", "0.00600000"},
+		{"large model", 128000, llm.Request{}, "{}", "0.00819200"},
+		{"explicit completion limit", 128000, llm.Request{MaxCompletionTokens: lo.ToPtr(int64(64000))}, "{}", "0.06400000"},
+		{"final output override", 128000, llm.Request{MaxTokens: lo.ToPtr(int64(4096))}, `{"max_output_tokens":32000}`, "0.03200000"},
+		{"final output matches default", 128000, llm.Request{}, `{"max_output_tokens":8192}`, "0.00819200"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			snap := &objects.RequestCostSnapshot{
@@ -298,12 +298,12 @@ func TestBudgetQuoteOutputLimitSources(t *testing.T) {
 			quote, err := (&BudgetService{}).Quote(t.Context(), &ent.RequestExecution{CostSnapshot: snap}, &tc.req, &httpclient.Request{Body: []byte(tc.body)}, 0)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, quote.estimate.String())
-			require.Equal(t, tc.minimum, quote.minimum.String())
+			require.Zero(t, quote.minimum)
 		})
 	}
 }
 
-func TestBudgetAdaptiveHoldPreservesInputFeesAndTierPrices(t *testing.T) {
+func TestBudgetInflightPreservesFixedFeesAndTierPrices(t *testing.T) {
 	input := createPriceItem(objects.PricingModeUsagePerUnit, 8)
 	write := createPriceItem(objects.PricingModeUsagePerUnit, 10)
 	write.ItemCode = objects.PriceItemCodeWriteCachedTokens
@@ -325,12 +325,12 @@ func TestBudgetAdaptiveHoldPreservesInputFeesAndTierPrices(t *testing.T) {
 	require.NoError(t, err)
 	// 固定费 1，输入预留 0.4，首档输出预留 0.08192，次档输出预留 0.02048。
 	require.Equal(t, "1.50240000", quote.estimate.String())
-	require.Equal(t, "1.48192000", quote.minimum.String())
+	require.Equal(t, "1.00000000", quote.minimum.String())
 	output.Pricing.UsageTiered.Tiers[1].PricePerUnit = decimal.NewFromInt(80)
 	quote, err = (&BudgetService{}).Quote(t.Context(), &ent.RequestExecution{CostSnapshot: snapshot}, &llm.Request{}, nil, 80000)
 	require.NoError(t, err)
 	require.Equal(t, "1.64576000", quote.estimate.String())
-	require.Equal(t, "1.52288000", quote.minimum.String())
+	require.Equal(t, "1.00000000", quote.minimum.String())
 }
 
 func TestBudgetQuoteGeminiOutputOverride(t *testing.T) {
@@ -367,14 +367,14 @@ func TestBudgetQuoteKeepsFinalTextAndOutputLimits(t *testing.T) {
 	body := []byte(`{"input":"` + strings.Repeat("x", 30000) + `","max_output_tokens":1000}`)
 	quote, err := service.Estimate(t.Context(), execution, request, &httpclient.Request{Body: []byte(`{"max_output_tokens":1}`), JSONBody: body}, 0)
 	require.NoError(t, err)
-	require.Greater(t, quote, budgetAmount(t, "0.0054"))
+	require.Equal(t, budgetAmount(t, "0.00450324"), quote)
 	_, err = service.Estimate(t.Context(), execution, request, &httpclient.Request{Body: []byte(`{"max_output_tokens":0}`)}, 0)
 	require.ErrorContains(t, err, "invalid output limit")
 	// JSON-looking text remains billable text, not a protocol image part.
 	body = []byte(`{"input":"data:image/png;base64,` + strings.Repeat("A", 30000) + `"}`)
 	quote, err = service.Estimate(t.Context(), execution, request, &httpclient.Request{Body: body}, 0)
 	require.NoError(t, err)
-	require.Greater(t, quote, budgetAmount(t, "0.0036"))
+	require.Equal(t, budgetAmount(t, "0.00270468"), quote)
 }
 
 func TestBudgetQuoteInputCacheAlternativesAreExclusive(t *testing.T) {

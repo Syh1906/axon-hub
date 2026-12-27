@@ -270,7 +270,7 @@ type dispatchRecordingExecutor struct {
 // 接受请求后，解码失败、超时或流中断都不能证明上游没有执行。
 // 只有明确拒收，或连接尚未建立时，才允许交易请求再次调度。
 func canRetryBillingDispatch(req *httpclient.Request, err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
 		return false
 	}
 	if rejection, ok := errors.AsType[*httpclient.Error](err); ok {
@@ -462,7 +462,7 @@ func extractExecutionErrorInfo(err error, secret string) *biz.ExecutionErrorInfo
 	if err == nil {
 		return nil
 	}
-	failure := &objects.RequestExecutionFailure{Source: "gateway"}
+	failure := &objects.RequestExecutionFailure{Source: "gateway", MayHaveExecuted: errors.Is(err, httpclient.ErrRequestMayHaveExecuted)}
 	info := &biz.ExecutionErrorInfo{Failure: failure}
 	if ruled, ok := errors.AsType[*ReplyRuleError](err); ok {
 		if ruled.Original != nil {

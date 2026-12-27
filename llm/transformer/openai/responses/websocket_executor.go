@@ -141,6 +141,7 @@ func aggregateStream(ctx context.Context, stream streams.Stream[*httpclient.Stre
 	agg := NewStreamAggregation()
 	var billingTier string
 	var protocolErr error
+	started := false
 	for stream.Next() {
 		ev := stream.Current()
 		if ev == nil || protocolErr != nil {
@@ -148,8 +149,12 @@ func aggregateStream(ctx context.Context, stream streams.Stream[*httpclient.Stre
 		}
 		if ev.Type == string(StreamEventTypeError) {
 			protocolErr = TopLevelWebSocketError([]*httpclient.StreamEvent{ev})
+			if started {
+				protocolErr = fmt.Errorf("%w: %w", httpclient.ErrRequestMayHaveExecuted, protocolErr)
+			}
 			continue
 		}
+		started = true
 		if acceptTier && isTerminalWebSocketEvent(ev.Type) {
 			tier := gjson.GetBytes(ev.Data, "response."+httpclient.BillingTierField)
 			if tier.Type == gjson.String {
@@ -235,11 +240,15 @@ func TopLevelWebSocketError(chunks []*httpclient.StreamEvent) error {
 				return fmt.Errorf("failed to encode websocket error response: %w", err)
 			}
 
-			return &httpclient.Error{
+			cause := &httpclient.Error{
 				StatusCode: event.Status,
 				Status:     http.StatusText(event.Status),
 				Body:       body,
 			}
+			if gjson.GetBytes(chunk.Data, "usage").Exists() || gjson.GetBytes(chunk.Data, "response").Exists() {
+				return fmt.Errorf("%w: %w", httpclient.ErrRequestMayHaveExecuted, cause)
+			}
+			return cause
 		}
 		if event.Code != "" && event.Message != "" {
 			return fmt.Errorf("websocket error event: %s: %s", event.Code, event.Message)

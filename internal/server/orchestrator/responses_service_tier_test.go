@@ -291,6 +291,78 @@ func TestResponsesTierWebSocketSettlement(t *testing.T) {
 	t.Run("non-streaming gateway", func(t *testing.T) { checkWebSocketBilling(t, "fast", false) })
 }
 
+func TestBudgetWebSocketRefusal(t *testing.T) {
+	for _, stream := range []bool{true, false} {
+		for _, started := range []bool{false, true} {
+			t.Run(fmt.Sprintf("stream=%t/started=%t", stream, started), func(t *testing.T) {
+				wire := make(chan int64, 1)
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer conn.Close()
+					_, message, err := conn.ReadMessage()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					select {
+					case wire <- gjson.GetBytes(message, "max_output_tokens").Int():
+					default:
+						t.Error("unexpected second dispatch")
+					}
+					if started {
+						err = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"resp_partial","object":"response","status":"in_progress","model":"gpt-4","output":[]}}`))
+						if err != nil {
+							t.Error(err)
+							return
+						}
+					}
+					if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","status":429,"error":{"code":"rate_limit","message":"busy"}}`)); err != nil {
+						t.Error(err)
+					}
+				}))
+				t.Cleanup(server.Close)
+				ctx, processor, db, c := responsesOriginGateway(t, &mockExecutor{})
+				c.Channel.BaseURL = server.URL
+				ws, err := responses.NewOutboundTransformerWithConfig(&responses.Config{BaseURL: server.URL, APIKeyProvider: auth.NewStaticKeyProvider("fixture"), Transport: responses.TransportWebSocket})
+				require.NoError(t, err)
+				c.Channel.Outbound, c.APIFormat = ws, ws.APIFormat().String()
+				c.Channel.Settings = &objects.ChannelSettings{}
+				ctx = shared.WithResponsesWebSocket(attachTierBudget(t, ctx, processor, db, c))
+				result, err := processor.Process(ctx, &httpclient.Request{Method: "POST", Headers: http.Header{biz.BillingTransactionIDHeader: {"tx-ws-budget"}}, Body: []byte(fmt.Sprintf(`{"model":"gpt-4","input":"hello","stream":%t,"max_output_tokens":128000}`, stream))})
+				var refused bool
+				if err == nil && stream {
+					for result.ChatCompletionStream.Next() {
+						event := result.ChatCompletionStream.Current()
+						if event != nil && gjson.GetBytes(event.Data, "status").Int() == 429 {
+							refused = true
+						}
+					}
+					err = result.ChatCompletionStream.Err()
+					require.NoError(t, result.ChatCompletionStream.Close())
+				}
+				require.True(t, err != nil || refused)
+				require.Len(t, wire, 1)
+				require.EqualValues(t, 128000, <-wire)
+				charge := db.BudgetCharge.Query().OnlyX(ctx)
+				receipt, err := processor.RequestService.GetBillingReceiptByCorrelationID(ctx, charge.KeyID, "tx-ws-budget")
+				require.NoError(t, err)
+				if started {
+					require.Equal(t, budgetcharge.StatusUnknown, charge.Status)
+					require.NotNil(t, charge.ReservationReleasedAt)
+					require.False(t, receipt.Confirmed)
+				} else {
+					require.Equal(t, budgetcharge.StatusReleased, charge.Status)
+					require.Zero(t, db.BudgetAccount.Query().OnlyX(ctx).Reserved)
+				}
+			})
+		}
+	}
+}
+
 func checkWebSocketBilling(t *testing.T, peerTier string, stream bool) {
 	t.Helper()
 	received := make(chan string, 1)

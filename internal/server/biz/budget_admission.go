@@ -39,6 +39,9 @@ type BudgetDenied struct {
 
 func (e *BudgetDenied) Error() string {
 	message := fmt.Sprintf("%s budget: %s (%s)", e.Scope, e.Reason, e.Period)
+	if e.Reason == "budget_in_use" {
+		return fmt.Sprintf("%s, waiting for other requests to settle (%s reserved)", message, e.reserved)
+	}
 	if e.Reason == "insufficient_budget" {
 		if e.CandidateOnly {
 			if e.minimum > 0 && e.minimum < e.estimate {
@@ -72,10 +75,7 @@ func (s *BudgetService) Reserve(ctx context.Context, projectID, keyID, requestID
 	return err
 }
 
-// ErrBudgetNeedsHistoryQuote asks for a full continuation quote only for an active account.
 var ErrBillingGroupChanged = errors.New("key group changed during pricing")
-
-var ErrBudgetNeedsHistoryQuote = errors.New("active budget requires complete continuation estimate")
 
 // ReserveAttempt reports whether the committed admission owns a real charge.
 func (s *BudgetService) ReserveAttempt(ctx context.Context, projectID, keyID, requestID, executionID int, estimate budget.Amount, quoteErr error, prices ...*objects.RequestCostSnapshot) (bool, error) {
@@ -84,6 +84,23 @@ func (s *BudgetService) ReserveAttempt(ctx context.Context, projectID, keyID, re
 
 // ReserveQuotedAttempt 在同一笔事务内确定两个账户共用的预占金额并登记请求。
 func (s *BudgetService) ReserveQuotedAttempt(ctx context.Context, projectID, keyID, requestID, executionID int, quote BudgetQuote, quoteErr error, prices ...*objects.RequestCostSnapshot) (bool, error) {
+	// 只等待其他请求的暂占，事务外退避，每次重新锁定并读取密钥和分组。
+	until := time.Now().Add(2 * time.Second)
+	for delay := 50 * time.Millisecond; ; delay = min(2*delay, 400*time.Millisecond) {
+		held, err := s.reserveQuotedAttempt(ctx, projectID, keyID, requestID, executionID, quote, quoteErr, prices...)
+		var denied *BudgetDenied
+		if !errors.As(err, &denied) || denied.Reason != "budget_in_use" || ent.TxFromContext(ctx) != nil || !time.Now().Before(until) {
+			return held, err
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(min(delay, time.Until(until))):
+		}
+	}
+}
+
+func (s *BudgetService) reserveQuotedAttempt(ctx context.Context, projectID, keyID, requestID, executionID int, quote BudgetQuote, quoteErr error, prices ...*objects.RequestCostSnapshot) (bool, error) {
 	var held bool
 	err := s.transaction(ctx, func(ctx context.Context, db *ent.Client) error {
 		held = false
@@ -205,6 +222,7 @@ func (s *BudgetService) ReserveQuotedAttempt(ctx context.Context, projectID, key
 // Check every global restriction before any quote-specific denial.
 func checkBudgetAccounts(ctx context.Context, db *ent.Client, accounts []*ent.BudgetAccount, quote BudgetQuote, quoteErr error, now time.Time) (bool, budget.Amount, error) {
 	active := false
+	var busy *BudgetDenied
 	estimate := quote.estimate
 	usages := make(map[int]map[budget.Period]budget.Usage, len(accounts))
 	// Check all global constraints before classifying a quote-specific rejection.
@@ -220,13 +238,14 @@ func checkBudgetAccounts(ctx context.Context, db *ent.Client, accounts []*ent.Bu
 			return false, 0, err
 		}
 		if blocked != nil {
+			if quote.inflight && account.Reserved > 0 && blocked.Reason == "insufficient_budget" {
+				busy = &BudgetDenied{Scope: blocked.Scope, Period: blocked.Period, Reason: "budget_in_use", reserved: budget.Amount(account.Reserved)}
+				continue
+			}
 			return false, 0, &BudgetDenied{Scope: blocked.Scope, Period: blocked.Period, Reason: blocked.Reason, reserved: budget.Amount(account.Reserved)}
 		}
 	}
 	for _, account := range accounts {
-		if errors.Is(quoteErr, ErrBudgetNeedsHistoryQuote) && !account.State.Policy.StartedAt.IsZero() {
-			return false, 0, ErrBudgetNeedsHistoryQuote
-		}
 		if quoteErr != nil && account.State.HasLimits() {
 			return false, 0, &BudgetDenied{Scope: string(account.OwnerKind), Reason: "pricing_unavailable", CandidateOnly: true}
 		}
@@ -237,14 +256,24 @@ func checkBudgetAccounts(ctx context.Context, db *ent.Client, accounts []*ent.Bu
 		if blocked == nil {
 			continue
 		}
-		if blocked.Available < quote.minimum {
-			return false, 0, &BudgetDenied{
-				Scope: blocked.Scope, Period: blocked.Period, Reason: blocked.Reason, CandidateOnly: true,
-				estimate: quote.estimate, minimum: quote.minimum, available: blocked.Available, reserved: budget.Amount(account.Reserved),
+		if quote.inflight {
+			// 无其他在途占用时，上面的正余额校验通过即可承担用量浮动。
+			// 仍登记完整预估，不允许另一个请求重复使用同一份余额。
+			if account.Reserved > 0 {
+				busy = &BudgetDenied{Scope: blocked.Scope, Period: blocked.Period, Reason: "budget_in_use", reserved: budget.Amount(account.Reserved)}
+				continue
+			}
+			if blocked.Available >= quote.minimum {
+				continue
 			}
 		}
-		// 余额不足常规预估时，占满较紧的账户，避免并发请求反复使用同一份余量。
-		estimate = blocked.Available
+		return false, 0, &BudgetDenied{
+			Scope: blocked.Scope, Period: blocked.Period, Reason: blocked.Reason, CandidateOnly: true,
+			estimate: quote.estimate, minimum: quote.minimum, available: blocked.Available, reserved: budget.Amount(account.Reserved),
+		}
+	}
+	if busy != nil {
+		return false, 0, busy
 	}
 	return active, estimate, nil
 }

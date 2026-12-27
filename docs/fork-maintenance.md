@@ -1,5 +1,13 @@
 # Fork 维护台账
 
+## rc1-fork.59 文本请求余额检查与在途预留（2026-12-27）
+
+本版沿用 `v1.0.0-rc1` 基线，准备发布 Linux amd64、arm64 镜像和 `release.json`。从 fork.58 升级无需数据库迁移或必填配置。需要回退时切回 fork.58 镜像，保留已经入账的实际费用。
+
+按 Token 计费的文本请求在余额为正且没有其他预留时，允许预估费用超过余额。已确定的固定费用仍须覆盖。系统按真实用量扣费，单笔超额没有固定上限。同步上游时按[金额预算维护检查表](#密钥与分组金额预算)复核。
+
+本地已通过主模块 6 个相关包及独立 llm 模块的流水线和 Responses 测试。覆盖低余额大输出、同组并发、等待取消、迟到用量、WebSocket 拒收与视频任务。使用合成请求验证，未向收费上游发送测试请求。
+
 ## rc1-fork.58 分组月度摘要与消耗月榜提速（2026-12-25）
 
 [精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.58)从 `ba587e22a` 发布。[分支测试](https://github.com/Syh1906/axon-hub/actions/runs/51742728658)、构建、静态检查和 Go 漏洞检查通过。[发布流程](https://github.com/Syh1906/axon-hub/actions/runs/51745341302)已验证镜像在 PostgreSQL 17 环境中启动。唯一附件 `release.json` 记录的镜像摘要与 GHCR 的 Linux amd64 和 arm64 多架构清单一致，为 `sha256:a4892c6db62352085ed1837e80995c53b30dbbcb59326450bfad3681b495303c`。
@@ -987,6 +995,9 @@ fork 改动，由用户决定。
 - 独立复核：按用户指定 `gpt-6.1-sol / max` 审查并完成自检，修复官方 OpenAI 默认目录地址、endpoint `#` 规则、恢复默认后的 JSON/WS 状态与旧大写 WS URL 识别；补齐停止重试原因文案。官方渠道无需额外后台目录配置，第三方需要上游具备完整目录；客户端仍须设置 `model_catalog_url`。按追加需求，API 密钥名称单元格和请求调用方改为分组第一行、密钥第二行，保持原筛选行为。页面证据：[密钥分组优先](../output/implementation/axon-catalog-ws-review-20261031/key-group-first.png)、[请求调用方分组优先](../output/implementation/axon-catalog-ws-review-20261031/request-group-first.png)、[目录重置回读](../output/implementation/axon-catalog-ws-review-20261031/catalog-reset.png)。
 
 ### 密钥与分组金额预算
+
+- fork.59 起，按 Token 计价的文本生成采用[正余额准入和在途预留](zh/guides/cost-tracking.md#余额和在途预留)。无其他占用时允许预估超过余额，按实际费用结算，超额没有固定上限。已确定的固定费用仍须提前覆盖。无需迁移。
+- 同步上游时核对[预估数量](../internal/server/biz/budget_pricing.go)、[批量与多候选](../internal/server/biz/budget_output.go)、[两级额度检查](../internal/server/biz/budget_admission.go)和[流式拒收](../internal/server/orchestrator/budget.go)。保留正余额大请求、同组并发、取消等待、原始输出上限、续聊、明确拒收与迟到结算回归。
 
 - [额度重置](zh/guides/self-usage.md#重置分组或密钥额度)支持从分组和成员金额直接操作，高级设置按周期分别选择策略。旧客户端省略 `BudgetResetInput.options` 时沿用原来的固定周期重启和临时加额清除规则。
 - 同步上游时核对 [Clock](../internal/pkg/budget/window.go) 的跳过一次刷新区间和滚动整期起点。沿用原预算 JSON，无需迁移。旧版无法识别新计划，启用前应统一升级所有计费实例。回归覆盖准入、结算、批量余额、临时加额原截止点、自助页及备份恢复。

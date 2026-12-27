@@ -105,11 +105,12 @@ type RequestRoutingCandidate struct {
 // RequestExecutionFailure distinguishes a real upstream HTTP response from a
 // gateway/transport error. Body is sanitized before it reaches persistence.
 type RequestExecutionFailure struct {
-	Source        string `json:"source"`
-	Code          string `json:"code,omitempty"`
-	Type          string `json:"type,omitempty"`
-	Body          string `json:"body,omitempty"`
-	BodyTruncated bool   `json:"body_truncated,omitempty"`
+	MayHaveExecuted bool   `json:"may_have_executed,omitempty"`
+	Source          string `json:"source"`
+	Code            string `json:"code,omitempty"`
+	Type            string `json:"type,omitempty"`
+	Body            string `json:"body,omitempty"`
+	BodyTruncated   bool   `json:"body_truncated,omitempty"`
 }
 
 // RequestFailure also covers admission failures that have no upstream attempt.

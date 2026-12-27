@@ -75,7 +75,7 @@ For example, with 1 left today and 30 in fixed credit, a charge of 1.20 uses the
 
 Expand the group and click the budget mode under a key's name. Choose **Unlimited** and save to exempt future requests from spending limits and group deductions. Usage and cost reporting, suspension and expiry still apply. Switching back to **Inherit group** also restores the key's saved individual limits.
 
-The API key usage page shows the current balance independently of the reporting date. Expand the budget details to see pending amounts. An attempt can be declined without charge if the estimated input and output cost exceeds the available budget. Once sent, the request settles according to actual usage, which may cost more or less than the estimate.
+The API key usage page shows the current balance independently of the reporting date. Expand the budget details to see pending amounts. Pending requests may temporarily use the entire balance. Text generation can cost more than the remaining balance, and the gateway posts the full charge. See [Balances and in-flight reservations](cost-tracking.md#balances-and-in-flight-reservations).
 
 ### Reset a group or key budget
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/shopspring/decimal"
@@ -11,22 +12,23 @@ import (
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/channelmodelpriceversion"
-	"github.com/looplj/axonhub/internal/ent/model"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/pkg/budget"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 )
 
-// 仅用于未指定输出上限时的临时预留，不限制实际生成长度。
+// 只用于并发请求的临时预留，不改变上游请求或实际计费。
 const (
 	defaultBudgetOutputTokens int64 = 8192
-	minimumBudgetOutputTokens int64 = 4096
+	maxBudgetInputTokens      int64 = 200000
+	maxBudgetOutputTokens     int64 = 128000
 )
 
 // 只解析计费所需的标量，避免复制正文中的大图。
 type budgetRequestControls struct {
 	N                   json.RawMessage `json:"n"`
+	BestOf              json.RawMessage `json:"best_of"`
 	MaxTokens           json.RawMessage `json:"max_tokens"`
 	MaxOutputTokens     json.RawMessage `json:"max_output_tokens"`
 	MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
@@ -40,6 +42,7 @@ func (c *budgetRequestControls) decode(body []byte, format string) error {
 	type geminiRequest struct {
 		GenerationConfig struct {
 			MaxOutputTokens json.RawMessage `json:"maxOutputTokens"`
+			CandidateCount  json.RawMessage `json:"candidateCount"`
 		} `json:"generationConfig"`
 	}
 	var payload struct {
@@ -50,17 +53,20 @@ func (c *budgetRequestControls) decode(body []byte, format string) error {
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return err
 	}
+	c.N = payload.GenerationConfig.CandidateCount
 	c.MaxOutputTokens = payload.GenerationConfig.MaxOutputTokens
 	if payload.Request != nil {
+		c.N = payload.Request.GenerationConfig.CandidateCount
 		c.MaxOutputTokens = payload.Request.GenerationConfig.MaxOutputTokens
 	}
 	return nil
 }
 
-// BudgetQuote 同时保留常规预估和最低预占。实际占用由密钥与分组加锁后的可用余额决定。
+// BudgetQuote 区分在途预估和发送前就能确定的费用。
 type BudgetQuote struct {
 	estimate budget.Amount
 	minimum  budget.Amount
+	inflight bool
 }
 
 // Estimate 返回常规预估，供只需要金额的调用方使用。
@@ -73,9 +79,13 @@ type budgetQuantities struct {
 	promptTokens int64
 	outputTokens int64
 	imageCount   int64
+	copies       int64
+	text         bool
 }
 
 func quoteQuantities(ctx context.Context, req *llm.Request, raw *httpclient.Request, format string, promptTokens int64) (budgetQuantities, error) {
+	text := req.Image == nil && req.Video == nil && (req.RequestType == "" || req.RequestType == llm.RequestTypeChat || req.RequestType == llm.RequestTypeCompletion || req.RequestType == llm.RequestTypeCompact)
+	copies := int64(1)
 	output := int64(0)
 	imageCount := int64(1)
 	if req.Image != nil && req.Image.N != nil {
@@ -93,7 +103,13 @@ func quoteQuantities(ctx context.Context, req *llm.Request, raw *httpclient.Requ
 			body = raw.JSONBody
 		}
 		var fields budgetRequestControls
-		if fields.decode(body, format) == nil {
+		if err := fields.decode(body, format); err == nil {
+			if text {
+				copies, err = budgetOutputCopies(body, format, fields)
+				if err != nil {
+					return budgetQuantities{}, err
+				}
+			}
 			if len(fields.N) > 0 && req.Image != nil {
 				if json.Unmarshal(fields.N, &imageCount) != nil || imageCount <= 0 {
 					return budgetQuantities{}, fmt.Errorf("invalid image output count")
@@ -115,33 +131,20 @@ func quoteQuantities(ctx context.Context, req *llm.Request, raw *httpclient.Requ
 				// 仅按图片数量估算图片用量，避免把编码长度算成文本。
 				imageTokens = int64(images.Count) * 128
 			}
-			promptTokens = max(promptTokens, int64((textBytes+2)/3)+imageTokens)
+			if text {
+				promptTokens = min(int64(textBytes/4)+imageTokens, maxBudgetInputTokens)
+			} else {
+				promptTokens = max(promptTokens, int64((textBytes+2)/3)+imageTokens)
+			}
 		}
 	}
 	if output < 0 {
 		return budgetQuantities{}, fmt.Errorf("invalid output limit")
 	}
-	return budgetQuantities{promptTokens: promptTokens, outputTokens: output, imageCount: imageCount}, nil
-}
-
-func (s *BudgetService) budgetOutputLimit(ctx context.Context, execution *ent.RequestExecution) (int64, error) {
-	card, err := authz.RunAsHost(ctx, s.db, "budget-output-limit", func(ctx context.Context) (*ent.Model, error) {
-		if execution.Selection != nil && execution.Selection.UseActualModelPrice {
-			matches, err := matchModelStandardPrices(ctx, s.db, []string{execution.ModelID}, model.StatusEnabled)
-			if err != nil || len(matches) == 0 {
-				return nil, err
-			}
-			return matches[0].Model, nil
-		}
-		return s.db.Model.Query().Where(model.ModelIDEQ(execution.ModelID)).Only(ctx)
-	})
-	if err != nil && !ent.IsNotFound(err) {
-		return 0, err
+	if text {
+		output = min(output, maxBudgetOutputTokens)
 	}
-	if card == nil || card.ModelCard == nil || card.ModelCard.Limit.Output <= 0 {
-		return 0, fmt.Errorf("an output limit is required for budget estimation")
-	}
-	return int64(card.ModelCard.Limit.Output), nil
+	return budgetQuantities{promptTokens: promptTokens, outputTokens: output, imageCount: imageCount, copies: copies, text: text}, nil
 }
 
 func estimateBudgetItem(snap *objects.RequestCostSnapshot, pricing objects.Pricing, quantity int64, splitInput bool) decimal.Decimal {
@@ -170,7 +173,7 @@ func estimateBudgetItem(snap *objects.RequestCostSnapshot, pricing objects.Prici
 	return subtotal.Mul(multiplier)
 }
 
-// Quote 使用同一份最终请求和计费快照计算两档金额，不改写上游请求。
+// Quote 使用最终请求和计价快照估算在途费用。
 func (s *BudgetService) Quote(ctx context.Context, execution *ent.RequestExecution, req *llm.Request, raw *httpclient.Request, promptTokens int64) (BudgetQuote, error) {
 	snap := execution.CostSnapshot.BilledPrice()
 	currentPrice := snap.CurrentPrice()
@@ -211,18 +214,18 @@ func (s *BudgetService) Quote(ctx context.Context, execution *ent.RequestExecuti
 			needsOutput = needsOutput || (!snap.Applied.Value.IsZero() && budgetPricingPositive(resolved))
 		}
 	}
-	modelLimit := snap.ModelOutputLimit
-	if needsOutput && output == 0 && modelLimit == 0 {
-		modelLimit, err = s.budgetOutputLimit(ctx, execution)
-		if err != nil {
-			return BudgetQuote{}, err
+	if needsOutput && output == 0 {
+		output = defaultBudgetOutputTokens
+		if snap.ModelOutputLimit > 0 {
+			output = min(output, snap.ModelOutputLimit)
 		}
 	}
-	implicitOutput := needsOutput && output == 0
-	if implicitOutput {
-		output = min(modelLimit, defaultBudgetOutputTokens)
+	if output > (math.MaxInt64-promptTokens)/quantities.copies {
+		return BudgetQuote{}, fmt.Errorf("generation quantity exceeds token range")
 	}
-	outputReduction := decimal.Zero
+	output *= quantities.copies
+	fixed := decimal.Zero
+	metered := false
 	total := decimal.Zero
 	splitInput := slices.ContainsFunc(effective, func(item objects.ModelPriceItem) bool {
 		return item.ItemCode.IsModalityToken() || item.ItemCode == objects.PriceItemCodePromptCachedToken || item.ItemCode == objects.PriceItemCodeWriteCachedTokens
@@ -261,13 +264,11 @@ func (s *BudgetService) Quote(ctx context.Context, execution *ent.RequestExecuti
 		}
 		splitItem := splitInput && item.ItemCode != objects.PriceItemCodeCompletion
 		subtotal := estimateBudgetItem(snap, resolved, quantity, splitItem)
-		if implicitOutput && output > minimumBudgetOutputTokens && item.ItemCode == objects.PriceItemCodeCompletion && resolved.Mode != objects.PricingModeFlatFee {
-			// 阶梯价按较短输出重新计价。优惠跨档时，预留降幅最多为该项费用的一半。
-			_, shorter := computeItemSubtotal(minimumBudgetOutputTokens, resolved)
-			floor := decimal.Max(shorter.Mul(snap.Applied.Value), subtotal.Mul(decimal.New(5, -1)))
-			if floor.LessThan(subtotal) {
-				outputReduction = outputReduction.Add(subtotal.Sub(floor))
-			}
+		fixedItem := decimal.Zero
+		if resolved.Mode == objects.PricingModeFlatFee {
+			fixedItem = subtotal
+		} else if budgetPricingPositive(resolved) {
+			metered = true
 		}
 		inputAlternative := item.ItemCode != objects.PriceItemCodeCompletion && resolved.Mode != objects.PricingModeFlatFee
 		if item.ItemCode == objects.PriceItemCodeWriteCachedTokens {
@@ -278,12 +279,20 @@ func (s *BudgetService) Quote(ctx context.Context, execution *ent.RequestExecuti
 				}
 				// A fixed variant may be charged alongside uncached input.
 				inputAlternative = inputAlternative && variantPrice.Mode != objects.PricingModeFlatFee
+				metered = metered || budgetPricingPositive(variantPrice)
 				value := estimateBudgetItem(snap, variantPrice, quantity, splitItem)
+				// 发送前只能确定各种写入时长都要收取的那部分固定费用。
+				if variantPrice.Mode == objects.PricingModeFlatFee {
+					fixedItem = decimal.Min(fixedItem, value)
+				} else {
+					fixedItem = decimal.Zero
+				}
 				if value.GreaterThan(subtotal) {
 					subtotal = value
 				}
 			}
 		}
+		fixed = fixed.Add(fixedItem)
 		if inputAlternative {
 			// Only the total input estimate is known before dispatch. Its modality
 			// and cache alternatives are exclusive, so reserve the largest cost.
@@ -297,14 +306,14 @@ func (s *BudgetService) Quote(ctx context.Context, execution *ent.RequestExecuti
 	if err != nil {
 		return BudgetQuote{}, err
 	}
-	minimum := estimate
-	if outputReduction.IsPositive() {
-		minimum, err = budget.ReserveAmount(total.Sub(outputReduction))
+	if quantities.text && metered {
+		minimum, err := budget.ReserveAmount(fixed)
 		if err != nil {
 			return BudgetQuote{}, err
 		}
+		return BudgetQuote{estimate: estimate, minimum: minimum, inflight: true}, nil
 	}
-	return BudgetQuote{estimate: estimate, minimum: minimum}, nil
+	return BudgetQuote{estimate: estimate, minimum: estimate}, nil
 }
 
 func (s *UsageLogService) actualBudgetCost(ctx context.Context, usage *llm.Usage, snapshot *objects.RequestCostSnapshot) (*budget.Amount, error) {

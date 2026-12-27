@@ -109,7 +109,7 @@ func (s *RequestService) GetBillingReceiptByCorrelationID(
 				q.Join(owner).On(q.C(requestexecution.FieldRequestID), owner.C(request.FieldID))
 				q.Where(RequestSessionAttemptMatches(q.C(requestexecution.FieldID), FinalRequestChannelAttempt(q.Dialect(), owner, requestexecution.FieldID)))
 			}).
-			Select(requestexecution.FieldID, requestexecution.FieldStatus, requestexecution.FieldResponseStatusCode).
+			Select(requestexecution.FieldID, requestexecution.FieldStatus, requestexecution.FieldResponseStatusCode, requestexecution.FieldFailure).
 			Only(ctx)
 		if ent.IsNotFound(err) {
 			// A rejection before dispatch has no provider usage. Missing evidence of an
@@ -156,6 +156,11 @@ func (s *RequestService) GetBillingReceiptByCorrelationID(
 			return nil, err
 		}
 		if !hasNonZeroUsageLog(usage) {
+			// A failure after generation started may carry the same status as a
+			// first-frame rejection. Do not confirm zero usage for that attempt.
+			if ex.Failure != nil && ex.Failure.MayHaveExecuted {
+				return receipt, nil
+			}
 			rejected := ex.Status == requestexecution.StatusFailed && ex.ResponseStatusCode != nil &&
 				BillingRequestRejected(*ex.ResponseStatusCode)
 			if req.Status != request.StatusCompleted && (ex.Status == requestexecution.StatusCanceled || rejected) {
