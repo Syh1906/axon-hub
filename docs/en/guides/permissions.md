@@ -19,6 +19,15 @@ AxonHub provides role-based access control (RBAC) so that organizations can tail
 - Use service accounts with minimal scopes for automation pipelines and CI/CD flows.
 - Enable auditing to capture every administrative change for compliance investigations.
 
+## Changing Ownership
+
+- Only system owners can grant or revoke system ownership. Project owners can grant or revoke project ownership within their own projects. System owners can manage ownership in any project.
+- User management permissions alone do not grant ownership privileges. Signed-in users editing profiles can omit `isOwner` or submit its unchanged value. Delegated plugins must omit the field.
+
+## Reading Requests and Executions
+
+Viewing an execution list or opening an execution by ID requires access to the parent request. This also applies to request bodies, response bodies, and streamed chunks. Users with project-level `read_requests` can review requests and executions from other members of the same project.
+
 ## Service Account Key Scopes
 
 - Grant `read_requests` to query a project's request list, individual requests, and execution attempts through `/admin/graphql`. Add `read_channels` to include channel names. Model invocation requires `write_requests`, which also retains read access to the key's project requests. The admin GraphQL endpoint accepts only queries from service accounts.

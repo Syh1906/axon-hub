@@ -2116,6 +2116,19 @@ fork 改动，由用户决定。
 
 ## Bugfix Topics
 
+### 系统和项目所有权变更（2026-12-27，待发布）
+
+- 本地提交 `7ee50dbdb` 回移[上游所有权校验](https://github.com/looplj/axonhub/commit/32e476e1c79a548997d7501976c162e94a81afc3)中与用户更新、加入项目和成员更新相关的部分。仅系统所有者能授予或撤销系统所有权。项目所有者只能管理自己项目的所有权，系统所有者可以管理所有项目。
+- 保留本分支的目标用户权限检查、角色授权上限和插件限制。普通表单省略 `isOwner` 或回传持久化原值时不写这一列，避免覆盖并发变更。插件必须省略该字段。
+- 项目成员权限与角色变更在同一事务中保存。只改成员身份或权限时不写系统用户表。角色写入被拒绝时，成员变更一并回滚。无需数据库迁移。
+- 同步上游时运行 `go test ./internal/server/biz -run '^Test(OwnerChange|UpdateUserPermissionEscalation|ProjectOwnershipPermissions|UserEditsPreserveConcurrentOwnership|UpdateProjectUser|AddUserToProject|PluginScopedUserAndRoleManagement)'`，核对拒绝后的持久化状态和普通编辑兼容性。
+
+### 执行记录读取范围（2026-12-27，待发布）
+
+- 本地提交 `7e0f9cc7d` 参考[上游执行记录授权修复](https://github.com/looplj/axonhub/commit/6d0373d7e4d5434fbf4e424d66b13e3978e74d7d)，让执行详情和关联执行列表复用所属请求的读取策略。额外核对请求存在且项目一致，执行记录的写入规则保持原样。无需数据库迁移。
+- 保留管理端按项目查看其他成员请求的语义。[项目服务账号](zh/guides/permissions.md#服务账号密钥的作用域)持有 `read_requests` 即可只读查询本项目请求和执行，个人密钥不能凭该作用域取得同等权限。推理调用原有的 `write_requests` 规则不变。
+- 同步上游时运行 `go test ./internal/scopes ./internal/server/gql ./internal/server -run '^Test(RequestExecutionProjectAccess|RequestExecutionNodeAccess|UserProjectScopeReadRequestsRulePreservesProjectAudit|AdminGraphqlServiceAccount|CodeGatewayReadOnlyIntegration)'`，核对跨项目隔离、正文与流式片段的可见性，以及只读账号的写入限制。
+
 ### 引导状态读取误触发修复（2026-11-10）
 
 - 本地修复，未发布／部署：首次系统引导和模型设置引导只在状态查询成功时决定是否启动；离线暂停、首次读取失败不再被当成首次使用。后台刷新失败保留已有记录和已显示引导的操作流程。
