@@ -2121,7 +2121,8 @@ fork 改动，由用户决定。
 - 本地提交 `7ee50dbdb` 回移[上游所有权校验](https://github.com/looplj/axonhub/commit/32e476e1c79a548997d7501976c162e94a81afc3)中与用户更新、加入项目和成员更新相关的部分。仅系统所有者能授予或撤销系统所有权。项目所有者只能管理自己项目的所有权，系统所有者可以管理所有项目。
 - 保留本分支的目标用户权限检查、角色授权上限和插件限制。普通表单省略 `isOwner` 或回传持久化原值时不写这一列，避免覆盖并发变更。插件必须省略该字段。
 - 项目成员权限与角色变更在同一事务中保存。只改成员身份或权限时不写系统用户表。角色写入被拒绝时，成员变更一并回滚。无需数据库迁移。
-- 同步上游时运行 `go test ./internal/server/biz -run '^Test(OwnerChange|UpdateUserPermissionEscalation|ProjectOwnershipPermissions|UserEditsPreserveConcurrentOwnership|UpdateProjectUser|AddUserToProject|PluginScopedUserAndRoleManagement)'`，核对拒绝后的持久化状态和普通编辑兼容性。
+- 加入项目和更新成员后，调用方可以通过返回的成员记录继续查询关联用户和项目。服务自行提交时解除记录与已结束事务的绑定。调用方传入事务或只传入事务客户端时，关联查询继续使用该事务，提交或回滚由调用方决定。
+- 同步上游时运行 `go test ./internal/server/biz -run '^Test(OwnerChange|UpdateUserPermissionEscalation|ProjectOwnershipPermissions|ProjectMembershipReturnAfterSave|UserEditsPreserveConcurrentOwnership|UpdateProjectUser|AddUserToProject|PluginScopedUserAndRoleManagement)'`，核对拒绝后的持久化状态、普通编辑和成员保存后的关联查询。
 
 ### 执行记录读取范围（2026-12-27，待发布）
 

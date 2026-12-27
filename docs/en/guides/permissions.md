@@ -23,6 +23,7 @@ AxonHub provides role-based access control (RBAC) so that organizations can tail
 
 - Only system owners can grant or revoke system ownership. Project owners can grant or revoke project ownership within their own projects. System owners can manage ownership in any project.
 - User management permissions alone do not grant ownership privileges. Signed-in users editing profiles can omit `isOwner` or submit its unchanged value. Delegated plugins must omit the field.
+- When you add or edit a project member, a rejected role change also cancels any changes to membership, ownership, and permissions in the same submission.
 
 ## Reading Requests and Executions
 

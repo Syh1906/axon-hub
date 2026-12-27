@@ -3,6 +3,7 @@ package biz
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
@@ -1554,6 +1555,67 @@ func TestUserEditsPreserveConcurrentOwnership(t *testing.T) {
 			require.True(t, account.IsOwner)
 			require.Equal(t, "Updated", account.FirstName)
 		})
+	}
+}
+
+func TestProjectMembershipReturnAfterSave(t *testing.T) {
+	for _, operation := range []string{"add", "update"} {
+		for _, mode := range []string{"standalone", "outer transaction", "transaction client only"} {
+			t.Run(operation+"/"+mode, func(t *testing.T) {
+				svc, db := setupTestUserService(t)
+				defer db.Close()
+				seed := authz.WithTestBypass(ent.NewContext(t.Context(), db))
+				owner := createOwnerUser(t, seed, db)
+				target := db.User.Create().SetEmail("member@example.test").SetPassword("fixture").SaveX(seed)
+				project := db.Project.Create().SetName("current").SaveX(seed)
+				if operation == "update" {
+					db.UserProject.Create().SetProjectID(project.ID).SetUserID(target.ID).SaveX(seed)
+				}
+				ctx := contexts.WithUser(authz.NewUserContext(ent.NewContext(t.Context(), db), owner.ID), owner)
+				ctx = contexts.WithProjectID(ctx, project.ID)
+				if mode != "standalone" {
+					tx, err := db.Tx(ctx)
+					require.NoError(t, err)
+					defer func() {
+						require.NoError(t, tx.Rollback())
+						if operation == "add" {
+							require.Zero(t, db.UserProject.Query().CountX(seed))
+						} else {
+							stored := db.UserProject.Query().OnlyX(seed)
+							require.False(t, stored.IsOwner)
+							require.Empty(t, stored.Scopes)
+						}
+					}()
+					ctx = ent.NewContext(ctx, tx.Client())
+					if mode == "outer transaction" {
+						ctx = ent.NewTxContext(ctx, tx)
+					}
+				}
+
+				var member *ent.UserProject
+				var err error
+				scopes := []string{"read_requests"}
+				if operation == "add" {
+					member, err = svc.AddUserToProject(ctx, target.ID, project.ID, lo.ToPtr(true), scopes, nil)
+				} else {
+					member, err = svc.UpdateProjectUser(ctx, target.ID, project.ID, lo.ToPtr(true), scopes, nil, nil)
+				}
+				require.NoError(t, err)
+				require.True(t, member.IsOwner)
+				require.Equal(t, scopes, member.Scopes)
+
+				// The outer transaction holds SQLite's only connection. An early
+				// unwrap would block the edge query on a second connection.
+				readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				user, err := member.QueryUser().Only(readCtx)
+				require.NoError(t, err)
+				require.Equal(t, target.ID, user.ID)
+				parent, err := member.QueryProject().Only(readCtx)
+				require.NoError(t, err)
+				require.Equal(t, project.ID, parent.ID)
+			})
+		}
 	}
 }
 

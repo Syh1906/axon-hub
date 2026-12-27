@@ -449,7 +449,9 @@ func (s *UserService) AddUserToProject(ctx context.Context, userID, projectID in
 	}
 
 	var userProject *ent.UserProject
+	var saveTx *ent.Tx
 	err = s.RunInTransaction(ctx, func(ctx context.Context) error {
+		saveTx = ent.TxFromContext(ctx)
 		client := s.entFromContext(ctx)
 		mut := client.UserProject.Create().
 			SetUserID(userID).
@@ -483,11 +485,20 @@ func (s *UserService) AddUserToProject(ctx context.Context, userID, projectID in
 		return nil, err
 	}
 
+	s.afterMembershipSave(ctx, userProject, saveTx)
+	return userProject, nil
+}
+
+func (s *UserService) afterMembershipSave(ctx context.Context, member *ent.UserProject, saveTx *ent.Tx) {
+	// Only a new transaction was committed by RunInTransaction. A caller
+	// passing just tx.Client() has no Tx in either context and still owns it.
+	if saveTx != ent.TxFromContext(ctx) {
+		member.Unwrap()
+	}
+	userID := member.UserID
 	runAfterCommit(ctx, func(ctx context.Context) {
 		s.invalidateUserCache(ctx, userID)
 	})
-
-	return userProject, nil
 }
 
 // RemoveUserFromProject removes a user from a project.
@@ -570,7 +581,9 @@ func (s *UserService) UpdateProjectUser(ctx context.Context, userID, projectID i
 		return nil, fmt.Errorf("permission denied: %w", err)
 	}
 
+	var saveTx *ent.Tx
 	err = s.RunInTransaction(ctx, func(ctx context.Context) error {
+		saveTx = ent.TxFromContext(ctx)
 		client := s.entFromContext(ctx)
 		mut := client.UserProject.UpdateOne(userProject).SetNillableIsOwner(ownerChange)
 		if scopes != nil {
@@ -598,10 +611,7 @@ func (s *UserService) UpdateProjectUser(ctx context.Context, userID, projectID i
 		return nil, err
 	}
 
-	runAfterCommit(ctx, func(ctx context.Context) {
-		s.invalidateUserCache(ctx, userID)
-	})
-
+	s.afterMembershipSave(ctx, userProject, saveTx)
 	return userProject, nil
 }
 
