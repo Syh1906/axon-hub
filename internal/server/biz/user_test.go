@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 
 	"github.com/looplj/axonhub/internal/authz"
@@ -509,6 +510,8 @@ func TestAddUserToProject_WithRoles(t *testing.T) {
 	require.NoError(t, err)
 
 	// Add user to project with roles
+	owner := createOwnerUser(t, ctx, client)
+	ctx = contexts.WithUser(authz.NewUserContext(ent.NewContext(t.Context(), client), owner.ID), owner)
 	isOwner := true
 	scopes := []string{"custom_scope"}
 	roleIDs := []int{projectRole1.ID, projectRole2.ID}
@@ -1500,6 +1503,87 @@ func TestUpdateProjectUser_CacheInvalidation(t *testing.T) {
 	// Verify cache was invalidated
 	_, err = userService.UserCache.Get(ctx, cacheKey)
 	require.Error(t, err, "User cache should be invalidated after updating project user")
+}
+
+func TestUserEditsPreserveConcurrentOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		owner *bool
+	}{
+		{"omitted", nil},
+		{"unchanged", lo.ToPtr(false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, db := setupTestUserService(t)
+			defer db.Close()
+			seed := authz.WithTestBypass(ent.NewContext(t.Context(), db))
+			project := db.Project.Create().SetName("current").SaveX(seed)
+			manager := db.User.Create().SetEmail("manager@example.test").SetPassword("fixture").
+				SetScopes([]string{"read_users", "write_users", "read_requests"}).SaveX(seed)
+			target := db.User.Create().SetEmail("member@example.test").SetPassword("fixture").SaveX(seed)
+			member := db.UserProject.Create().SetUserID(target.ID).SetProjectID(project.ID).SaveX(seed)
+			ctx := contexts.WithUser(authz.NewUserContext(ent.NewContext(t.Context(), db), manager.ID), manager)
+			ctx = contexts.WithProjectID(ctx, project.ID)
+
+			// Interleave a grant after validation and immediately before each profile write.
+			db.Use(func(next ent.Mutator) ent.Mutator {
+				return ent.MutateFunc(func(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+					client := ent.FromContext(ctx)
+					switch mutation := m.(type) {
+					case *ent.UserMutation:
+						if _, set := mutation.FirstName(); set {
+							client.User.UpdateOneID(target.ID).SetIsOwner(true).ExecX(seed)
+						}
+					case *ent.UserProjectMutation:
+						if _, set := mutation.Scopes(); set {
+							client.UserProject.UpdateOneID(member.ID).SetIsOwner(true).ExecX(seed)
+						}
+					}
+					return next.Mutate(ctx, m)
+				})
+			})
+			_, err := svc.UpdateProjectUser(ctx, target.ID, project.ID, tc.owner, []string{"read_requests"}, nil, nil)
+			require.NoError(t, err)
+			updated := db.UserProject.GetX(seed, member.ID)
+			require.True(t, updated.IsOwner)
+			require.Equal(t, []string{"read_requests"}, updated.Scopes)
+
+			_, err = svc.UpdateUser(ctx, target.ID, ent.UpdateUserInput{IsOwner: tc.owner, FirstName: lo.ToPtr("Updated")})
+			require.NoError(t, err)
+			account := db.User.GetX(seed, target.ID)
+			require.True(t, account.IsOwner)
+			require.Equal(t, "Updated", account.FirstName)
+		})
+	}
+}
+
+func TestUpdateProjectUser_OwnerWithoutSystemWrite(t *testing.T) {
+	svc, db := setupTestUserService(t)
+	defer db.Close()
+	seed := authz.WithTestBypass(ent.NewContext(t.Context(), db))
+	project := db.Project.Create().SetName("current").SaveX(seed)
+	owner := db.User.Create().SetEmail("owner@example.test").SetPassword("fixture").SaveX(seed)
+	ownership := db.UserProject.Create().SetUserID(owner.ID).SetProjectID(project.ID).SetIsOwner(true).SaveX(seed)
+	owner.Edges.ProjectUsers = []*ent.UserProject{ownership}
+	target := db.User.Create().SetEmail("member@example.test").SetPassword("fixture").SaveX(seed)
+	reader := db.Role.Create().SetName("reader").SetLevel(role.LevelProject).SetProjectID(project.ID).SaveX(seed)
+	ctx := contexts.WithUser(authz.NewUserContext(ent.NewContext(t.Context(), db), owner.ID), owner)
+	ctx = contexts.WithProjectID(ctx, project.ID)
+
+	member, err := svc.AddUserToProject(ctx, target.ID, project.ID, lo.ToPtr(true), nil, nil)
+	require.NoError(t, err)
+	require.True(t, db.UserProject.GetX(seed, member.ID).IsOwner)
+	_, err = svc.UpdateProjectUser(ctx, target.ID, project.ID, lo.ToPtr(false), nil, nil, nil)
+	require.NoError(t, err)
+	require.False(t, db.UserProject.GetX(seed, member.ID).IsOwner)
+
+	// Role assignments also require a write to the system user.
+	_, err = svc.UpdateProjectUser(ctx, target.ID, project.ID, lo.ToPtr(true), []string{"read_requests"}, []int{reader.ID}, nil)
+	require.Error(t, err)
+	stored := db.UserProject.GetX(seed, member.ID)
+	require.False(t, stored.IsOwner)
+	require.Empty(t, stored.Scopes)
+	require.Empty(t, target.QueryRoles().IDsX(seed))
 }
 
 func TestUpdateProjectUser_UpdateIsOwner_Success(t *testing.T) {

@@ -94,16 +94,13 @@ func (s *UserService) CreateUser(ctx context.Context, input ent.CreateUserInput)
 
 // UpdateUser updates an existing user.
 func (s *UserService) UpdateUser(ctx context.Context, id int, input ent.UpdateUserInput) (*ent.User, error) {
-	if err := s.permissionValidator.CanChangeOwnership(ctx, input.IsOwner); err != nil {
-		return nil, err
-	}
-	// Validate permissions before updating
-	if err := s.permissionValidator.CanEditUserPermissions(ctx, id, nil); err != nil {
+	target, err := s.permissionValidator.editableUser(ctx, id, nil)
+	if err != nil {
 		return nil, fmt.Errorf("permission denied: %w", err)
 	}
-	currentUser, _ := contexts.GetUser(ctx)
-	if lo.FromPtr(input.IsOwner) && !currentUser.IsOwner {
-		return nil, fmt.Errorf("permission denied: only system owners can grant system ownership")
+	ownerChange, err := s.permissionValidator.ownerChange(ctx, nil, input.IsOwner, target.IsOwner)
+	if err != nil {
+		return nil, fmt.Errorf("permission denied: %w", err)
 	}
 
 	// Validate scope grants if scopes are being updated
@@ -112,12 +109,6 @@ func (s *UserService) UpdateUser(ctx context.Context, id int, input ent.UpdateUs
 			return nil, fmt.Errorf("permission denied: %w", err)
 		}
 	}
-	if input.AppendScopes != nil {
-		if err := s.permissionValidator.CanGrantScopes(ctx, input.AppendScopes, nil); err != nil {
-			return nil, fmt.Errorf("permission denied: %w", err)
-		}
-	}
-
 	if len(input.AppendScopes) > 0 {
 		if err := s.permissionValidator.CanGrantScopes(ctx, input.AppendScopes, nil); err != nil {
 			return nil, fmt.Errorf("permission denied: %w", err)
@@ -139,7 +130,7 @@ func (s *UserService) UpdateUser(ctx context.Context, id int, input ent.UpdateUs
 		SetNillableEmail(input.Email).
 		SetNillableFirstName(input.FirstName).
 		SetNillableLastName(input.LastName).
-		SetNillableIsOwner(input.IsOwner).
+		SetNillableIsOwner(ownerChange).
 		SetNillablePreferLanguage(input.PreferLanguage)
 
 	if input.ClearAvatar {
@@ -186,8 +177,9 @@ func (s *UserService) UpdateUser(ctx context.Context, id int, input ent.UpdateUs
 		return nil, fmt.Errorf("failed to update user: %w", err)
 	}
 
-	// Invalidate cache
-	s.invalidateUserCache(ctx, id)
+	runAfterCommit(ctx, func(ctx context.Context) {
+		s.invalidateUserCache(ctx, id)
+	})
 
 	return user, nil
 }
@@ -429,8 +421,9 @@ func ConvertUserToUserInfo(ctx context.Context, u *ent.User) *objects.UserInfo {
 
 // AddUserToProject adds a user to a project with optional owner status, scopes, and roles.
 func (s *UserService) AddUserToProject(ctx context.Context, userID, projectID int, isOwner *bool, scopes []string, roleIDs []int) (*ent.UserProject, error) {
-	if err := s.permissionValidator.CanChangeOwnership(ctx, isOwner); err != nil {
-		return nil, err
+	ownerChange, err := s.permissionValidator.ownerChange(ctx, &projectID, isOwner, false)
+	if err != nil {
+		return nil, fmt.Errorf("permission denied: %w", err)
 	}
 	principal, hasPrincipal := authz.GetPrincipal(ctx)
 	if !hasPrincipal || !principal.IsTest() {
@@ -456,15 +449,12 @@ func (s *UserService) AddUserToProject(ctx context.Context, userID, projectID in
 	}
 
 	var userProject *ent.UserProject
-	err := s.RunInTransaction(ctx, func(ctx context.Context) error {
+	err = s.RunInTransaction(ctx, func(ctx context.Context) error {
 		client := s.entFromContext(ctx)
 		mut := client.UserProject.Create().
 			SetUserID(userID).
-			SetProjectID(projectID)
-
-		if isOwner != nil {
-			mut.SetIsOwner(*isOwner)
-		}
+			SetProjectID(projectID).
+			SetNillableIsOwner(ownerChange)
 
 		if scopes != nil {
 			mut.SetScopes(scopes)
@@ -493,8 +483,9 @@ func (s *UserService) AddUserToProject(ctx context.Context, userID, projectID in
 		return nil, err
 	}
 
-	// Invalidate user cache
-	s.invalidateUserCache(ctx, userID)
+	runAfterCommit(ctx, func(ctx context.Context) {
+		s.invalidateUserCache(ctx, userID)
+	})
 
 	return userProject, nil
 }
@@ -540,10 +531,6 @@ func (s *UserService) RemoveUserFromProject(ctx context.Context, userID, project
 
 // UpdateProjectUser updates a user's project relationship including scopes and roles.
 func (s *UserService) UpdateProjectUser(ctx context.Context, userID, projectID int, isOwner *bool, scopes []string, addRoleIDs, removeRoleIDs []int) (*ent.UserProject, error) {
-	if err := s.permissionValidator.CanChangeOwnership(ctx, isOwner); err != nil {
-		return nil, err
-	}
-
 	// Validate permissions before updating
 	if err := s.permissionValidator.CanEditUserPermissions(ctx, userID, &projectID); err != nil {
 		return nil, fmt.Errorf("permission denied: %w", err)
@@ -578,45 +565,42 @@ func (s *UserService) UpdateProjectUser(ctx context.Context, userID, projectID i
 		return nil, fmt.Errorf("failed to find user project relationship: %w", err)
 	}
 
-	// Update the UserProject (including isOwner, scopes, and roles)
-	mut := userProject.Update()
-
-	if isOwner != nil {
-		mut.SetIsOwner(*isOwner)
-	}
-
-	if scopes != nil {
-		mut.SetScopes(scopes)
-	}
-
-	userProject, err = mut.Save(ctx)
+	ownerChange, err := s.permissionValidator.ownerChange(ctx, &projectID, isOwner, userProject.IsOwner)
 	if err != nil {
-		return nil, fmt.Errorf("failed to update project user: %w", err)
+		return nil, fmt.Errorf("permission denied: %w", err)
 	}
 
-	// Update roles if provided
-	user, err := client.User.Get(ctx, userID)
+	err = s.RunInTransaction(ctx, func(ctx context.Context) error {
+		client := s.entFromContext(ctx)
+		mut := client.UserProject.UpdateOne(userProject).SetNillableIsOwner(ownerChange)
+		if scopes != nil {
+			mut.SetScopes(scopes)
+		}
+		updated, err := mut.Save(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to update project user: %w", err)
+		}
+		userProject = updated
+
+		if len(addRoleIDs) == 0 && len(removeRoleIDs) == 0 {
+			return nil
+		}
+		user, err := client.User.Get(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("failed to get user: %w", err)
+		}
+		if err := user.Update().AddRoleIDs(addRoleIDs...).RemoveRoleIDs(removeRoleIDs...).Exec(ctx); err != nil {
+			return fmt.Errorf("failed to update user roles: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to get user: %w", err)
+		return nil, err
 	}
 
-	userMut := user.Update()
-
-	if len(addRoleIDs) > 0 {
-		userMut.AddRoleIDs(addRoleIDs...)
-	}
-
-	if len(removeRoleIDs) > 0 {
-		userMut.RemoveRoleIDs(removeRoleIDs...)
-	}
-
-	err = userMut.Exec(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to update user roles: %w", err)
-	}
-
-	// Invalidate user cache
-	s.invalidateUserCache(ctx, userID)
+	runAfterCommit(ctx, func(ctx context.Context) {
+		s.invalidateUserCache(ctx, userID)
+	})
 
 	return userProject, nil
 }

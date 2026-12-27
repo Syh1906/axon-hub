@@ -11,7 +11,9 @@ import (
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
+	"github.com/looplj/axonhub/internal/ent/role"
 	"github.com/looplj/axonhub/internal/ent/user"
+	"github.com/looplj/axonhub/internal/ent/userproject"
 )
 
 func TestUserLanguagePreferenceReadOnlyAccount(t *testing.T) {
@@ -91,11 +93,12 @@ func TestCreateUserGrantPermissions(t *testing.T) {
 
 func TestUpdateUserPermissionEscalation(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		actorOwner bool
-		self       bool
-		input      ent.UpdateUserInput
-		wantError  bool
+		name        string
+		actorOwner  bool
+		targetOwner bool
+		self        bool
+		input       ent.UpdateUserInput
+		wantError   bool
 	}{
 		{name: "不能将自己设为系统所有者", self: true, input: ent.UpdateUserInput{IsOwner: lo.ToPtr(true)}, wantError: true},
 		{name: "不能将其他账户设为系统所有者", input: ent.UpdateUserInput{IsOwner: lo.ToPtr(true)}, wantError: true},
@@ -103,6 +106,8 @@ func TestUpdateUserPermissionEscalation(t *testing.T) {
 		{name: "普通账户表单可保留非所有者状态", input: ent.UpdateUserInput{IsOwner: lo.ToPtr(false), FirstName: lo.ToPtr("修改后")}},
 		{name: "可以追加自己持有的权限", input: ent.UpdateUserInput{AppendScopes: []string{"read_users"}}},
 		{name: "所有者可以设置其他系统所有者", actorOwner: true, input: ent.UpdateUserInput{IsOwner: lo.ToPtr(true)}},
+		{name: "系统所有者可以撤销所有权", actorOwner: true, targetOwner: true, input: ent.UpdateUserInput{IsOwner: lo.ToPtr(false)}},
+		{name: "用户管理员不能撤销系统所有权", targetOwner: true, input: ent.UpdateUserInput{IsOwner: lo.ToPtr(false), FirstName: lo.ToPtr("修改后")}, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, client := setupTestUserService(t)
@@ -112,27 +117,103 @@ func TestUpdateUserPermissionEscalation(t *testing.T) {
 				SetIsOwner(tc.actorOwner).SetScopes([]string{"read_users", "write_users"}).SaveX(seedCtx)
 			target := actor
 			if !tc.self {
-				target = client.User.Create().SetEmail("edit-target@example.com").SetPassword("password").SaveX(seedCtx)
+				target = client.User.Create().SetEmail("edit-target@example.com").SetPassword("password").SetIsOwner(tc.targetOwner).SaveX(seedCtx)
 			}
-			ctx := contexts.WithUser(ent.NewContext(context.Background(), client), actor)
+			ctx := contexts.WithUser(authz.NewUserContext(ent.NewContext(t.Context(), client), actor.ID), actor)
 			updated, err := svc.UpdateUser(ctx, target.ID, tc.input)
 			if tc.wantError {
 				require.ErrorContains(t, err, "permission denied")
 				require.Nil(t, updated)
 				unchanged := client.User.GetX(seedCtx, target.ID)
 				require.Equal(t, target.IsOwner, unchanged.IsOwner)
+				require.Equal(t, target.FirstName, unchanged.FirstName)
 				require.ElementsMatch(t, target.Scopes, unchanged.Scopes)
 				return
 			}
 			require.NoError(t, err)
+			require.NotNil(t, updated)
+			stored := client.User.GetX(seedCtx, target.ID)
 			if tc.input.IsOwner != nil {
-				require.Equal(t, *tc.input.IsOwner, updated.IsOwner)
+				require.Equal(t, *tc.input.IsOwner, stored.IsOwner)
 			}
 			if tc.input.FirstName != nil {
-				require.Equal(t, *tc.input.FirstName, updated.FirstName)
+				require.Equal(t, *tc.input.FirstName, stored.FirstName)
 			}
 			for _, scope := range tc.input.AppendScopes {
-				require.Contains(t, updated.Scopes, scope)
+				require.Contains(t, stored.Scopes, scope)
+			}
+		})
+	}
+}
+
+func TestProjectOwnershipPermissions(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		systemOwner  bool
+		projectOwner bool
+		otherOwner   bool
+		plugin       bool
+		allowed      bool
+	}{
+		{name: "user manager"},
+		{name: "owner of a different project", otherOwner: true},
+		{name: "delegated system owner", systemOwner: true, plugin: true},
+		{name: "project owner", projectOwner: true, allowed: true},
+		{name: "system owner", systemOwner: true, allowed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, db := setupTestUserService(t)
+			defer db.Close()
+			seed := authz.WithTestBypass(ent.NewContext(t.Context(), db))
+			project := db.Project.Create().SetName("current").SaveX(seed)
+			other := db.Project.Create().SetName("other").SaveX(seed)
+			grants := []string{"read_users", "write_users", "read_requests"}
+			actor := db.User.Create().SetEmail("manager@example.test").SetPassword("fixture").
+				SetScopes(grants).SetIsOwner(tc.systemOwner).SaveX(seed)
+			db.UserProject.Create().SetUserID(actor.ID).SetProjectID(project.ID).SetIsOwner(tc.projectOwner).SaveX(seed)
+			db.UserProject.Create().SetUserID(actor.ID).SetProjectID(other.ID).SetIsOwner(tc.otherOwner).SaveX(seed)
+			actor = db.User.Query().Where(user.ID(actor.ID)).WithProjectUsers().OnlyX(seed)
+			ctx := contexts.WithUser(authz.NewUserContext(ent.NewContext(t.Context(), db), actor.ID), actor)
+			ctx = contexts.WithProjectID(ctx, project.ID)
+			if tc.plugin {
+				var err error
+				ctx, err = authz.DelegatePlugin(ctx, 1, grants)
+				require.NoError(t, err)
+			}
+
+			target := db.User.Create().SetEmail("member@example.test").SetPassword("fixture").SaveX(seed)
+			reader := db.Role.Create().SetName("reader").SetLevel(role.LevelProject).SetProjectID(project.ID).
+				SetScopes([]string{"read_requests"}).SaveX(seed)
+			member := db.UserProject.Query().Where(userproject.UserID(target.ID), userproject.ProjectID(project.ID))
+			_, err := svc.AddUserToProject(ctx, target.ID, project.ID, lo.ToPtr(true), []string{"read_requests"}, []int{reader.ID})
+			if tc.allowed {
+				require.NoError(t, err)
+				require.True(t, member.Clone().OnlyX(seed).IsOwner)
+				require.Equal(t, []int{reader.ID}, target.QueryRoles().IDsX(seed))
+			} else {
+				require.Error(t, err)
+				require.False(t, member.Clone().ExistX(seed))
+				require.Empty(t, target.QueryRoles().IDsX(seed))
+				db.UserProject.Create().SetUserID(target.ID).SetProjectID(project.ID).SaveX(seed)
+			}
+
+			for _, value := range []bool{false, true} {
+				stored := member.Clone().OnlyX(seed)
+				stored.Update().SetIsOwner(!value).SetScopes([]string{"read_users"}).ExecX(seed)
+				target.Update().ClearRoles().ExecX(seed)
+				_, err = svc.UpdateProjectUser(ctx, target.ID, project.ID, &value, []string{"read_requests"}, []int{reader.ID}, nil)
+				after := db.UserProject.GetX(seed, stored.ID)
+				if tc.allowed {
+					require.NoError(t, err)
+					require.Equal(t, value, after.IsOwner)
+					require.Equal(t, []string{"read_requests"}, after.Scopes)
+					require.Equal(t, []int{reader.ID}, target.QueryRoles().IDsX(seed))
+				} else {
+					require.Error(t, err)
+					require.Equal(t, !value, after.IsOwner)
+					require.Equal(t, []string{"read_users"}, after.Scopes)
+					require.Empty(t, target.QueryRoles().IDsX(seed))
+				}
 			}
 		})
 	}

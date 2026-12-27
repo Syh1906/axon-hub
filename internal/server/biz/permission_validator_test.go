@@ -4,12 +4,14 @@ import (
 	"context"
 	"testing"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/enttest"
+	"github.com/looplj/axonhub/internal/ent/privacy"
 	"github.com/looplj/axonhub/internal/ent/role"
 	"github.com/looplj/axonhub/internal/pkg/xcache"
 )
@@ -26,6 +28,37 @@ func setupTestPermissionValidator(t *testing.T) (*PermissionValidator, *ent.Clie
 	}
 
 	return validator, client, userService
+}
+
+func TestOwnerChange(t *testing.T) {
+	v := NewPermissionValidator()
+	actor := &ent.User{ID: 1, Scopes: []string{"write_users"}}
+	actor.Edges.ProjectUsers = []*ent.UserProject{{ProjectID: 10, IsOwner: true}}
+	ctx := contexts.WithUser(authz.NewUserContext(t.Context(), actor.ID), actor)
+	delegated, err := authz.DelegatePlugin(ctx, 1, actor.Scopes)
+	require.NoError(t, err)
+
+	for _, current := range []bool{true, false} {
+		for _, projectID := range []*int{nil, lo.ToPtr(10), lo.ToPtr(20)} {
+			for _, requested := range []*bool{nil, &current} {
+				change, err := v.ownerChange(ctx, projectID, requested, current)
+				require.NoError(t, err)
+				require.Nil(t, change)
+			}
+
+			change, err := v.ownerChange(ctx, projectID, lo.ToPtr(!current), current)
+			if projectID != nil && *projectID == 10 {
+				require.NoError(t, err)
+				require.Equal(t, lo.ToPtr(!current), change)
+			} else {
+				require.ErrorIs(t, err, privacy.Deny)
+				require.Nil(t, change)
+			}
+			change, err = v.ownerChange(delegated, projectID, lo.ToPtr(!current), current)
+			require.ErrorIs(t, err, privacy.Deny)
+			require.Nil(t, change)
+		}
+	}
 }
 
 func TestCanGrantScopes(t *testing.T) {
