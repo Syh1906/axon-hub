@@ -62,6 +62,15 @@ export const executionFailureSchema = z.object({
   type: z.string(),
   body: z.string().optional(),
   bodyTruncated: z.boolean().optional(),
+  webSocket: z.object({
+    status: z.number(),
+    closeCode: z.number(),
+    phase: z.string(),
+    reason: z.string(),
+    seenEvent: z.boolean(),
+    hasResponse: z.boolean(),
+    hasUsage: z.boolean(),
+  }).nullish(),
 });
 
 export const reasoningEvidenceSchema = z.object({ requested: z.string(), reported: z.string() });

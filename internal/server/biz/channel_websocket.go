@@ -40,11 +40,14 @@ type WebSocketScope struct {
 type wsSample struct {
 	ChannelWebSocketEvidence
 
-	started     time.Time
-	mappedModel string
-	handshakes  [32]time.Duration
-	count, next int
-	dialBudget  time.Duration
+	started      time.Time
+	executionID  int
+	mappedModel  string
+	mappedModels []string
+	nextModel    int
+	handshakes   [32]time.Duration
+	count, next  int
+	dialBudget   time.Duration
 }
 
 type wsEvidenceCache struct {
@@ -203,7 +206,8 @@ func (s *ChannelService) LatestWebSocketEvidence(ch *Channel, model string) Chan
 	var latest wsSample
 	latest.State, latest.Model = "unknown", model
 	for key, sample := range s.wsEvidence.entries {
-		if key.ChannelID == ch.ID && key.Profile == ch.wsProfile && (key.Model == model || sample.mappedModel == model) && sample.started.After(latest.started) {
+		if key.ChannelID == ch.ID && key.Profile == ch.wsProfile && (key.Model == model || sample.hasMappedModel(model)) &&
+			(sample.started.After(latest.started) || sample.started.Equal(latest.started) && sample.executionID > latest.executionID) {
 			latest = sample
 		}
 	}
@@ -221,15 +225,64 @@ func (s *ChannelService) LoadWebSocketEvidence(ctx context.Context, ch *Channel,
 		return result, nil
 	}
 	db := s.entFromContext(ctx)
+	var mappedModel string
 	row, err := authz.RunAsHost(ctx, db, "channel websocket evidence", func(ctx context.Context) (*ent.RequestExecution, error) {
-		return db.RequestExecution.Query().Where(requestexecution.ChannelIDEQ(ch.ID), requestexecution.CreatedAtGTE(time.Now().UTC().Add(-6*time.Hour)),
+		query := db.RequestExecution.Query().Where(requestexecution.ChannelIDEQ(ch.ID), requestexecution.CreatedAtGTE(time.Now().UTC().Add(-6*time.Hour)),
 			func(q *sql.Selector) {
 				c := q.C(requestexecution.FieldSelection)
 				q.Where(sqljson.ValueEQ(c, ch.wsProfile, sqljson.Path("ws_profile")))
 				q.Where(sqljson.HasKey(c, sqljson.Path("ws_evidence")))
-				q.Where(sql.Or(sql.EQ(q.C(requestexecution.FieldModelID), model), sqljson.ValueEQ(c, model, sqljson.Path("ws_evidence", "model"))))
-			}).Select(requestexecution.FieldSelection, requestexecution.FieldCreatedAt, requestexecution.FieldModelID).
-			Order(ent.Desc(requestexecution.FieldCreatedAt)).First(ctx)
+			}).Select(requestexecution.FieldID, requestexecution.FieldSelection, requestexecution.FieldCreatedAt, requestexecution.FieldModelID).
+			Order(ent.Desc(requestexecution.FieldCreatedAt), ent.Desc(requestexecution.FieldID))
+		entry, err := query.Clone().Where(func(q *sql.Selector) {
+			q.Where(sql.Or(sql.EQ(q.C(requestexecution.FieldModelID), model), sqljson.ValueEQ(q.C(requestexecution.FieldSelection), model, sqljson.Path("ws_evidence", "model"))))
+		}).First(ctx)
+		if err != nil {
+			return nil, err
+		}
+		sel := entry.Selection
+		if sel == nil || sel.WebSocketEvidence == nil || sel.WebSocketEvidence.Model == "" || sel.WebSocketEndpoint == "" || sel.WebSocketIdentity == "" {
+			return entry, nil
+		}
+		mappedModel = entry.ModelID
+		// Entry aliases only locate the actual route. All aliases share its
+		// capability history, including failures observed through another alias.
+		scope := query.Where(func(q *sql.Selector) {
+			c := q.C(requestexecution.FieldSelection)
+			q.Where(sqljson.ValueEQ(c, sel.WebSocketEndpoint, sqljson.Path("ws_endpoint")))
+			q.Where(sqljson.ValueEQ(c, sel.WebSocketIdentity, sqljson.Path("ws_identity")))
+			q.Where(sql.P(func(b *sql.Builder) {
+				b.WriteString("COALESCE(").Join(sql.Or(
+					sqljson.ValueEQ(c, sel.WebSocketEvidence.Model, sqljson.Path("ws_evidence", "model")),
+					sqljson.ValueEQ(c, "", sqljson.Path("ws_evidence", "model")),
+				)).WriteString(", TRUE)")
+			}))
+		})
+		latest, err := scope.Clone().First(ctx)
+		if err != nil {
+			return nil, err
+		}
+		evidence := latest.Selection.WebSocketEvidence
+		if evidence == nil || !preservesWebSocketVerification(evidence.Source, evidence.Stage, evidence.Reason) {
+			return latest, nil
+		}
+		// Fetch one decisive result rather than scanning every accepted or
+		// session-local outcome. Missing evidence fields are barriers, not skips.
+		previous, err := scope.Where(func(q *sql.Selector) {
+			q.Where(sql.Or(sql.LT(q.C(requestexecution.FieldCreatedAt), latest.CreatedAt),
+				sql.And(sql.EQ(q.C(requestexecution.FieldCreatedAt), latest.CreatedAt), sql.LTE(q.C(requestexecution.FieldID), latest.ID))))
+			q.Where(webSocketVerificationBarrier(q.C(requestexecution.FieldSelection)))
+		}).First(ctx)
+		if ent.IsNotFound(err) {
+			return latest, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if prior := previous.Selection.WebSocketEvidence; prior != nil && prior.Model == evidence.Model && prior.State == "verified" && prior.Reason == "verified" && prior.ExpiresAt != nil && time.Now().Before(*prior.ExpiresAt) {
+			latest.Selection.WebSocketEvidence = prior
+		}
+		return latest, nil
 	})
 	if ent.IsNotFound(err) {
 		return result, nil
@@ -238,7 +291,7 @@ func (s *ChannelService) LoadWebSocketEvidence(ctx context.Context, ch *Channel,
 		return result, err
 	}
 	sel := row.Selection
-	if sel == nil || sel.WebSocketEvidence == nil || sel.WebSocketIdentity == "" || sel.WebSocketEndpoint == "" {
+	if sel == nil || sel.WebSocketEvidence == nil || sel.WebSocketEvidence.Model == "" || sel.WebSocketIdentity == "" || sel.WebSocketEndpoint == "" {
 		return result, nil
 	}
 	stored := *sel.WebSocketEvidence
@@ -247,8 +300,13 @@ func (s *ChannelService) LoadWebSocketEvidence(ctx context.Context, ch *Channel,
 	}
 	key := WebSocketScope{ChannelID: ch.ID, Profile: ch.wsProfile, Model: stored.Model, EndpointRef: sel.WebSocketEndpoint, CredentialRef: sel.WebSocketIdentity}
 	s.wsEvidence.mu.Lock()
-	if old, ok := s.wsEvidence.entries[key]; !ok || old.started.Before(row.CreatedAt) {
-		s.wsEvidence.put(key, wsSample{ChannelWebSocketEvidence: stored, mappedModel: row.ModelID, started: row.CreatedAt})
+	previous, found := s.wsEvidence.entries[key]
+	replace := !found || previous.started.Before(row.CreatedAt) || previous.started.Equal(row.CreatedAt) && previous.executionID != 0 && previous.executionID < row.ID
+	if replace {
+		previous.ChannelWebSocketEvidence, previous.started, previous.executionID = stored, row.CreatedAt, row.ID
+	}
+	if previous.observeMappedModel(mappedModel) || replace {
+		s.wsEvidence.put(key, previous)
 	}
 	s.wsEvidence.mu.Unlock()
 	return s.LatestWebSocketEvidence(ch, model), nil
@@ -281,17 +339,21 @@ func (s *ChannelService) RecordWebSocketObservation(key WebSocketScope, mappedMo
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	previous, found := cache.entries[key]
+	aliasChanged := previous.observeMappedModel(mappedModel)
 	if found && previous.started.After(started) {
+		if aliasChanged {
+			cache.put(key, previous)
+		}
 		return evidence
 	}
-	// A model-level account refusal says nothing about WS capability. Keep
-	// the original verification deadline, but return this attempt's evidence.
-	accountRefusal := source == "traffic" && observation.Stage == "model" &&
-		(observation.Reason == "auth_error" || observation.Reason == "rate_limited")
-	if (observation.Reason == "accepted" || accountRefusal) && found && previous.State == "verified" && now.Before(*previous.ExpiresAt) {
+	// An isolated model outcome does not invalidate the transport. Keep the
+	// verification deadline, but advance ordering and return this attempt's evidence.
+	if preservesWebSocketVerification(source, observation.Stage, observation.Reason) && found && previous.State == "verified" && now.Before(*previous.ExpiresAt) {
+		previous.started, previous.executionID = started, 0
+		cache.put(key, previous)
 		return evidence
 	}
-	previous.ChannelWebSocketEvidence, previous.started, previous.mappedModel = evidence, started, mappedModel
+	previous.ChannelWebSocketEvidence, previous.started, previous.executionID = evidence, started, 0
 	if observation.Reason == "verified" && observation.Handshake > 0 {
 		previous.handshakes[previous.next] = observation.Handshake
 		previous.next = (previous.next + 1) % len(previous.handshakes)
@@ -303,6 +365,72 @@ func (s *ChannelService) RecordWebSocketObservation(key WebSocketScope, mappedMo
 	}
 	cache.put(key, previous)
 	return evidence
+}
+
+const maxWebSocketMappedModels = 32
+
+func (v *wsSample) hasMappedModel(model string) bool {
+	return v.mappedModel == model || slices.Contains(v.mappedModels, model)
+}
+
+func (v *wsSample) observeMappedModel(model string) bool {
+	if model == "" || v.mappedModel == model {
+		return false
+	}
+	if v.mappedModel == "" {
+		v.mappedModel = model
+		return true
+	}
+	// Allocate only when a second alias actually shares this identity. The
+	// common single-model observation keeps its existing constant-time path.
+	if v.mappedModels == nil {
+		v.mappedModels = make([]string, 2, maxWebSocketMappedModels)
+		v.mappedModels[0], v.mappedModels[1] = v.mappedModel, model
+	} else if !slices.Contains(v.mappedModels, model) {
+		if len(v.mappedModels) < maxWebSocketMappedModels {
+			v.mappedModels = append(v.mappedModels, model)
+		} else {
+			v.mappedModels[v.nextModel] = model
+			v.nextModel = (v.nextModel + 1) % maxWebSocketMappedModels
+		}
+	}
+	v.mappedModel = model
+	return true
+}
+
+var webSocketVerificationPreservations = [...]struct{ source, stage, reason string }{
+	{"", "", "accepted"},
+	{"traffic", "model", "empty_output"},
+	{"traffic", "model", "auth_error"},
+	{"traffic", "model", "rate_limited"},
+}
+
+func preservesWebSocketVerification(source, stage, reason string) bool {
+	for _, rule := range webSocketVerificationPreservations {
+		if reason == rule.reason && (rule.source == "" || source == rule.source) && (rule.stage == "" || stage == rule.stage) {
+			return true
+		}
+	}
+	return false
+}
+
+func webSocketVerificationBarrier(column string) *sql.Predicate {
+	rules := make([]*sql.Predicate, 0, len(webSocketVerificationPreservations))
+	for _, rule := range webSocketVerificationPreservations {
+		fields := []*sql.Predicate{sqljson.ValueEQ(column, rule.reason, sqljson.Path("ws_evidence", "reason"))}
+		if rule.source != "" {
+			fields = append(fields, sqljson.ValueEQ(column, rule.source, sqljson.Path("ws_evidence", "source")))
+		}
+		if rule.stage != "" {
+			fields = append(fields, sqljson.ValueEQ(column, rule.stage, sqljson.Path("ws_evidence", "stage")))
+		}
+		rules = append(rules, sql.And(fields...))
+	}
+	return sql.P(func(b *sql.Builder) {
+		b.WriteString("NOT COALESCE(").Join(sql.And(
+			sqljson.ValueNEQ(column, "", sqljson.Path("ws_evidence", "model")), sql.Or(rules...),
+		)).WriteString(", FALSE)")
+	})
 }
 
 func (cache *wsEvidenceCache) put(key WebSocketScope, sample wsSample) {

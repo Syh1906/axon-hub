@@ -69,6 +69,30 @@ func TestSessionDispatchDoesNotCountLocalContinuationRejection(t *testing.T) {
 	require.Equal(t, objects.RequestExecutionDispatchStarted, client.RequestExecution.GetX(ctx, attempt.ID).Selection.Dispatch)
 }
 
+func TestWebSocketHTTPPartialUploadPreservesRisk(t *testing.T) {
+	ctx, db := setupTest(t)
+	_, service, _, _ := setupTestServices(t, db)
+	req := db.Request.Create().SetModelID("test").SetRequestBody([]byte(`{}`)).SetStatus("failed").SaveX(ctx)
+	exec := db.RequestExecution.Create().SetRequestID(req.ID).SetModelID("test").SetRequestBody([]byte(`{}`)).SetStatus("processing").
+		SetSelection(&objects.RequestExecutionSelection{Dispatch: objects.RequestExecutionDispatchPending}).SaveX(ctx)
+	executor := dispatchRecordingExecutor{service: service, execution: exec, preventReplay: true}
+	unsafe := false
+	wire := &httpclient.Request{TransportTrace: new(httpclient.TransportTrace), OnReplayUnsafe: func() { unsafe = true }}
+	wire.ReportHTTPProgress(httpclient.TransportStarted, time.Now())
+	err := executor.record(ctx, wire, httpclient.ErrRequestNotSent)
+	require.ErrorIs(t, err, httpclient.ErrRequestNotSent)
+	require.False(t, unsafe)
+	wire.ReportHTTPProgress(httpclient.TransportConnected, time.Now())
+	err = executor.record(ctx, wire, errors.New("connection reset during upload"))
+	require.True(t, unsafe)
+	require.ErrorIs(t, err, httpclient.ErrRequestMayHaveExecuted)
+	require.NoError(t, persistRequestExecutionFailure(ctx, service, exec, err, nil, nil, "", nil))
+	failed := db.RequestExecution.GetX(ctx, exec.ID)
+	require.NotNil(t, failed.Failure)
+	require.True(t, failed.Failure.MayHaveExecuted)
+	require.Equal(t, objects.RequestExecutionDispatchPending, failed.Selection.Dispatch)
+}
+
 func TestOutboundTierSendEvidence(t *testing.T) {
 	ctx, client := setupTest(t)
 	_, requests, _, _ := setupTestServices(t, client)

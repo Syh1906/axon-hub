@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -291,6 +292,181 @@ func TestResponsesTierWebSocketSettlement(t *testing.T) {
 	t.Run("non-streaming gateway", func(t *testing.T) { checkWebSocketBilling(t, "fast", false) })
 }
 
+func TestWebSocketResponseTimeoutAfterWrite(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				if _, _, err := conn.ReadMessage(); err != nil {
+					t.Error(err)
+					return
+				}
+				if !stream {
+					if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"partial","status":"in_progress"}}`)); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+				if _, _, err := conn.ReadMessage(); err == nil {
+					t.Error("unexpected replay after timeout")
+				}
+			}))
+			defer server.Close()
+			ctx, processor, db, c := responsesOriginGateway(t, &mockExecutor{})
+			c.Channel.BaseURL = server.URL
+			ws, err := responses.NewOutboundTransformerWithConfig(&responses.Config{BaseURL: server.URL, APIKeyProvider: auth.NewStaticKeyProvider("fixture"), Transport: responses.TransportWebSocket})
+			require.NoError(t, err)
+			c.Channel.Outbound, c.APIFormat = ws, ws.APIFormat().String()
+			c.Channel.Settings = &objects.ChannelSettings{StreamFirstEventTimeoutSeconds: lo.ToPtr(1), NonStreamResponseTimeoutSeconds: lo.ToPtr(1)}
+			ctx = shared.WithResponsesWebSocket(attachTierBudget(t, ctx, processor, db, c))
+			processCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			_, err = processor.Process(processCtx, &httpclient.Request{Method: "POST", Body: []byte(fmt.Sprintf(`{"model":"gpt-4","input":"hello","stream":%t,"max_output_tokens":128}`, stream))})
+			require.ErrorIs(t, err, httpclient.ErrRequestMayHaveExecuted)
+			row := db.RequestExecution.Query().OnlyX(ctx)
+			require.Equal(t, "failed", string(row.Status))
+			require.NotNil(t, row.Failure)
+			require.True(t, row.Failure.MayHaveExecuted)
+			require.NotNil(t, row.Failure.WebSocket)
+			require.Equal(t, "response_timeout", row.Failure.WebSocket.Reason)
+			require.Equal(t, !stream, row.Failure.WebSocket.SeenEvent)
+			if stream {
+				require.Equal(t, "upstream_first_event_timeout", row.Failure.Code)
+				require.Equal(t, "awaiting_event", row.Failure.WebSocket.Phase)
+			} else {
+				require.Equal(t, "upstream_response_timeout", row.Failure.Code)
+				require.Equal(t, "streaming", row.Failure.WebSocket.Phase)
+			}
+			require.Equal(t, budgetcharge.StatusUnknown, db.BudgetCharge.Query().OnlyX(ctx).Status)
+			require.Zero(t, db.UsageLog.Query().CountX(ctx))
+		})
+	}
+}
+
+func TestWebSocketOverallDeadlineAfterContentKeepsFirstFailure(t *testing.T) {
+	var connections, creates atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connections.Add(1)
+		if !websocket.IsWebSocketUpgrade(r) {
+			http.Error(w, "unexpected HTTP fallback", http.StatusBadGateway)
+			return
+		}
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Error(err)
+			return
+		}
+		if _, _, err := conn.ReadMessage(); err != nil {
+			t.Error(err)
+			return
+		}
+		creates.Add(1)
+		for _, event := range []string{
+			`{"type":"response.created","sequence_number":0,"response":{"id":"partial-deadline","model":"gpt-4","status":"in_progress","output":[]}}`,
+			`{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"partial-message","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
+			`{"type":"response.output_text.delta","sequence_number":2,"output_index":0,"content_index":0,"item_id":"partial-message","delta":"delivered before deadline"}`,
+		} {
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(event)); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+		if _, _, err := conn.ReadMessage(); err == nil {
+			creates.Add(1)
+			t.Error("unexpected replay after delivered content")
+		}
+	}))
+	defer server.Close()
+	ctx, processor, db, candidate := responsesOriginGateway(t, &mockExecutor{})
+	candidate.Channel.BaseURL = server.URL
+	ws, err := responses.NewOutboundTransformerWithConfig(&responses.Config{BaseURL: server.URL, APIKeyProvider: auth.NewStaticKeyProvider("fixture"), Transport: responses.TransportWebSocket})
+	require.NoError(t, err)
+	candidate.Channel.Outbound, candidate.APIFormat = ws, ws.APIFormat().String()
+	candidate.Channel.Settings = &objects.ChannelSettings{StreamFirstEventTimeoutSeconds: lo.ToPtr(10), NonStreamResponseTimeoutSeconds: lo.ToPtr(10)}
+	ctx = shared.WithResponsesWebSocket(attachTierBudget(t, ctx, processor, db, candidate))
+	policy := processor.SystemService.RetryPolicyOrDefault(ctx)
+	policy.Enabled, policy.RetryDelayMs = true, 0
+	policy.MaxSingleChannelRetries, policy.MaxChannelRetries = 1, 1
+	require.NoError(t, processor.SystemService.SetRetryPolicy(ctx, policy))
+	firstFailure := make(chan objects.RequestExecutionFailure, 1)
+	db.RequestExecution.Use(func(next ent.Mutator) ent.Mutator {
+		return ent.MutateFunc(func(ctx context.Context, mutation ent.Mutation) (ent.Value, error) {
+			value, err := next.Mutate(ctx, mutation)
+			if err != nil {
+				return value, err
+			}
+			if change, ok := mutation.(*ent.RequestExecutionMutation); ok {
+				if failure, set := change.Failure(); set && failure != nil {
+					snapshot := *failure
+					if failure.WebSocket != nil {
+						diagnostic := *failure.WebSocket
+						snapshot.WebSocket = &diagnostic
+					}
+					select {
+					case firstFailure <- snapshot:
+					default:
+					}
+				}
+			}
+			return value, nil
+		})
+	})
+	processCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	result, err := processor.Process(processCtx, &httpclient.Request{Method: "POST", Body: []byte(`{"model":"gpt-4","input":"hello","stream":true,"max_output_tokens":128}`)})
+	require.NoError(t, err)
+	stream := result.ChatCompletionStream
+	require.NotNil(t, stream)
+	defer stream.Close()
+	boundary := stream.(streams.DeliveryBoundary)
+	var delivered strings.Builder
+	for stream.Next() {
+		event := stream.Current()
+		require.NoError(t, boundary.Deliver(processCtx, func() (bool, error) {
+			_, err := delivered.Write(event.Data)
+			return false, err
+		}))
+		if gjson.GetBytes(event.Data, "type").String() == "response.output_text.delta" {
+			require.NoError(t, processCtx.Err(), "content must be delivered before the overall deadline expires")
+		}
+	}
+	require.Contains(t, delivered.String(), "delivered before deadline")
+	require.ErrorIs(t, processCtx.Err(), context.DeadlineExceeded)
+	require.ErrorIs(t, stream.Err(), context.DeadlineExceeded)
+	require.NoError(t, stream.Close())
+	select {
+	case failure := <-firstFailure:
+		require.True(t, failure.MayHaveExecuted, "the first persisted failure must retain the written request's execution risk")
+		require.NotNil(t, failure.WebSocket)
+		require.Equal(t, "streaming", failure.WebSocket.Phase)
+		require.True(t, failure.WebSocket.SeenEvent)
+		require.Equal(t, "response_timeout", failure.WebSocket.Reason)
+	default:
+		t.Fatal("the stream did not persist an execution failure")
+	}
+	row := db.RequestExecution.Query().OnlyX(ctx)
+	require.Equal(t, "failed", string(row.Status))
+	require.NotNil(t, row.Failure)
+	require.True(t, row.Failure.MayHaveExecuted)
+	require.NotNil(t, row.Failure.WebSocket)
+	require.Equal(t, "streaming", row.Failure.WebSocket.Phase)
+	require.Equal(t, "response_timeout", row.Failure.WebSocket.Reason)
+	require.Equal(t, budgetcharge.StatusUnknown, db.BudgetCharge.Query().OnlyX(ctx).Status)
+	require.Zero(t, db.UsageLog.Query().CountX(ctx))
+	require.EqualValues(t, 1, connections.Load(), "a written create cannot reconnect or fall back to HTTP after its overall deadline")
+	require.EqualValues(t, 1, creates.Load(), "delivered content must never be replayed")
+}
+
 func TestBudgetWebSocketRefusal(t *testing.T) {
 	for _, status := range []int{http.StatusTooManyRequests, http.StatusBadRequest} {
 		for _, stream := range []bool{true, false} {
@@ -355,6 +531,15 @@ func TestBudgetWebSocketRefusal(t *testing.T) {
 					charge := db.BudgetCharge.Query().OnlyX(ctx)
 					receipt, err := processor.RequestService.GetBillingReceiptByCorrelationID(ctx, charge.KeyID, "tx-ws-budget")
 					require.NoError(t, err)
+					execution := db.RequestExecution.Query().OnlyX(ctx)
+					require.Nil(t, execution.ResponseStatusCode, "a WS refusal must not become an HTTP response")
+					require.NotNil(t, execution.Failure)
+					wantCode := "rate_limit"
+					if status == http.StatusBadRequest {
+						wantCode = "invalid_request"
+					}
+					require.Equal(t, wantCode, execution.Failure.Code)
+					require.Equal(t, started, execution.Failure.MayHaveExecuted)
 					if started {
 						require.Equal(t, budgetcharge.StatusUnknown, charge.Status)
 						require.NotNil(t, charge.ReservationReleasedAt)
@@ -362,17 +547,11 @@ func TestBudgetWebSocketRefusal(t *testing.T) {
 					} else {
 						require.Equal(t, budgetcharge.StatusReleased, charge.Status)
 						require.Zero(t, db.BudgetAccount.Query().OnlyX(ctx).Reserved)
-						if !stream {
-							require.True(t, receipt.Confirmed)
-							require.Equal(t, "failed", receipt.Status)
-							require.Equal(t, "none", receipt.UsageSource)
-							require.Nil(t, receipt.Usage)
-							execution := db.RequestExecution.Query().OnlyX(ctx)
-							require.Nil(t, execution.ResponseStatusCode, "a WS refusal must not become an HTTP response")
-							require.NotNil(t, execution.Failure)
-							require.Equal(t, status, execution.Failure.WebSocketRejectionStatus)
-							require.False(t, execution.Failure.MayHaveExecuted)
-						}
+						require.Equal(t, status, execution.Failure.WebSocketRejectionStatus)
+						require.True(t, receipt.Confirmed)
+						require.Equal(t, "failed", receipt.Status)
+						require.Equal(t, "none", receipt.UsageSource)
+						require.Nil(t, receipt.Usage)
 					}
 				})
 			}

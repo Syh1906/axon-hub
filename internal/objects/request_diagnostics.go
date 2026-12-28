@@ -3,6 +3,8 @@ package objects
 import (
 	"sync/atomic"
 	"time"
+
+	"github.com/looplj/axonhub/llm/httpclient"
 )
 
 // RequestStreamTiming keeps the selected upstream attempt and downstream delivery
@@ -74,6 +76,7 @@ type RequestExecutionSelection struct {
 	WebSocketProbe       bool                      `json:"ws_probe,omitempty"`
 	WebSocketEvidence    *ChannelWebSocketEvidence `json:"ws_evidence,omitempty"`
 	webSocketObservation *atomic.Pointer[ChannelWebSocketEvidence]
+	webSocketFailure     *atomic.Pointer[httpclient.WebSocketFailure]
 	historyObservation   *atomic.Pointer[string]
 	pendingUpload        func(*RequestExecutionSelection) bool
 	selectionDirty       bool
@@ -89,6 +92,18 @@ type RequestExecutionSelection struct {
 func (s *RequestExecutionSelection) ObserveWebSocket() func(*ChannelWebSocketEvidence) {
 	s.webSocketObservation = new(atomic.Pointer[ChannelWebSocketEvidence])
 	return s.webSocketObservation.Store
+}
+
+func (s *RequestExecutionSelection) ObserveWebSocketFailure() func(*httpclient.WebSocketFailure) {
+	s.webSocketFailure = new(atomic.Pointer[httpclient.WebSocketFailure])
+	return s.webSocketFailure.Store
+}
+
+func (s *RequestExecutionSelection) WebSocketFailure() *httpclient.WebSocketFailure {
+	if s == nil || s.webSocketFailure == nil {
+		return nil
+	}
+	return s.webSocketFailure.Load()
 }
 
 // ObserveResponsesHistory binds the cache commit to this execution, not to
@@ -160,12 +175,13 @@ type RequestRoutingCandidate struct {
 // RequestExecutionFailure distinguishes a real upstream HTTP response from a
 // gateway/transport error. Body is sanitized before it reaches persistence.
 type RequestExecutionFailure struct {
-	MayHaveExecuted bool   `json:"may_have_executed,omitempty"`
-	Source          string `json:"source"`
-	Code            string `json:"code,omitempty"`
-	Type            string `json:"type,omitempty"`
-	Body            string `json:"body,omitempty"`
-	BodyTruncated   bool   `json:"body_truncated,omitempty"`
+	WebSocket       *httpclient.WebSocketFailure `json:"websocket,omitempty"`
+	MayHaveExecuted bool                         `json:"may_have_executed,omitempty"`
+	Source          string                       `json:"source"`
+	Code            string                       `json:"code,omitempty"`
+	Type            string                       `json:"type,omitempty"`
+	Body            string                       `json:"body,omitempty"`
+	BodyTruncated   bool                         `json:"body_truncated,omitempty"`
 	// This is a validated WS refusal, not an HTTP response status. Error bodies
 	// may be omitted by storage policy and cannot carry billing evidence.
 	WebSocketRejectionStatus int `json:"websocket_rejection_status,omitempty"`

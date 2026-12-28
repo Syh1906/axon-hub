@@ -114,8 +114,12 @@ func (o *streamOutcome) observeTransportError(err error) {
 func (o *streamOutcome) observeContextError(err error) {
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
+			// The outer context repeats the bare deadline after the transport
+			// has already reported it together with the upstream delivery risk.
+			if o.contextState != streamTerminalFailed || !errors.Is(o.contextErr, httpclient.ErrRequestMayHaveExecuted) {
+				o.contextErr = err
+			}
 			o.contextState = streamTerminalFailed
-			o.contextErr = err
 			o.deadlineBeforeTerminal = o.deadlineBeforeTerminal || !o.providerTerminal
 			return
 		}

@@ -22,10 +22,172 @@ func TestWebSocketEvidenceRequiresOneResponse(t *testing.T) {
 	e.event("response.output_text.delta", []byte(`{"response_id":"a","delta":"hello"}`))
 	e.event("response.created", []byte(`{"response":{"id":"b"}}`))
 	e.event("response.completed", []byte(`{"response":{"id":"b","status":"completed","output":[]}}`))
-	require.Equal(t, "empty_output", results[0].Reason)
+	require.Equal(t, "model_failed", results[0].Reason)
 	reportWebSocketFailure(policy, "handshake", &httpclient.Error{StatusCode: 429, Headers: http.Header{"Retry-After": {"90"}}})
 	require.Equal(t, "rate_limited", results[1].Reason)
 	require.Equal(t, 90*time.Second, results[1].RetryAfter)
+}
+
+func TestWebSocketEvidenceRecognizesCompletedOutputKinds(t *testing.T) {
+	for _, item := range []string{
+		`{"type":"message","content":[{"type":"output_text","text":"answer"}]}`,
+		`{"type":"message","content":[{"type":"refusal","refusal":"declined"}]}`,
+		`{"type":"output_text","text":"answer"}`,
+		`{"type":"function_call","name":"run","call_id":"call","arguments":"{}"}`,
+		`{"type":"function_call","name":"run","call_id":"call"}`,
+		`{"type":"custom_tool_call","name":"apply","call_id":"call","input":"patch"}`,
+		`{"type":"custom_tool_call","name":"apply","call_id":"call","input":""}`,
+		`{"type":"custom_tool_call","name":"apply","call_id":"call"}`,
+		`{"type":"tool_search_call","execution":"client","call_id":"call","arguments":{"query":"mail"}}`,
+		`{"type":"tool_search_call","execution":"server","arguments":{"query":"mail"}}`,
+		`{"type":"video_metadata_call","execution":"client","call_id":"call","video_id":"video"}`,
+		`{"type":"video_read_call","execution":"client","call_id":"call","video_id":"video","start_seconds":0,"end_seconds":1}`,
+		`{"type":"reasoning","summary":[{"type":"summary_text","text":"thought"}]}`,
+		`{"type":"reasoning","content":[{"type":"reasoning_text","text":"thought"}]}`,
+		`{"type":"reasoning","reasoning_content":[{"type":"reasoning_text","text":"thought"}]}`,
+		`{"type":"reasoning","encrypted_content":"opaque"}`,
+		`{"type":"image_generation_call","result":"image"}`,
+		`{"type":"compaction","encrypted_content":"opaque"}`,
+		`{"type":"compaction_summary","encrypted_content":"opaque"}`,
+		`{"type":"web_search_call","id":"search","action":{"type":"search","query":"mail"}}`,
+	} {
+		for _, itemDone := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/item_done=%t", item, itemDone), func(t *testing.T) {
+				var results []httpclient.WebSocketObservation
+				e := webSocketEvidence{policy: &httpclient.ResponsesWebSocketPolicy{Observe: func(o httpclient.WebSocketObservation) { results = append(results, o) }}}
+				output := "[" + item + "]"
+				if itemDone {
+					e.event("response.output_item.done", []byte(`{"response_id":"r","item":`+item+`}`))
+					output = "[]"
+				}
+				require.Empty(t, results, "output alone must not verify an unfinished response")
+				e.event("response.completed", []byte(`{"response":{"id":"r","status":"completed","output":`+output+`}}`))
+				require.Equal(t, []httpclient.WebSocketObservation{{Stage: "model", Reason: "verified"}}, results)
+			})
+		}
+	}
+}
+
+func TestWebSocketEvidenceRecognizesSparseCompletedStreams(t *testing.T) {
+	for _, tc := range []struct{ typ, body string }{
+		{"response.output_text.delta", `{"delta":"answer"}`},
+		{"response.refusal.delta", `{"delta":"declined"}`},
+		{"response.reasoning_text.delta", `{"delta":"thought"}`},
+		{"response.reasoning_summary_text.delta", `{"delta":"thought"}`},
+		{"response.function_call_arguments.delta", `{"delta":"{}"}`},
+		{"response.custom_tool_call_input.delta", `{"delta":"patch"}`},
+		{"response.output_text.done", `{"text":"answer"}`},
+		{"response.refusal.done", `{"refusal":"declined"}`},
+		{"response.reasoning_text.done", `{"text":"thought"}`},
+		{"response.reasoning_summary_text.done", `{"text":"thought"}`},
+		{"response.function_call_arguments.done", `{"arguments":"{}"}`},
+		{"response.custom_tool_call_input.done", `{"input":"patch"}`},
+		{"response.content_part.done", `{"part":{"type":"output_text","text":"answer"}}`},
+		{"response.reasoning_summary_part.done", `{"part":{"type":"summary_text","text":"thought"}}`},
+	} {
+		t.Run(tc.typ, func(t *testing.T) {
+			var results []httpclient.WebSocketObservation
+			e := webSocketEvidence{policy: &httpclient.ResponsesWebSocketPolicy{Observe: func(o httpclient.WebSocketObservation) { results = append(results, o) }}}
+			e.event("response.created", []byte(`{"response":{"id":"r"}}`))
+			e.event(tc.typ, []byte(tc.body))
+			require.Empty(t, results)
+			e.event("response.done", []byte(`{"response":{"id":"r","status":"completed","output":[]}}`))
+			require.Equal(t, []httpclient.WebSocketObservation{{Stage: "model", Reason: "verified"}}, results)
+		})
+	}
+}
+
+func TestWebSocketEvidenceRequiresCompletedResponse(t *testing.T) {
+	for _, status := range []string{"in_progress", "incomplete", "cancelled", "failed", ""} {
+		var results []httpclient.WebSocketObservation
+		e := webSocketEvidence{policy: &httpclient.ResponsesWebSocketPolicy{Probe: true, Observe: func(o httpclient.WebSocketObservation) { results = append(results, o) }}}
+		e.event("response.created", []byte(`{"response":{"id":"r"}}`))
+		e.event("response.custom_tool_call_input.delta", []byte(`{"response_id":"r","delta":"patch"}`))
+		e.event("response.completed", []byte(`{"response":{"id":"r","status":"`+status+`","output":[{"type":"reasoning","encrypted_content":"opaque"}]}}`))
+		require.Len(t, results, 1)
+		require.NotEqual(t, "verified", results[0].Reason)
+	}
+}
+
+func TestWebSocketEvidenceRejectsShellAndUnfinishedOutput(t *testing.T) {
+	for _, output := range []string{
+		`[]`,
+		`[{"type":"message","content":[]}]`,
+		`[{"type":"message","content":[{"type":"output_text","text":""}]}]`,
+		`[{"type":"message","status":"in_progress","content":[{"type":"output_text","text":"partial"}]}]`,
+		`[{"type":"function_call","name":"run"}]`,
+		`[{"type":"function_call","call_id":"call","arguments":"{}"}]`,
+		`[{"type":"custom_tool_call","name":"apply"}]`,
+		`[{"type":"tool_search_call","execution":"client","call_id":"call"}]`,
+		`[{"type":"reasoning","summary":[],"encrypted_content":""}]`,
+		`[{"type":"reasoning","status":"incomplete","encrypted_content":"partial"}]`,
+		`[{"type":"image_generation_call","status":"in_progress","result":"partial"}]`,
+		`[{"type":"web_search_call","id":"search","status":"completed"}]`,
+		`[{"type":"unknown","text":"not a supported output"}]`,
+	} {
+		t.Run(output, func(t *testing.T) {
+			for _, itemDone := range []bool{false, true} {
+				var results []httpclient.WebSocketObservation
+				e := webSocketEvidence{policy: &httpclient.ResponsesWebSocketPolicy{Observe: func(o httpclient.WebSocketObservation) { results = append(results, o) }}}
+				if itemDone && output != "[]" {
+					e.event("response.output_item.done", []byte(`{"response_id":"r","item":`+output[1:len(output)-1]+`}`))
+				}
+				e.event("response.completed", []byte(`{"response":{"id":"r","status":"completed","usage":{"output_tokens":42},"output":`+output+`}}`))
+				require.Equal(t, []httpclient.WebSocketObservation{{Stage: "model", Reason: "empty_output"}}, results)
+			}
+		})
+	}
+}
+
+func TestWebSocketEvidenceRejectsConflictingResponseIDs(t *testing.T) {
+	for _, events := range [][]struct{ typ, body string }{
+		{{"response.created", `{"response":{"id":"a"}}`}, {"response.custom_tool_call_input.delta", `{"response_id":"b","delta":"patch"}`}},
+		{{"response.created", `{"response":{"id":"a"}}`}, {"response.output_item.done", `{"response_id":"b","item":{"type":"reasoning","encrypted_content":"opaque"}}`}},
+		{{"response.output_text.delta", `{"response_id":"b","delta":"answer"}`}},
+		{{"response.output_text.delta", `{"response_id":"a","delta":"answer"}`}, {"response.reasoning_text.delta", `{"response_id":"b","delta":"thought"}`}},
+		{{"response.output_text.delta", `{"response_id":"a","delta":"answer"}`}, {"response.in_progress", `{"response":{"id":"b"}}`}},
+		{{"response.created", `{"response":{"id":"a"}}`}, {"response.created", `{"response":{"id":"b"}}`}, {"response.created", `{"response":{"id":"a"}}`}},
+	} {
+		var results []httpclient.WebSocketObservation
+		e := webSocketEvidence{policy: &httpclient.ResponsesWebSocketPolicy{Observe: func(o httpclient.WebSocketObservation) { results = append(results, o) }}}
+		for _, event := range events {
+			e.event(event.typ, []byte(event.body))
+		}
+		e.event("response.completed", []byte(`{"response":{"id":"a","status":"completed","output":[{"type":"reasoning","encrypted_content":"opaque"}]}}`))
+		require.Equal(t, []httpclient.WebSocketObservation{{Stage: "model", Reason: "model_failed"}}, results)
+	}
+}
+
+func TestWebSocketEvidenceRejectsInvalidCompletionIdentityAndStatus(t *testing.T) {
+	for _, body := range []string{
+		`{"response":{"status":"completed","output":[]}}`,
+		`{"response":{"id":null,"status":"completed","output":[]}}`,
+		`{"response":{"id":42,"status":"completed","output":[]}}`,
+		`{"response":{"id":true,"status":"completed","output":[]}}`,
+		`{"response":{"id":{},"status":"completed","output":[]}}`,
+		`{"response":{"id":[],"status":"completed","output":[]}}`,
+		`{"response":{"id":"","status":"completed","output":[]}}`,
+		`{"response":{"id":" r ","status":"completed","output":[]}}`,
+		`{"response_id":42,"response":{"id":"r","status":"completed","output":[]}}`,
+		`{"response":{"id":"r","status":"in_progress","output":[]}}`,
+		`{"response":{"id":"r","status":"queued","output":[]}}`,
+		`{"response":{"id":"r","status":"unknown","output":[]}}`,
+		`{"response":{"id":"r","status":"","output":[]}}`,
+		`{"response":{"id":"r","output":[]}}`,
+	} {
+		for _, typ := range []string{"response.completed", "response.done"} {
+			for _, probe := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/probe=%t", typ, body, probe), func(t *testing.T) {
+					var results []httpclient.WebSocketObservation
+					e := webSocketEvidence{policy: &httpclient.ResponsesWebSocketPolicy{Probe: probe, Observe: func(o httpclient.WebSocketObservation) { results = append(results, o) }}}
+					e.event("response.created", []byte(`{"response":{"id":"r"}}`))
+					e.event("response.output_text.delta", []byte(`{"response_id":"r","delta":"real output"}`))
+					e.event(typ, []byte(body))
+					require.Equal(t, []httpclient.WebSocketObservation{{Stage: "model", Reason: "model_failed"}}, results)
+				})
+			}
+		}
+	}
 }
 
 func TestWebSocketEvidenceSeparatesBusinessFailuresFromTransportHealth(t *testing.T) {
@@ -60,6 +222,9 @@ func TestWebSocketEvidenceSeparatesBusinessFailuresFromTransportHealth(t *testin
 		{"alias conflict", "error", `{"status":400,"error":{"status_code":503,"code":"previous_response_not_found"}}`, "model_failed", 503},
 		{"alias rate limit", "response.failed", `{"response":{"error":{"status_code":429,"code":"previous_response_not_found"}}}`, "rate_limited", 429},
 		{"conflicting status", "error", `{"status":400,"error":{"status":503,"code":"previous_response_not_found"}}`, "model_failed", 503},
+		{"409 conflicting server status", "error", `{"status":409,"error":{"status":503,"code":"previous_response_not_found"}}`, "model_failed", 503},
+		{"409 conflicting server alias", "error", `{"status":409,"error":{"status_code":503,"code":"previous_response_not_found"}}`, "model_failed", 503},
+		{"409 conflicting malformed status", "error", `{"status":409,"error":{"status":"503","code":"previous_response_not_found"}}`, "model_failed", 409},
 		{"malformed status", "error", `{"error":{"status":"400","code":"previous_response_not_found"}}`, "model_failed", 0},
 		{"server error", "error", `{"status":500,"error":{"type":"invalid_request_error"}}`, "model_failed", 500},
 		{"service unavailable", "error", `{"status":503,"error":{"code":"unavailable"}}`, "model_failed", 503},

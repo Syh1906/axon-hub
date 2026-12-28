@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 
 	"github.com/looplj/axonhub/llm"
@@ -24,6 +25,9 @@ func TestIsUpstreamTransportError(t *testing.T) {
 		{name: "unexpected EOF", err: io.ErrUnexpectedEOF, want: true},
 		{name: "wrapped unexpected EOF", err: fmt.Errorf("HTTP stream request failed: %w", io.ErrUnexpectedEOF), want: true},
 		{name: "EOF", err: io.EOF, want: true},
+		{name: "websocket internal error", err: &websocket.CloseError{Code: websocket.CloseInternalServerErr, Text: "private"}, want: true},
+		{name: "websocket normal closure", err: &websocket.CloseError{Code: websocket.CloseNormalClosure}, want: false},
+		{name: "canceled websocket", err: errors.Join(context.Canceled, &websocket.CloseError{Code: websocket.CloseInternalServerErr}), want: false},
 		{name: "llm stream incomplete", err: llm.ErrStreamIncomplete, want: true},
 		{name: "orchestrator stream incomplete", err: ErrStreamIncomplete, want: true},
 		{name: "context canceled", err: context.Canceled, want: false},
@@ -59,6 +63,29 @@ func TestClassifyUpstreamTransportError(t *testing.T) {
 	plain := errors.New("boom")
 	require.Equal(t, plain, ClassifyUpstreamTransportError(plain))
 	require.Equal(t, context.Canceled, ClassifyUpstreamTransportError(context.Canceled))
+}
+
+func TestClassifyUpstreamTransportErrorWebSocket1011(t *testing.T) {
+	for _, marker := range []error{httpclient.ErrRequestMayHaveExecuted, httpclient.ErrRequestNotSent} {
+		t.Run(marker.Error(), func(t *testing.T) {
+			closeErr := &websocket.CloseError{Code: websocket.CloseInternalServerErr, Text: "private-token https://private.invalid request-body"}
+			cause := fmt.Errorf("read upstream: %w", errors.Join(marker, closeErr))
+			err := ClassifyUpstreamTransportError(cause)
+			responseErr, ok := errors.AsType[*llm.ResponseError](err)
+			require.True(t, ok)
+			require.Equal(t, http.StatusBadGateway, responseErr.StatusCode)
+			require.Equal(t, ErrTypeUpstreamError, responseErr.Detail.Type)
+			require.Equal(t, httpclient.ErrCodeUpstreamWebSocketClosed1011, responseErr.Detail.Code)
+			require.Equal(t, "Upstream provider closed the WebSocket connection before the response completed (1011).", responseErr.Detail.Message)
+			require.NotContains(t, responseErr.Error(), closeErr.Text)
+			require.Same(t, cause, responseErr.Cause)
+			actualClose, ok := errors.AsType[*websocket.CloseError](err)
+			require.True(t, ok)
+			require.Same(t, closeErr, actualClose)
+			require.ErrorIs(t, err, marker)
+			require.Same(t, err, ClassifyUpstreamTransportError(err))
+		})
+	}
 }
 
 func TestExtractErrorMessageAndInfo_ClassifiedTransportError(t *testing.T) {

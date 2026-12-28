@@ -99,6 +99,15 @@ func TestResponsesWebSocketHTTPReplayBoundary(t *testing.T) {
 }
 
 func TestResponsesWebSocketUpstreamMissingHistory(t *testing.T) {
+	testResponsesWebSocketUpstreamMissingHistory(t, http.StatusBadRequest)
+}
+
+func TestResponsesWebSocketConflictMissingHistory(t *testing.T) {
+	testResponsesWebSocketUpstreamMissingHistory(t, http.StatusConflict)
+}
+
+func testResponsesWebSocketUpstreamMissingHistory(t *testing.T, rejectionStatus int) {
+	t.Helper()
 	for _, mode := range []string{"restored", "multi_key", "cache_disabled", "expired", "evicted", "second_rejection", "handshake_fallback", "budget_denied", "budget_revoked", "channel_disabled"} {
 		t.Run(mode, func(t *testing.T) {
 			missing := mode == "cache_disabled" || mode == "expired" || mode == "evicted"
@@ -161,7 +170,7 @@ func TestResponsesWebSocketUpstreamMissingHistory(t *testing.T) {
 						}
 					}
 					if n == 2 || mode == "second_rejection" && n == 3 {
-						msg = `{"type":"error","status":400,"error":{"code":"previous_response_not_found","message":"unknown ID"}}`
+						msg = fmt.Sprintf(`{"type":"error","status":%d,"error":{"code":"previous_response_not_found","message":"unknown ID"}}`, rejectionStatus)
 					}
 					if conn.WriteMessage(websocket.TextMessage, []byte(msg)) != nil || n >= 4 || missing && n == 3 {
 						return
@@ -179,6 +188,9 @@ func TestResponsesWebSocketUpstreamMissingHistory(t *testing.T) {
 				responsesReplayAddBackup(t, db, h, supplier.URL)
 			}
 			responsesReplayBudget(t, db, h, project, false)
+			if rejectionStatus == http.StatusConflict {
+				defer responsesReplayAssertLedger(t, db)
+			}
 			beforeRejection <- func() {
 				var err error
 				switch mode {
@@ -272,10 +284,22 @@ func TestResponsesWebSocketUpstreamMissingHistory(t *testing.T) {
 				return
 			}
 			responsesReplayAssertRejected(t, rejected)
+			if rejectionStatus == http.StatusConflict {
+				require.Equal(t, http.StatusConflict, rejected.Failure.WebSocketRejectionStatus)
+				require.NotNil(t, rejected.Failure.WebSocket)
+				diagnostic := rejected.Failure.WebSocket
+				require.Equal(t, http.StatusConflict, diagnostic.Status)
+				require.Zero(t, diagnostic.CloseCode)
+				require.Equal(t, "awaiting_event", diagnostic.Phase)
+				require.Equal(t, "continuation_rejected", diagnostic.Reason)
+				require.False(t, diagnostic.SeenEvent)
+				require.False(t, diagnostic.HasResponse)
+				require.False(t, diagnostic.HasUsage)
+			}
 			responsesReplayAssertCharge(t, db, rejected.ID, budgetcharge.StatusReleased)
 			if mode == "channel_disabled" {
 				require.Equal(t, "previous_response_not_found", gjson.GetBytes(event, "error.code").Str, string(event))
-				require.EqualValues(t, http.StatusBadRequest, gjson.GetBytes(event, "status").Int(), string(event))
+				require.EqualValues(t, rejectionStatus, gjson.GetBytes(event, "status").Int(), string(event))
 				require.Len(t, executions, 2, "disabled channels must not dispatch a recovery elsewhere")
 				require.Equal(t, "continuation_unavailable", rejected.RetryDecision)
 				require.EqualValues(t, 2, calls.Load())
@@ -284,7 +308,7 @@ func TestResponsesWebSocketUpstreamMissingHistory(t *testing.T) {
 			}
 			if missing {
 				require.Equal(t, "previous_response_not_found", gjson.GetBytes(event, "error.code").Str, string(event))
-				require.EqualValues(t, http.StatusBadRequest, gjson.GetBytes(event, "status").Int(), string(event))
+				require.EqualValues(t, rejectionStatus, gjson.GetBytes(event, "status").Int(), string(event))
 				require.Len(t, executions, 2, "missing snapshots must not create a recovery execution")
 				require.Equal(t, "continuation_unavailable", rejected.RetryDecision)
 				require.EqualValues(t, 2, calls.Load())
@@ -313,6 +337,8 @@ func TestResponsesWebSocketUpstreamMissingHistory(t *testing.T) {
 					require.Equal(t, objects.RequestExecutionDispatchPending, recovery.Selection.Dispatch)
 					require.Equal(t, "budget_denied", recovery.RetryDecision)
 					require.EqualValues(t, 2, calls.Load())
+					require.Zero(t, posts.Load())
+					require.Zero(t, db.BudgetCharge.Query().Where(budgetcharge.ExecutionIDEQ(recovery.ID)).CountX(ctx), "a denied recovery must not acquire a fresh reservation")
 					return
 				}
 				require.NotNil(t, recovery.Selection.Transfer.RestoredBytes)
@@ -342,7 +368,17 @@ func TestResponsesWebSocketUpstreamMissingHistory(t *testing.T) {
 					require.Equal(t, "previous_response_not_found", gjson.GetBytes(event, "error.code").Str, string(event))
 					require.EqualValues(t, 4, calls.Load(), "one initial turn, two attempts and one unrelated request")
 					responsesReplayAssertCharge(t, db, recovery.ID, budgetcharge.StatusUnknown)
+					if rejectionStatus == http.StatusConflict {
+						require.NotNil(t, recovery.Failure)
+						require.True(t, recovery.Failure.MayHaveExecuted, "a full-history attempt cannot authorize another replay")
+						require.Zero(t, recovery.Failure.WebSocketRejectionStatus)
+						require.Nil(t, recovery.ResponseStatusCode)
+						require.NotNil(t, recovery.Failure.WebSocket)
+						require.Equal(t, http.StatusConflict, recovery.Failure.WebSocket.Status)
+						require.NotEqual(t, "continuation_rejected", recovery.Failure.WebSocket.Reason)
+					}
 				} else {
+					require.EqualValues(t, 3, calls.Load(), "the rejected delta permits exactly one full-history resend")
 					require.Equal(t, "r3", gjson.GetBytes(event, "response.id").Str, string(event))
 					responsesReplayAssertCharge(t, db, recovery.ID, budgetcharge.StatusSettled)
 					next := responsesIntegrationTurn(t, conn, `{"type":"response.create","model":"synthetic-model","previous_response_id":"r3","input":"again"}`)
@@ -390,7 +426,18 @@ func TestResponsesWebSocketContinuationUnsafeFramesNeverReplay(t *testing.T) {
 		{"with_response", []string{`{"type":"error","status":400,"error":{"code":"previous_response_not_found","message":"unknown ID"},"response":{"id":"started"}}`}},
 		{"nested_status_503", []string{`{"type":"error","error":{"status":503,"code":"previous_response_not_found","message":"server unavailable"}}`}},
 		{"malformed_status", []string{`{"type":"error","status":"500","error":{"status":400,"code":"server_error","message":"ambiguous status"}}`}},
+		{"ordinary_failed", []string{`{"type":"response.failed","response":{"id":"failed","status":"failed","error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"try later","status":429}}}`}},
 		{"after_write_disconnect", nil},
+		{"conflict_usage_null", []string{`{"type":"error","status":409,"error":{"code":"previous_response_not_found","message":"unknown ID"},"usage":null}`}},
+		{"conflict_response_null", []string{`{"type":"error","status":409,"error":{"code":"previous_response_not_found","message":"unknown ID"},"response":null}`}},
+		{"conflict_nested_usage_null", []string{`{"type":"error","status":409,"error":{"code":"previous_response_not_found","message":"unknown ID","usage":null}}`}},
+		{"conflict_nested_response_null", []string{`{"type":"error","status":409,"error":{"code":"previous_response_not_found","message":"unknown ID","response":null}}`}},
+		{"conflict_prior_event", []string{`{"type":"response.created","response":{"id":"started","status":"in_progress"}}`, `{"type":"error","status":409,"error":{"code":"previous_response_not_found","message":"unknown ID"}}`}},
+		{"conflict_other_code", []string{`{"type":"error","status":409,"error":{"code":"server_error","message":"previous_response_not_found"}}`}},
+		{"conflict_plain", []string{`{"type":"error","status":409,"error":{"message":"previous_response_not_found"}}`}},
+		{"conflict_unrelated", []string{`{"type":"error","status":409,"error":{"code":"conflict","message":"ordinary conflict"}}`}},
+		{"conflict_not_found", []string{`{"type":"error","status":404,"error":{"code":"previous_response_not_found","message":"unknown ID"}}`}},
+		{"conflict_status_disagreement", []string{`{"type":"error","status":409,"error":{"status":400,"code":"previous_response_not_found","message":"unknown ID"}}`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -427,6 +474,9 @@ func TestResponsesWebSocketContinuationUnsafeFramesNeverReplay(t *testing.T) {
 			db, h, project := newResponsesIntegrationFixture(t, supplier.URL, responsesReplayWSChannel)
 			ctx := authz.WithTestBypass(ent.NewContext(t.Context(), db))
 			responsesReplayBudget(t, db, h, project, strings.Contains(tc.name, "flat_fee"))
+			if strings.HasPrefix(tc.name, "conflict_") {
+				defer responsesReplayAssertLedger(t, db)
+			}
 			policy := h.SystemService.RetryPolicyOrDefault(ctx)
 			policy.Enabled, policy.MaxChannelRetries, policy.MaxSingleChannelRetries, policy.RetryDelayMs = true, 1, 2, 0
 			switch tc.name {
@@ -451,6 +501,36 @@ func TestResponsesWebSocketContinuationUnsafeFramesNeverReplay(t *testing.T) {
 				status = budgetcharge.StatusSettled
 			}
 			responsesReplayAssertCharge(t, db, executions[1].ID, status)
+			if strings.HasPrefix(tc.name, "conflict_") {
+				failure := executions[1].Failure
+				require.NotNil(t, failure)
+				require.True(t, failure.MayHaveExecuted, "only an unambiguous first delta rejection proves non-execution")
+				require.Zero(t, failure.WebSocketRejectionStatus)
+				require.Nil(t, executions[1].ResponseStatusCode, "WS business statuses are not HTTP response statuses")
+				require.NotNil(t, failure.WebSocket)
+				diagnostic := failure.WebSocket
+				if tc.name == "conflict_not_found" {
+					require.Equal(t, http.StatusNotFound, diagnostic.Status)
+				} else {
+					require.Equal(t, http.StatusConflict, diagnostic.Status)
+				}
+				require.Zero(t, diagnostic.CloseCode)
+				require.NotEqual(t, "continuation_rejected", diagnostic.Reason)
+				require.Equal(t, tc.name == "conflict_prior_event", diagnostic.SeenEvent)
+				if tc.name == "conflict_prior_event" {
+					require.Equal(t, "streaming", diagnostic.Phase)
+					require.Equal(t, "prior_event", diagnostic.Reason)
+				} else {
+					require.Equal(t, "awaiting_event", diagnostic.Phase)
+				}
+				hasUsage := tc.name == "conflict_usage_null" || tc.name == "conflict_nested_usage_null"
+				hasResponse := tc.name == "conflict_response_null" || tc.name == "conflict_nested_response_null"
+				require.Equal(t, hasUsage, diagnostic.HasUsage, "explicit null is still ambiguous execution evidence")
+				require.Equal(t, hasResponse, diagnostic.HasResponse, "diagnostics describe the failed frame, not earlier response.created")
+				if hasUsage || hasResponse {
+					require.Equal(t, "execution_evidence", diagnostic.Reason)
+				}
+			}
 			if strings.Contains(tc.name, "flat_fee") {
 				if status == budgetcharge.StatusUnknown {
 					require.Zero(t, db.UsageLog.Query().Where(usagelog.ExecutionIDEQ(executions[1].ID)).CountX(ctx), "a failed response without final usage must not create a fixed-fee bill")
@@ -497,6 +577,15 @@ func TestResponsesWebSocketContinuationUnsafeFramesNeverReplay(t *testing.T) {
 				require.Equal(t, "upstream_stream", executions[1].Failure.Source)
 				require.Equal(t, "previous_response_not_found", executions[1].Failure.Code)
 				require.True(t, executions[1].Failure.MayHaveExecuted)
+			case "ordinary_failed":
+				failure := executions[1].Failure
+				require.NotNil(t, failure)
+				require.Equal(t, "rate_limit_exceeded", failure.Code)
+				require.Equal(t, "rate_limit_error", failure.Type)
+				require.True(t, failure.MayHaveExecuted)
+				require.NotNil(t, failure.WebSocket)
+				require.Equal(t, 429, failure.WebSocket.Status)
+				require.True(t, failure.WebSocket.HasResponse)
 			case "response_failed":
 				require.NotNil(t, executions[1].Failure)
 				require.True(t, executions[1].Failure.MayHaveExecuted, "pre-read must persist the write before the first failure snapshot")
@@ -744,6 +833,46 @@ func responsesReplayAssertRejected(t *testing.T, execution *ent.RequestExecution
 	require.False(t, execution.Failure.MayHaveExecuted)
 	require.Equal(t, "previous_response_not_found", execution.Failure.Code)
 	require.Nil(t, execution.ResponseStatusCode, "a WS error frame is not an HTTP response")
+}
+
+func responsesReplayAssertLedger(t *testing.T, db *ent.Client) {
+	t.Helper()
+	ctx := authz.WithTestBypass(ent.NewContext(t.Context(), db))
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		charges, err := db.BudgetCharge.Query().All(ctx)
+		require.NoError(collect, err)
+		var actual int64
+		settled := make(map[int]struct{})
+		for _, charge := range charges {
+			require.NotNil(collect, charge.ReservationReleasedAt)
+			if charge.Status == budgetcharge.StatusSettled {
+				require.NotNil(collect, charge.Actual)
+				require.NotNil(collect, charge.UsageLogID)
+				actual += *charge.Actual
+				settled[charge.ID] = struct{}{}
+			} else {
+				require.Contains(collect, []budgetcharge.Status{budgetcharge.StatusReleased, budgetcharge.StatusUnknown}, charge.Status)
+				require.Nil(collect, charge.Actual)
+				require.Nil(collect, charge.UsageLogID, "a rejected or ambiguous attempt must not add a bill")
+			}
+		}
+		account, err := db.BudgetAccount.Query().Only(ctx)
+		require.NoError(collect, err)
+		require.Zero(collect, account.Reserved, "neither the old attempt nor recovery may leak its hold")
+		require.EqualValues(collect, actual, account.State.Counters[budget.Total].Amount)
+		postings, err := db.BudgetPosting.Query().All(ctx)
+		require.NoError(collect, err)
+		require.Len(collect, postings, len(settled), "only successfully settled attempts may post a charge")
+		var posted int64
+		for _, posting := range postings {
+			require.Contains(collect, settled, posting.ChargeID)
+			posted += posting.Amount
+		}
+		require.Equal(collect, actual, posted)
+		usages, err := db.UsageLog.Query().Count(ctx)
+		require.NoError(collect, err)
+		require.Equal(collect, len(settled), usages, "rejection and recovery must not duplicate usage logs")
+	}, 3*time.Second, 5*time.Millisecond)
 }
 
 func responsesReplayAssertCharge(t *testing.T, db *ent.Client, executionID int, status budgetcharge.Status) {

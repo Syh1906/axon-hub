@@ -221,6 +221,7 @@ type pipeline struct {
 	media                   bool
 	nextRound               func(context.Context, *httpclient.Response, *llm.Response) (bool, error)
 	continuing              bool
+	replayUnsafe            bool
 	cleanupOnce             sync.Once
 	Executor                Executor
 	Inbound                 transformer.Inbound
@@ -340,6 +341,11 @@ func (p *pipeline) applyRawStreamMiddlewares(ctx context.Context, stream streams
 
 func (p *pipeline) applyRawErrorResponseMiddlewares(ctx context.Context, err error) {
 	err = requestTimeoutCause(ctx, err)
+	// A dispatch can time out after HTTP headers but before the first
+	// decoder read. A clean Close then has no error to attest the send.
+	if p.replayUnsafe && (isResponseTimeoutError(err) || errors.Is(err, context.DeadlineExceeded)) {
+		err = afterUnsafeDispatch(err)
+	}
 	// Error response middlewares should be applied in reverse order (last to first)
 	for i := len(p.middlewares) - 1; i >= 0; i-- {
 		p.middlewares[i].OnOutboundRawError(ctx, err)
@@ -530,8 +536,20 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 		if llmRequest.RequestType == llm.RequestTypeVideo && IsUpstreamError(lastErr) && !errors.Is(lastErr, httpclient.ErrRequestNotSent) {
 			return nil, lastErr
 		}
+		var stop interface{ StopRetry() bool }
 		if shared.IsResponsesRecoveryError(lastErr) {
-			return nil, shared.ResponsesRecoveryError()
+			// A received-stage reply rule can synthesize the same public 400.
+			// Preserve its origin so a relay cannot treat it as a local miss.
+			if errors.As(lastErr, &stop) {
+				return nil, lastErr
+			}
+			// Normalize the public message, not the origin. An HTTP provider's
+			// 400 is not a local pre-dispatch rejection at a WS relay.
+			missing := shared.ResponsesRecoveryError()
+			if shared.IsResponsesWebSocket(ctx) && !errors.Is(lastErr, shared.ErrResponsesContinuationUnavailable) {
+				return nil, WrapUpstreamError(missing)
+			}
+			return nil, missing
 		}
 		if errors.Is(lastErr, transformer.ErrUnsupportedConversion) {
 			return nil, lastErr
@@ -555,7 +573,6 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 				lastErr = WrapUpstreamError(observer.BeforeUpstreamRetry(ctx, lastErr))
 			}
 		}
-		var stop interface{ StopRetry() bool }
 		if errors.As(lastErr, &stop) && stop.StopRetry() {
 			p.notifyRetryStopped(ctx, "reply_rule")
 			return nil, lastErr
@@ -653,6 +670,7 @@ func (p *pipeline) waitForRetry(ctx context.Context) bool {
 }
 
 func (p *pipeline) processRequest(ctx context.Context, request *llm.Request) (_ *Result, resultErr error) {
+	p.replayUnsafe = false
 	originalWantStream := request.Stream != nil && *request.Stream
 	metadata := maps.Clone(request.TransformerMetadata)
 
@@ -682,10 +700,9 @@ func (p *pipeline) processRequest(ctx context.Context, request *llm.Request) (_ 
 
 	// Keep delivery state outside error transformations: timeouts, aggregation,
 	// and provider error decoding must not make an ambiguous WS send replayable.
-	replayUnsafe := false
-	httpReq.OnReplayUnsafe = func() { replayUnsafe = true }
+	httpReq.OnReplayUnsafe = func() { p.replayUnsafe = true }
 	defer func() {
-		if replayUnsafe && resultErr != nil {
+		if p.replayUnsafe && resultErr != nil {
 			resultErr = afterUnsafeDispatch(resultErr)
 		}
 	}()

@@ -30,26 +30,25 @@ func isWebSocketRecoveryEvent(raw []byte) bool {
 	return gjson.GetBytes(raw, "code").Str == "previous_response_not_found" || gjson.GetBytes(raw, "error.code").Str == "previous_response_not_found"
 }
 
-func webSocketErrorHasExecutionEvidence(raw []byte) bool {
-	// Even a null field is ambiguous: compatible providers can omit accounting
-	// details after execution, so only complete field absence permits recovery.
-	return gjson.GetBytes(raw, "usage").Exists() || gjson.GetBytes(raw, "response").Exists()
-}
-
 type webSocketErrorFrame struct {
-	status   responseErrorStatus
-	valid    bool
-	history  bool
-	executed bool
+	status      responseErrorStatus
+	valid       bool
+	history     bool
+	hasResponse bool
+	hasUsage    bool
+	peerClosed  bool
 }
 
 func inspectWebSocketErrorFrame(raw []byte) webSocketErrorFrame {
 	detail := gjson.GetBytes(raw, "error")
 	frame := webSocketErrorFrame{
-		status:   eventErrorStatus(raw, detail),
-		valid:    gjson.GetBytes(raw, "type").Str == "error" && jsontext.Value(raw).IsValid(),
-		history:  isWebSocketRecoveryEvent(raw),
-		executed: webSocketErrorHasExecutionEvidence(raw),
+		status:  eventErrorStatus(raw, detail),
+		valid:   gjson.GetBytes(raw, "type").Str == "error" && jsontext.Value(raw).IsValid(),
+		history: isWebSocketRecoveryEvent(raw),
+		// A provider may redact accounting or response data after execution.
+		// Explicit null is therefore different from an absent field.
+		hasResponse: gjson.GetBytes(raw, "response").Exists() || detail.Get("response").Exists(),
+		hasUsage:    gjson.GetBytes(raw, "usage").Exists() || detail.Get("usage").Exists() || gjson.GetBytes(raw, "response.usage").Exists(),
 	}
 	if detail.Exists() && !detail.IsObject() {
 		frame.valid = false
@@ -67,11 +66,34 @@ func inspectWebSocketErrorFrame(raw []byte) webSocketErrorFrame {
 		top.Exists() && nested.Exists() && top.Str != nested.Str && (frame.history || top.Str != "" && nested.Str != "") {
 		frame.valid = false
 	}
+	frame.peerClosed = frame.valid && frame.status.valid && frame.status.code == http.StatusBadGateway &&
+		(top.Str == httpclient.ErrCodeUpstreamWebSocketClosed1011 || nested.Str == httpclient.ErrCodeUpstreamWebSocketClosed1011)
 	return frame
 }
 
-func (frame webSocketErrorFrame) continuationRejected() bool {
-	return frame.valid && frame.status.valid && frame.history && !frame.executed && (frame.status.code == 0 || frame.status.code == http.StatusBadRequest)
+// Only the reader knows whether a delta was sent and this is its first event.
+// Never infer eligibility from an HTTP status or a reconstructed error body.
+func (frame webSocketErrorFrame) decision(delta, seen bool) string {
+	switch {
+	case !frame.valid:
+		return "invalid_frame"
+	case !frame.status.valid:
+		return "invalid_status"
+	case frame.peerClosed:
+		return "connection_closed"
+	case seen:
+		return "prior_event"
+	case frame.hasResponse || frame.hasUsage:
+		return "execution_evidence"
+	case !frame.history:
+		return "other_error"
+	case !delta:
+		return "full_input"
+	case frame.status.onlyRefusalStatuses:
+		return "continuation_rejected"
+	default:
+		return "other_status"
+	}
 }
 
 type webSocketMessageWriter struct {

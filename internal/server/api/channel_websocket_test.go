@@ -354,6 +354,175 @@ func TestVerifiedChannelLosesWebSocketUsesSavedHTTPForNextTurn(t *testing.T) {
 	require.EqualValues(t, 1, posts.Load())
 }
 
+func TestWebSocketTrafficEmptyOutputKeepsVerifiedRouteAcrossSessionsAndReload(t *testing.T) {
+	var frames, posts atomic.Int32
+	const answer = `{"type":"response.completed","response":{"id":"proof","object":"response","model":"synthetic-model","status":"completed","output":[{"type":"reasoning","encrypted_content":"opaque"}]}}`
+	upstream := responsesIntegrationServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !websocket.IsWebSocketUpgrade(r) {
+			posts.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: %s\n\n", answer)
+			return
+		}
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if _, _, err = conn.ReadMessage(); err != nil {
+			return
+		}
+		switch frames.Add(1) {
+		case 1, 3:
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(answer))
+		case 2:
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"empty","status":"completed","output":[],"usage":{"output_tokens":9}}}`))
+		default:
+			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "private upstream failure"), time.Now().Add(time.Second))
+		}
+	}))
+	db, handlers, project := newResponsesIntegrationFixture(t, upstream.URL, func(c *ent.ChannelCreate) {
+		c.SetEndpoints([]objects.ChannelEndpoint{{APIFormat: "openai/responses"}, {APIFormat: "openai/responses-ws"}})
+	})
+	ctx, id, tester := fixtureChannelTester(t.Context(), db, handlers, project.ID)
+	service := handlers.ChatCompletionHandlers.ChatCompletionOrchestrator.ChannelService
+	gateway := responsesIntegrationGateway(t, db, handlers, project)
+	turn := func() string {
+		conn := responsesIntegrationDial(t, gateway)
+		defer conn.Close()
+		return string(responsesIntegrationTurn(t, conn, `{"type":"response.create","model":"synthetic-model","input":"independent session"}`))
+	}
+	require.Equal(t, "proof", gjson.Get(turn(), "response.id").Str)
+	verified, err := tester.WebSocketEvidence(ctx, id, "synthetic-model")
+	require.NoError(t, err)
+	require.Equal(t, "verified", verified.State)
+	require.Equal(t, "empty", gjson.Get(turn(), "response.id").Str)
+	// The last frame can reach the client before the stream finalizer writes the evidence.
+	var latest *ent.RequestExecution
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		row, err := db.RequestExecution.Query().Order(ent.Desc("id")).First(ctx)
+		require.NoError(collect, err)
+		require.NotNil(collect, row.Selection)
+		require.NotNil(collect, row.Selection.WebSocketEvidence)
+		require.Equal(collect, "empty_output", row.Selection.WebSocketEvidence.Reason)
+		latest = row
+	}, 3*time.Second, 5*time.Millisecond)
+	require.Equal(t, "handshake_only", latest.Selection.WebSocketEvidence.State)
+	warm, err := tester.WebSocketEvidence(ctx, id, "synthetic-model")
+	require.NoError(t, err)
+	require.Equal(t, verified, warm)
+	load := func() objects.ChannelWebSocketEvidence {
+		cold := biz.NewChannelService(biz.ChannelServiceParams{Ent: db, CacheConfig: xcache.Config{Mode: xcache.ModeMemory}, SystemService: handlers.ChatCompletionHandlers.ChatCompletionOrchestrator.SystemService, HttpClient: httpclient.NewHttpClient()})
+		ch, err := cold.GetChannel(ctx, id.ID)
+		require.NoError(t, err)
+		evidence, err := cold.LoadWebSocketEvidence(ctx, ch, "synthetic-model")
+		require.NoError(t, err)
+		return evidence
+	}
+	cold := load()
+	require.Equal(t, "verified", cold.State)
+	require.True(t, cold.ExpiresAt.Equal(*verified.ExpiresAt), "cold reads must not renew the original verification TTL")
+	require.Equal(t, "proof", gjson.Get(turn(), "response.id").Str)
+	require.EqualValues(t, 3, frames.Load())
+	require.Zero(t, posts.Load())
+	require.Contains(t, []string{"error", "response.failed"}, gjson.Get(turn(), "type").Str)
+	require.Eventually(t, func() bool {
+		row, err := db.RequestExecution.Query().Order(ent.Desc("id")).First(ctx)
+		return err == nil && row.Selection != nil && row.Selection.WebSocketEvidence != nil && row.Selection.WebSocketEvidence.Reason == "connection_closed"
+	}, 3*time.Second, 5*time.Millisecond)
+	require.Equal(t, "unavailable", load().State)
+	require.Equal(t, "proof", gjson.Get(turn(), "response.id").Str)
+	require.EqualValues(t, 4, frames.Load())
+	require.EqualValues(t, 1, posts.Load())
+
+	// A newer session-local outcome cannot resurrect an older verification
+	// after an actual transport failure, including on the management cold path.
+	selection := latest.Selection
+	ch, err := service.GetChannel(ctx, id.ID)
+	require.NoError(t, err)
+	key := biz.WebSocketScope{ChannelID: id.ID, Profile: ch.WebSocketProfile(), Model: "synthetic-model", EndpointRef: selection.WebSocketEndpoint, CredentialRef: selection.WebSocketIdentity}
+	empty := service.RecordWebSocketObservation(key, key.Model, upstream.URL, "", "traffic", time.Now(), httpclient.WebSocketObservation{Stage: "model", Reason: "empty_output"})
+	selection.WebSocketEvidence = &empty
+	db.RequestExecution.Create().SetRequestID(latest.RequestID).SetProjectID(latest.ProjectID).SetChannelID(id.ID).
+		SetModelID(latest.ModelID).SetRequestBody([]byte(`{}`)).SetStatus(latest.Status).SetSelection(selection).SaveX(ctx)
+	require.NotEqual(t, "verified", load().State)
+}
+
+func TestWebSocketInvalidCompletionDowngradesWarmAndColdEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		events []string
+	}{
+		{"missing id", []string{`{"type":"response.completed","response":{"status":"completed","output":[]}}`}},
+		{"invalid id", []string{`{"type":"response.completed","response":{"id":42,"status":"completed","output":[]}}`}},
+		{"conflicting id", []string{
+			`{"type":"response.created","response":{"id":"r","status":"in_progress","output":[]}}`,
+			`{"type":"response.output_text.delta","response_id":"other","delta":"text"}`,
+			`{"type":"response.completed","response":{"id":"r","status":"completed","output":[]}}`,
+		}},
+		{"unfinished status", []string{`{"type":"response.completed","response":{"id":"r","status":"in_progress","output":[]}}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var frames, posts atomic.Int32
+			const completed = `{"type":"response.completed","response":{"id":"good","object":"response","model":"synthetic-model","status":"completed","output":[{"type":"function_call","name":"run","call_id":"call","arguments":"{}","status":"completed"}]}}`
+			upstream := responsesIntegrationServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !websocket.IsWebSocketUpgrade(r) {
+					posts.Add(1)
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprintf(w, "data: %s\n\n", completed)
+					return
+				}
+				conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				if _, _, err = conn.ReadMessage(); err != nil {
+					return
+				}
+				if frames.Add(1) == 1 {
+					_ = conn.WriteMessage(websocket.TextMessage, []byte(completed))
+					return
+				}
+				for _, event := range tc.events {
+					if conn.WriteMessage(websocket.TextMessage, []byte(event)) != nil {
+						return
+					}
+				}
+			}))
+			db, handlers, project := newResponsesIntegrationFixture(t, upstream.URL, func(c *ent.ChannelCreate) {
+				c.SetEndpoints([]objects.ChannelEndpoint{{APIFormat: "openai/responses"}, {APIFormat: "openai/responses-ws"}})
+			})
+			ctx, id, tester := fixtureChannelTester(t.Context(), db, handlers, project.ID)
+			gateway := responsesIntegrationGateway(t, db, handlers, project)
+			turn := func() string {
+				conn := responsesIntegrationDial(t, gateway)
+				defer conn.Close()
+				return string(responsesIntegrationTurn(t, conn, `{"type":"response.create","model":"synthetic-model","input":"independent session"}`))
+			}
+			require.Equal(t, "good", gjson.Get(turn(), "response.id").Str)
+			turn()
+			require.Eventually(t, func() bool {
+				row, err := db.RequestExecution.Query().Order(ent.Desc("id")).First(ctx)
+				return err == nil && row.Selection != nil && row.Selection.WebSocketEvidence != nil && row.Selection.WebSocketEvidence.Reason == "model_failed"
+			}, 3*time.Second, 5*time.Millisecond)
+			warm, err := tester.WebSocketEvidence(ctx, id, "synthetic-model")
+			require.NoError(t, err)
+			require.Equal(t, "unavailable", warm.State)
+			cold := biz.NewChannelService(biz.ChannelServiceParams{Ent: db, CacheConfig: xcache.Config{Mode: xcache.ModeMemory}, SystemService: handlers.ChatCompletionHandlers.ChatCompletionOrchestrator.SystemService, HttpClient: httpclient.NewHttpClient()})
+			ch, err := cold.GetChannel(ctx, id.ID)
+			require.NoError(t, err)
+			reloaded, err := cold.LoadWebSocketEvidence(ctx, ch, "synthetic-model")
+			require.NoError(t, err)
+			require.Equal(t, "unavailable", reloaded.State)
+			require.Equal(t, "model_failed", reloaded.Reason)
+			require.Equal(t, "good", gjson.Get(turn(), "response.id").Str)
+			require.EqualValues(t, 2, frames.Load())
+			require.EqualValues(t, 1, posts.Load())
+		})
+	}
+}
+
 func TestChannelWebSocketVerificationAndRouting(t *testing.T) {
 	for _, tc := range []struct {
 		mode, state, reason string

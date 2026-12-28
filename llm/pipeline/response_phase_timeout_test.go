@@ -114,6 +114,55 @@ func TestRedirectUploadTimeoutRecoversOnlyCurrentOrigin(t *testing.T) {
 	require.EqualValues(t, 1, calls.Load())
 }
 
+func TestResponsePhaseTimeoutDuringStreamDispatch(t *testing.T) {
+	for _, mode := range []string{"unsent", "partial write", "opened stream", "unread SSE"} {
+		t.Run(mode, func(t *testing.T) {
+			var observed []error
+			var source *continuationRawStream
+			executor := &mockExecutor{doStream: func(ctx context.Context, req *httpclient.Request) (streams.Stream[*httpclient.StreamEvent], error) {
+				if mode == "unread SSE" {
+					req.ReportHTTPProgress(httpclient.TransportStarted, time.Now())
+					req.ReportHTTPProgress(httpclient.TransportUploaded, time.Now())
+					req.ReportHTTPProgress(httpclient.TransportHeaders, time.Now())
+					req.OnReplayUnsafe()
+					decoder := httpclient.NewDefaultSSEDecoder(ctx, io.NopCloser(bytes.NewReader(nil)))
+					<-ctx.Done()
+					return decoder, nil
+				}
+				<-ctx.Done()
+				if mode == "unsent" {
+					return nil, errors.Join(httpclient.ErrRequestNotSent, ctx.Err())
+				}
+				failure := errors.Join(httpclient.ErrRequestMayHaveExecuted, ctx.Err())
+				if mode == "opened stream" {
+					source = &continuationRawStream{err: failure}
+					return source, nil
+				}
+				return nil, failure
+			}}
+			middleware := &simpleMiddleware{
+				name:                            "capture-dispatch-error",
+				outboundRawErrorResponseHandler: func(_ context.Context, err error) { observed = append(observed, err) },
+			}
+			inbound := &mockInbound{transformRequest: func(context.Context, *httpclient.Request) (*llm.Request, error) {
+				return &llm.Request{Stream: new(true)}, nil
+			}}
+			p := NewFactory(executor).Pipeline(inbound, &mockOutbound{}, WithResponseTimeouts(20*time.Millisecond, 0), WithMiddlewares(middleware))
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, err := p.Process(ctx, &httpclient.Request{})
+			require.Len(t, observed, 1)
+			for _, failure := range []error{observed[0], err} {
+				require.ErrorIs(t, failure, ErrStreamFirstEventTimeout)
+				require.Equal(t, mode != "unsent", errors.Is(failure, httpclient.ErrRequestMayHaveExecuted))
+			}
+			if mode == "opened stream" {
+				require.True(t, source.closed)
+			}
+		})
+	}
+}
+
 func TestResponsePhaseTimeoutClassification(t *testing.T) {
 	for _, tc := range []struct {
 		name             string

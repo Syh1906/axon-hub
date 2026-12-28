@@ -351,7 +351,10 @@ function buildRequestExecutionsQuery(permissions: { canViewChannels: boolean }, 
                 ${includePayload ? 'requestHeaders responseHeaders requestBody responseBody responseChunks' : ''}
                 errorMessage
                 responseStatusCode
-                failure { source code type body bodyTruncated }
+                failure {
+                  source code type body bodyTruncated
+                  webSocket { status closeCode phase reason seenEvent hasResponse hasUsage }
+                }
                 retryDecision
                 ${permissions.canViewChannels ? `selection {
                   channelName provider keyHint keyRemark sessionState clientTransport upstreamTransport transportFallbackReason

@@ -73,6 +73,16 @@ test('非空轻量执行记录不需要请求正文和响应正文', () => {
   assert.equal(Object.hasOwn(result.edges[0].node, 'responseBody'), false);
 });
 
+test('错误帧和跨站关闭码独立于 HTTP 状态，旧记录没有 WS 证据', () => {
+  const failure = { source: 'upstream_stream', code: 'previous_response_not_found', type: 'invalid_request_error' };
+  const frame = { status: 409, closeCode: 0, phase: 'awaiting_event', reason: 'execution_evidence', seenEvent: false, hasResponse: true, hasUsage: false };
+  for (const webSocket of [null, frame, { ...frame, status: 502, closeCode: 1011, reason: 'connection_closed', hasResponse: false }]) {
+    const result = schemas.requestExecutionSchema.parse({ ...execution, status: 'failed', responseStatusCode: null, failure: { ...failure, webSocket } });
+    assert.deepEqual(result.failure.webSocket, webSocket);
+    assert.equal(result.responseStatusCode, null);
+  }
+});
+
 test('请求结果保留采用执行的状态码，允许缺少客户端交付状态', () => {
   const result = schemas.requestSchema.parse({
     id: 'request-1', createdAt: execution.createdAt, updatedAt: execution.updatedAt,

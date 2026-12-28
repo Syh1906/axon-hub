@@ -2751,6 +2751,7 @@ type ComplexityRoot struct {
 		Code          func(childComplexity int) int
 		Source        func(childComplexity int) int
 		Type          func(childComplexity int) int
+		WebSocket     func(childComplexity int) int
 	}
 
 	RequestExecutionSelection struct {
@@ -3787,6 +3788,16 @@ type ComplexityRoot struct {
 		Path            func(childComplexity int) int
 		URL             func(childComplexity int) int
 		Username        func(childComplexity int) int
+	}
+
+	WebSocketFailure struct {
+		CloseCode   func(childComplexity int) int
+		HasResponse func(childComplexity int) int
+		HasUsage    func(childComplexity int) int
+		Phase       func(childComplexity int) int
+		Reason      func(childComplexity int) int
+		SeenEvent   func(childComplexity int) int
+		Status      func(childComplexity int) int
 	}
 
 	WebhookNotifierConfig struct {
@@ -16933,6 +16944,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.RequestExecutionFailure.Type(childComplexity), true
+	case "RequestExecutionFailure.webSocket":
+		if e.complexity.RequestExecutionFailure.WebSocket == nil {
+			break
+		}
+
+		return e.complexity.RequestExecutionFailure.WebSocket(childComplexity), true
 
 	case "RequestExecutionSelection.candidates":
 		if e.complexity.RequestExecutionSelection.Candidates == nil {
@@ -21166,6 +21183,49 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.WebDAV.Username(childComplexity), true
+
+	case "WebSocketFailure.closeCode":
+		if e.complexity.WebSocketFailure.CloseCode == nil {
+			break
+		}
+
+		return e.complexity.WebSocketFailure.CloseCode(childComplexity), true
+	case "WebSocketFailure.hasResponse":
+		if e.complexity.WebSocketFailure.HasResponse == nil {
+			break
+		}
+
+		return e.complexity.WebSocketFailure.HasResponse(childComplexity), true
+	case "WebSocketFailure.hasUsage":
+		if e.complexity.WebSocketFailure.HasUsage == nil {
+			break
+		}
+
+		return e.complexity.WebSocketFailure.HasUsage(childComplexity), true
+	case "WebSocketFailure.phase":
+		if e.complexity.WebSocketFailure.Phase == nil {
+			break
+		}
+
+		return e.complexity.WebSocketFailure.Phase(childComplexity), true
+	case "WebSocketFailure.reason":
+		if e.complexity.WebSocketFailure.Reason == nil {
+			break
+		}
+
+		return e.complexity.WebSocketFailure.Reason(childComplexity), true
+	case "WebSocketFailure.seenEvent":
+		if e.complexity.WebSocketFailure.SeenEvent == nil {
+			break
+		}
+
+		return e.complexity.WebSocketFailure.SeenEvent(childComplexity), true
+	case "WebSocketFailure.status":
+		if e.complexity.WebSocketFailure.Status == nil {
+			break
+		}
+
+		return e.complexity.WebSocketFailure.Status(childComplexity), true
 
 	case "WebhookNotifierConfig.subscriptions":
 		if e.complexity.WebhookNotifierConfig.Subscriptions == nil {
@@ -91072,6 +91132,8 @@ func (ec *executionContext) fieldContext_RequestExecution_failure(_ context.Cont
 				return ec.fieldContext_RequestExecutionFailure_body(ctx, field)
 			case "bodyTruncated":
 				return ec.fieldContext_RequestExecutionFailure_bodyTruncated(ctx, field)
+			case "webSocket":
+				return ec.fieldContext_RequestExecutionFailure_webSocket(ctx, field)
 			}
 			return nil, fmt.Errorf("no field named %q was found under type RequestExecutionFailure", field.Name)
 		},
@@ -92031,6 +92093,51 @@ func (ec *executionContext) fieldContext_RequestExecutionFailure_bodyTruncated(_
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _RequestExecutionFailure_webSocket(ctx context.Context, field graphql.CollectedField, obj *objects.RequestExecutionFailure) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_RequestExecutionFailure_webSocket,
+		func(ctx context.Context) (any, error) {
+			return obj.WebSocket, nil
+		},
+		nil,
+		ec.marshalOWebSocketFailure2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋllmᚋhttpclientᚐWebSocketFailure,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_RequestExecutionFailure_webSocket(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "RequestExecutionFailure",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "status":
+				return ec.fieldContext_WebSocketFailure_status(ctx, field)
+			case "closeCode":
+				return ec.fieldContext_WebSocketFailure_closeCode(ctx, field)
+			case "phase":
+				return ec.fieldContext_WebSocketFailure_phase(ctx, field)
+			case "reason":
+				return ec.fieldContext_WebSocketFailure_reason(ctx, field)
+			case "seenEvent":
+				return ec.fieldContext_WebSocketFailure_seenEvent(ctx, field)
+			case "hasResponse":
+				return ec.fieldContext_WebSocketFailure_hasResponse(ctx, field)
+			case "hasUsage":
+				return ec.fieldContext_WebSocketFailure_hasUsage(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type WebSocketFailure", field.Name)
 		},
 	}
 	return fc, nil
@@ -113824,6 +113931,209 @@ func (ec *executionContext) fieldContext_WebDAV_path(_ context.Context, field gr
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WebSocketFailure_status(ctx context.Context, field graphql.CollectedField, obj *httpclient.WebSocketFailure) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_WebSocketFailure_status,
+		func(ctx context.Context) (any, error) {
+			return obj.Status, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_WebSocketFailure_status(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WebSocketFailure",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WebSocketFailure_closeCode(ctx context.Context, field graphql.CollectedField, obj *httpclient.WebSocketFailure) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_WebSocketFailure_closeCode,
+		func(ctx context.Context) (any, error) {
+			return obj.CloseCode, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_WebSocketFailure_closeCode(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WebSocketFailure",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WebSocketFailure_phase(ctx context.Context, field graphql.CollectedField, obj *httpclient.WebSocketFailure) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_WebSocketFailure_phase,
+		func(ctx context.Context) (any, error) {
+			return obj.Phase, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_WebSocketFailure_phase(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WebSocketFailure",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WebSocketFailure_reason(ctx context.Context, field graphql.CollectedField, obj *httpclient.WebSocketFailure) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_WebSocketFailure_reason,
+		func(ctx context.Context) (any, error) {
+			return obj.Reason, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_WebSocketFailure_reason(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WebSocketFailure",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WebSocketFailure_seenEvent(ctx context.Context, field graphql.CollectedField, obj *httpclient.WebSocketFailure) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_WebSocketFailure_seenEvent,
+		func(ctx context.Context) (any, error) {
+			return obj.SeenEvent, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_WebSocketFailure_seenEvent(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WebSocketFailure",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WebSocketFailure_hasResponse(ctx context.Context, field graphql.CollectedField, obj *httpclient.WebSocketFailure) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_WebSocketFailure_hasResponse,
+		func(ctx context.Context) (any, error) {
+			return obj.HasResponse, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_WebSocketFailure_hasResponse(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WebSocketFailure",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WebSocketFailure_hasUsage(ctx context.Context, field graphql.CollectedField, obj *httpclient.WebSocketFailure) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_WebSocketFailure_hasUsage,
+		func(ctx context.Context) (any, error) {
+			return obj.HasUsage, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_WebSocketFailure_hasUsage(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WebSocketFailure",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
 		},
 	}
 	return fc, nil
@@ -170792,6 +171102,8 @@ func (ec *executionContext) _RequestExecutionFailure(ctx context.Context, sel as
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "webSocket":
+			out.Values[i] = ec._RequestExecutionFailure_webSocket(ctx, field, obj)
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}
@@ -179334,6 +179646,75 @@ func (ec *executionContext) _WebDAV(ctx context.Context, sel ast.SelectionSet, o
 			out.Values[i] = ec._WebDAV_insecure_skip_tls(ctx, field, obj)
 		case "path":
 			out.Values[i] = ec._WebDAV_path(ctx, field, obj)
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
+var webSocketFailureImplementors = []string{"WebSocketFailure"}
+
+func (ec *executionContext) _WebSocketFailure(ctx context.Context, sel ast.SelectionSet, obj *httpclient.WebSocketFailure) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, webSocketFailureImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("WebSocketFailure")
+		case "status":
+			out.Values[i] = ec._WebSocketFailure_status(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "closeCode":
+			out.Values[i] = ec._WebSocketFailure_closeCode(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "phase":
+			out.Values[i] = ec._WebSocketFailure_phase(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "reason":
+			out.Values[i] = ec._WebSocketFailure_reason(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "seenEvent":
+			out.Values[i] = ec._WebSocketFailure_seenEvent(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "hasResponse":
+			out.Values[i] = ec._WebSocketFailure_hasResponse(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "hasUsage":
+			out.Values[i] = ec._WebSocketFailure_hasUsage(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}
@@ -199265,6 +199646,13 @@ func (ec *executionContext) unmarshalOWebDAVInput2ᚖgithubᚗcomᚋloopljᚋaxo
 	}
 	res, err := ec.unmarshalInputWebDAVInput(ctx, v)
 	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalOWebSocketFailure2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋllmᚋhttpclientᚐWebSocketFailure(ctx context.Context, sel ast.SelectionSet, v *httpclient.WebSocketFailure) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return ec._WebSocketFailure(ctx, sel, v)
 }
 
 func (ec *executionContext) unmarshalOWebhookSubscriptionInput2ᚕgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐWebhookSubscriptionᚄ(ctx context.Context, v any) ([]biz.WebhookSubscription, error) {

@@ -117,11 +117,22 @@ func (r *responsesWebSocketResponse) write(ctx context.Context, writer *response
 				event = map[string]json.RawMessage{"error": replacement, "type": json.RawMessage(`"error"`)}
 				event["status"], _ = json.Marshal(errorStatus)
 			}
-			// The inner gateway may have sent a full HTTP request. This raw
-			// SSE event cannot certify that an outer WS delta was unexecuted.
-			if event["response"] == nil && event["usage"] == nil {
-				event["response"] = json.RawMessage("null")
+			// An HTTP event cannot certify non-execution of a WS delta. Carry
+			// only an anonymous barrier, never private response or usage data.
+			if replacement == nil && detail.IsObject() && (detail.Get("response").Exists() || detail.Get("usage").Exists()) {
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(event["error"], &fields); err != nil {
+					return false, err
+				}
+				delete(fields, "response")
+				delete(fields, "usage")
+				event["error"], err = responses.MarshalWireJSON(fields)
+				if err != nil {
+					return false, err
+				}
 			}
+			delete(event, "usage")
+			event["response"] = json.RawMessage("null")
 		}
 	} else if kind == "response.failed" || (kind == "response.completed" || kind == "response.done") && gjson.GetBytes(event["response"], "status").Str == "failed" {
 		detail := gjson.GetBytes(event["response"], "error")

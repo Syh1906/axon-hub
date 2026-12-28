@@ -62,6 +62,7 @@ type OutboundPersistentStream struct {
 	upstreamModelID string
 	terminalState   streamTerminalState
 	terminalError   string
+	wsProtocolError error
 	outcome         streamOutcome
 	closeOnce       sync.Once
 	closeErr        error
@@ -123,6 +124,16 @@ func NewOutboundPersistentStream(
 }
 
 func (ts *OutboundPersistentStream) recordEvent(event *httpclient.StreamEvent) {
+	if event.Type == "error" && ts.requestExec != nil && ts.requestExec.Selection != nil && ts.requestExec.Selection.UpstreamTransport == responses.TransportWebSocket {
+		// Retain the original protocol failure before pre-read closes the
+		// stream. Aggregation cannot reconstruct it from a response object.
+		cause := responses.TopLevelWebSocketError([]*httpclient.StreamEvent{event})
+		wire, ok := errors.AsType[*httpclient.Error](cause)
+		if ts.count != 0 || !ok || !biz.BillingRequestRejected(wire.StatusCode) {
+			cause = errors.Join(cause, httpclient.ErrRequestMayHaveExecuted)
+		}
+		ts.wsProtocolError = cause
+	}
 	ts.add(ts.ctx, event)
 	if ts.incremental != nil && (ts.state.routeDecision != nil || ts.state.channelDecision != nil) {
 		if ts.apiFormat == llm.APIFormatAnthropicMessage && ts.cacheFieldSeen {
@@ -465,6 +476,24 @@ func (ts *OutboundPersistentStream) logFinalizationDecision(ctx context.Context,
 	log.Debug(ctx, "Outbound stream finalization decision", fields...)
 }
 
+func (ts *OutboundPersistentStream) terminalFailure() error {
+	if ts.wsProtocolError != nil {
+		return ts.wsProtocolError
+	}
+	err := ts.state.StreamTerminalError
+	if err == nil {
+		return nil
+	}
+	if ts.requestExec.Selection.WebSocketFailure() != nil {
+		// A response.failed payload is not a first-frame protocol rejection.
+		return errors.Join(err, responses.ErrWebSocketErrorFrame, httpclient.ErrRequestMayHaveExecuted)
+	}
+	if failedContinuation(err) {
+		return errors.Join(err, httpclient.ErrRequestMayHaveExecuted)
+	}
+	return nil
+}
+
 func (ts *OutboundPersistentStream) persistResponseChunks(ctx context.Context, sourceEnd llm.SourceEndReason) {
 	defer func() {
 		if cause := recover(); cause != nil {
@@ -486,10 +515,16 @@ func (ts *OutboundPersistentStream) persistResponseChunks(ctx context.Context, s
 				ts.persistPartialUsage(persistCtx, nil, meta, nil)
 			}
 			status := ts.terminalState.executionStatus()
-			if updateErr := ts.RequestService.UpdateRequestExecutionStatusWithMetrics(
-				persistCtx, ts.requestExec, status, ts.terminalError, nil, ts.executionMetrics(), ts.upstreamModelID,
-				ts.responseHeaders(), ts.responseChunks...,
-			); updateErr != nil {
+			var updateErr error
+			if failure := ts.terminalFailure(); status == requestexecution.StatusFailed && failure != nil {
+				updateErr = persistRequestExecutionFailure(persistCtx, ts.RequestService, ts.requestExec, failure, ts.executionMetrics(), nil, ts.upstreamModelID, ts.responseHeaders(), ts.responseChunks...)
+			} else {
+				updateErr = ts.RequestService.UpdateRequestExecutionStatusWithMetrics(
+					persistCtx, ts.requestExec, status, ts.terminalError, nil, ts.executionMetrics(), ts.upstreamModelID,
+					ts.responseHeaders(), ts.responseChunks...,
+				)
+			}
+			if updateErr != nil {
 				log.Warn(persistCtx, "Failed to update terminal execution after aggregation failure",
 					log.Cause(updateErr), log.Any("status", status))
 				ts.persistenceErr = errors.Join(ts.persistenceErr, updateErr)
@@ -595,10 +630,7 @@ func (ts *OutboundPersistentStream) persistAggregatedResponse(ctx context.Contex
 		ts.state.routeCompletion = completion
 	}
 	var err error
-	if status == requestexecution.StatusFailed && failedContinuation(ts.state.StreamTerminalError) {
-		// An actual terminal event is never the WS reader's pre-execution
-		// refusal. Raw pass-through can finish without an error callback.
-		failure := errors.Join(ts.state.StreamTerminalError, httpclient.ErrRequestMayHaveExecuted)
+	if failure := ts.terminalFailure(); status == requestexecution.StatusFailed && failure != nil {
 		err = persistRequestExecutionFailure(ctx, ts.RequestService, ts.requestExec, failure, metrics,
 			&httpclient.Response{Body: responseBody}, ts.upstreamModelID, ts.responseHeaders(), ts.responseChunks...)
 	} else {

@@ -26,6 +26,7 @@ import (
 	"github.com/looplj/axonhub/internal/server/lifecycle"
 	"github.com/looplj/axonhub/internal/server/orchestrator"
 	"github.com/looplj/axonhub/llm/httpclient"
+	"github.com/looplj/axonhub/llm/pipeline"
 	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 	"github.com/looplj/axonhub/llm/transformer/shared"
 )
@@ -500,7 +501,13 @@ func (d *responsesWebSocketDispatcher) processMessage(lane *responsesWebSocketLa
 		} else {
 			lane.rejectContinuation(httpErr.StatusCode)
 		}
-		return writeResponsesWebSocketFailure(d.writer, httpErr, streamID, errors.Is(processErr, httpclient.ErrRequestMayHaveExecuted))
+		// Only a local pre-send miss or an explicit WS refusal can authorize
+		// recovery at the next gateway. HTTP statuses and reply rules cannot.
+		localMiss := errors.Is(processErr, httpclient.ErrContinuationUnavailable) ||
+			errors.Is(processErr, shared.ErrResponsesContinuationUnavailable) && !pipeline.IsUpstreamError(processErr)
+		blockReplay := errors.Is(processErr, httpclient.ErrRequestMayHaveExecuted) ||
+			!localMiss && !errors.Is(processErr, shared.ErrUpstreamContinuationRejected)
+		return writeResponsesWebSocketFailure(d.writer, httpErr, streamID, blockReplay)
 	}
 
 	response := &responsesWebSocketResponse{dispatcher: d, lane: lane, streamID: streamID, cancel: cancel}
@@ -1042,6 +1049,13 @@ func transformResponsesWebSocketError(ctx context.Context, err error, transformE
 			return recovery
 		}
 	}
+	// Stream reads bypass the pipeline's upstream wrapper; local failures must
+	// remain outside the provider message policy.
+	if closeErr, ok := errors.AsType[*websocket.CloseError](err); ok && closeErr.Code == websocket.CloseInternalServerErr &&
+		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		err = pipeline.WrapUpstreamError(err)
+	}
+	err = orchestrator.ClassifyUpstreamTransportError(err)
 	if transformError != nil {
 		if transformed := transformError(ctx, err); transformed != nil {
 			return transformed
@@ -1099,7 +1113,7 @@ func writeResponsesWebSocketError(writer *responsesWebSocketWriter, httpErr *htt
 	return writeResponsesWebSocketFailure(writer, httpErr, streamID, false)
 }
 
-func writeResponsesWebSocketFailure(writer *responsesWebSocketWriter, httpErr *httpclient.Error, streamID string, mayHaveExecuted bool) error {
+func writeResponsesWebSocketFailure(writer *responsesWebSocketWriter, httpErr *httpclient.Error, streamID string, blockReplay bool) error {
 	status := http.StatusInternalServerError
 	if httpErr != nil && httpErr.StatusCode != 0 {
 		status = httpErr.StatusCode
@@ -1119,10 +1133,15 @@ func writeResponsesWebSocketFailure(writer *responsesWebSocketWriter, httpErr *h
 	}
 
 	event := gin.H{"type": "error", "status": status, "error": detail}
-	if mayHaveExecuted && detail["code"] == "previous_response_not_found" {
-		// An outer gateway may see this as its first frame. Preserve ambiguity
-		// without forwarding the provider's private response or inventing usage.
-		event["response"] = nil
+	if detail["code"] == "previous_response_not_found" {
+		// Preserve the ambiguity, not the provider's private output or usage.
+		_, response := detail["response"]
+		_, usage := detail["usage"]
+		delete(detail, "response")
+		delete(detail, "usage")
+		if blockReplay || response || usage {
+			event["response"] = nil
+		}
 	}
 	return writeResponsesWebSocketJSON(writer, responsesWebSocketEvent(streamID, event))
 }

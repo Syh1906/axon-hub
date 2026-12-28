@@ -236,6 +236,7 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 	}
 	endpoint := raw.URL
 	storeEvidence := sel.ObserveWebSocket()
+	policy.ObserveFailure = sel.ObserveWebSocketFailure()
 	mappedModel := p.GetCurrentModelID()
 	var handshake time.Duration
 	policy.Observe = func(observation httpclient.WebSocketObservation) {

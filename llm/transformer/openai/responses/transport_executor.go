@@ -209,6 +209,11 @@ func PrepareHTTPDispatchRequest(r *httpclient.Request, stripPrevious bool) *http
 }
 
 func reportTransport(r *httpclient.Request, protocol, reason string) {
+	if policy := r.ResponsesWebSocket; protocol == TransportHTTP && policy != nil && policy.ObserveFailure != nil {
+		// A successful protocol fallback shares this execution. Its eventual
+		// HTTP failure must not inherit the abandoned handshake's diagnostics.
+		policy.ObserveFailure(nil)
+	}
 	if r.OnTransportSelected != nil {
 		r.OnTransportSelected(protocol, reason)
 	}

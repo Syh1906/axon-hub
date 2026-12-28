@@ -25,6 +25,23 @@ type ResponsesWebSocketPolicy struct {
 	RestoreBeforeWrite func(context.Context, *Request) error
 	HandshakeTimeout   time.Duration
 	Observe            func(WebSocketObservation)
+	// Failed business frames are not necessarily evidence about route health.
+	ObserveFailure func(*WebSocketFailure)
+}
+
+const ErrCodeUpstreamWebSocketClosed1011 = "upstream_websocket_closed_1011"
+
+// WebSocketFailure describes a single attempt before errors are translated.
+// Status is the event status (zero if absent), never the HTTP handshake.
+// HasResponse and HasUsage describe field presence on the failing frame only.
+type WebSocketFailure struct {
+	Status      int    `json:"status,omitempty"`
+	CloseCode   int    `json:"close_code,omitempty"`
+	Phase       string `json:"phase"`
+	Reason      string `json:"reason"`
+	SeenEvent   bool   `json:"seen_event"`
+	HasResponse bool   `json:"has_response"`
+	HasUsage    bool   `json:"has_usage"`
 }
 
 // WebSocketObservation contains protocol evidence only, never provider payloads.

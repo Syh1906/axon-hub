@@ -206,7 +206,7 @@ func TopLevelWebSocketError(chunks []*httpclient.StreamEvent) error {
 func topLevelWebSocketError(raw []byte, frame webSocketErrorFrame) error {
 	status := frame.status.code
 	ambiguous := !frame.valid || !frame.status.valid
-	if ambiguous && (status == 0 || status == http.StatusBadRequest || !frame.valid) {
+	if !frame.valid || frame.status.ambiguousRefusal() {
 		return errors.Join(ErrWebSocketErrorFrame, httpclient.ErrRequestMayHaveExecuted, errors.New("invalid or conflicting websocket error event"))
 	}
 	if status == 0 && frame.history {
@@ -238,6 +238,9 @@ func topLevelWebSocketError(raw []byte, frame webSocketErrorFrame) error {
 		detail["param"] = json.RawMessage(param.Raw)
 	}
 	gjson.GetBytes(raw, "error").ForEach(func(key, value gjson.Result) bool {
+		if key.Str == "response" || key.Str == "usage" {
+			return true
+		}
 		if value.Type != gjson.Null && (value.Type != gjson.String || value.Str != "") {
 			detail[key.Str] = json.RawMessage(value.Raw)
 		}
@@ -250,7 +253,7 @@ func topLevelWebSocketError(raw []byte, frame webSocketErrorFrame) error {
 		return errors.Join(ErrWebSocketErrorFrame, httpclient.ErrRequestMayHaveExecuted, fmt.Errorf("failed to encode websocket error response: %w", err))
 	}
 	cause := errors.Join(ErrWebSocketErrorFrame, &httpclient.Error{StatusCode: status, Status: http.StatusText(status), Body: body})
-	if ambiguous || frame.executed || frame.history && status != http.StatusBadRequest {
+	if ambiguous || frame.hasResponse || frame.hasUsage || frame.peerClosed || status == http.StatusConflict || frame.history && status != http.StatusBadRequest {
 		return errors.Join(httpclient.ErrRequestMayHaveExecuted, cause)
 	}
 	return cause
@@ -322,8 +325,13 @@ func (e *WebSocketExecutor) DoStream(ctx context.Context, request *httpclient.Re
 		// executed the request. Replaying response.create on a fresh connection is
 		// therefore unsafe, so the dead session is evicted and the error is surfaced
 		// for the caller to decide.
+		phase := "not_sent"
 		if errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
+			phase = "write_unknown"
 			reportWebSocketFailure(request.ResponsesWebSocket, "write", err)
+		}
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			observeWebSocketClose(request.ResponsesWebSocket, err, phase)
 		}
 		return nil, err
 	}
@@ -1386,6 +1394,29 @@ type webSocketStream struct {
 	onFirstResponseByte func(time.Time)
 }
 
+func observeWebSocketClose(policy *httpclient.ResponsesWebSocketPolicy, err error, phase string) {
+	if policy == nil || policy.ObserveFailure == nil || errors.Is(err, context.Canceled) || errors.Is(err, shared.ErrResponsesContinuationUnavailable) {
+		return
+	}
+	failure := &httpclient.WebSocketFailure{Phase: phase, SeenEvent: phase == "streaming", Reason: "connection_closed"}
+	if closed, ok := errors.AsType[*websocket.CloseError](err); ok {
+		failure.CloseCode = closed.Code
+	} else if _, ok := errors.AsType[*webSocketHandshakeError](err); ok {
+		// The handshake status belongs to HTTP, not a WS error frame.
+		failure.Reason = "handshake_failed"
+	} else {
+		failure.Reason = "transport_failure"
+	}
+	policy.ObserveFailure(failure)
+}
+
+func (s *webSocketStream) failurePhase() string {
+	if s.hasSeenEvent() {
+		return "streaming"
+	}
+	return "awaiting_event"
+}
+
 func (s *webSocketStream) Next() bool {
 	if s.contextCancelled() {
 		return false
@@ -1414,6 +1445,10 @@ func (s *webSocketStream) Next() bool {
 		msg, err = io.ReadAll(reader)
 	}
 	if err != nil {
+		if closed, ok := errors.AsType[*websocket.CloseError](err); ok && closed.Code == websocket.CloseInternalServerErr {
+			// Close reasons are untrusted free text, including in raw middleware logs.
+			err = &websocket.CloseError{Code: closed.Code}
+		}
 		if !s.hasSeenEvent() {
 			err = fmt.Errorf("websocket closed before response event: %w", err)
 		}
@@ -1424,6 +1459,7 @@ func (s *webSocketStream) Next() bool {
 			return false
 		}
 		if s.ctx.Err() == nil {
+			observeWebSocketClose(s.evidence.policy, err, s.failurePhase())
 			reportWebSocketFailure(s.evidence.policy, "model", err)
 		}
 		if websocket.IsCloseError(err, websocket.CloseNormalClosure) || strings.Contains(err.Error(), "use of closed network connection") {
@@ -1445,22 +1481,44 @@ func (s *webSocketStream) Next() bool {
 		s.historyOutput.Observe(typ, msg, nil)
 	}
 	s.evidence.event(typ, msg)
-	if typ == "error" && isWebSocketRecoveryEvent(msg) {
-		frame := inspectWebSocketErrorFrame(msg)
-		if s.sentDelta && !s.hasSeenEvent() && frame.continuationRejected() {
-			s.setErr(errors.Join(ErrWebSocketErrorFrame, shared.ErrUpstreamContinuationRejected, shared.ResponsesRecoveryError()))
-		} else {
-			cause := topLevelWebSocketError(msg, frame)
-			if shared.IsResponsesRecoveryError(cause) {
-				cause = errors.Join(shared.ErrResponsesContinuationUnavailable, cause)
-			}
-			s.setErr(pipeline.WrapUpstreamError(cause))
-		}
-		s.finish(true)
-		return false
-	}
 	if typ == "error" {
+		frame := inspectWebSocketErrorFrame(msg)
+		phase := s.failurePhase()
+		reason := frame.decision(s.sentDelta, phase == "streaming")
+		if policy := s.evidence.policy; policy != nil && policy.ObserveFailure != nil {
+			failure := &httpclient.WebSocketFailure{
+				Status: frame.status.code, Phase: phase, Reason: reason, SeenEvent: phase == "streaming",
+				HasResponse: frame.hasResponse, HasUsage: frame.hasUsage,
+			}
+			if frame.peerClosed {
+				failure.CloseCode = websocket.CloseInternalServerErr
+			}
+			policy.ObserveFailure(failure)
+		}
+		if frame.history || frame.peerClosed || frame.status.code == http.StatusConflict {
+			if reason == "continuation_rejected" {
+				s.setErr(errors.Join(ErrWebSocketErrorFrame, shared.RejectedContinuation(frame.status.code)))
+			} else {
+				cause := topLevelWebSocketError(msg, frame)
+				if shared.IsResponsesRecoveryError(cause) {
+					cause = errors.Join(shared.ErrResponsesContinuationUnavailable, cause)
+				}
+				s.setErr(pipeline.WrapUpstreamError(cause))
+			}
+			s.finish(true)
+			return false
+		}
 		msg = normalizeWebSocketEvent(msg)
+	} else if typ == "response.failed" || (typ == "response.completed" || typ == "response.done") && gjson.GetBytes(msg, "response.status").Str == "failed" {
+		if policy := s.evidence.policy; policy != nil && policy.ObserveFailure != nil {
+			phase := s.failurePhase()
+			status := eventErrorStatus(msg, gjson.GetBytes(msg, "response.error"))
+			policy.ObserveFailure(&httpclient.WebSocketFailure{
+				Status: status.code, Phase: phase, SeenEvent: phase == "streaming", Reason: "failed_response",
+				HasResponse: gjson.GetBytes(msg, "response").Exists(),
+				HasUsage:    gjson.GetBytes(msg, "usage").Exists() || gjson.GetBytes(msg, "response.usage").Exists(),
+			})
+		}
 	}
 	s.setCurrent(&httpclient.StreamEvent{Type: typ, Data: msg})
 	if isTerminalWebSocketEvent(typ) {
@@ -1581,11 +1639,21 @@ func (s *webSocketStream) finish(evict bool) {
 	s.doneOnce.Do(func() {
 		s.mu.Lock()
 		s.closed = true
+		timedOut := false
 		if ctxErr := s.ctx.Err(); ctxErr != nil && !s.terminal {
+			cause := context.Cause(s.ctx)
+			timedOut = errors.Is(ctxErr, context.DeadlineExceeded) || errors.Is(cause, pipeline.ErrStreamFirstEventTimeout) || errors.Is(cause, pipeline.ErrNonStreamResponseTimeout)
 			s.err = ctxErr
+			if timedOut {
+				s.err = errors.Join(httpclient.ErrRequestMayHaveExecuted, cause)
+			}
 		}
 		lease := s.lease
 		s.mu.Unlock()
+		if policy := s.evidence.policy; timedOut && policy != nil && policy.ObserveFailure != nil {
+			phase := s.failurePhase()
+			policy.ObserveFailure(&httpclient.WebSocketFailure{Phase: phase, SeenEvent: phase == "streaming", Reason: "response_timeout"})
+		}
 		lease.release(evict)
 		close(s.done)
 	})

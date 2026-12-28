@@ -29,6 +29,12 @@ func TestWebSocketContinuationRejectionBoundaries(t *testing.T) {
 		want bool
 	}{
 		{"nested code", `{"type":"error","status":400,"error":{"code":"previous_response_not_found"}}`, true},
+		{"conflict", `{"type":"error","status":409,"error":{"code":"previous_response_not_found"}}`, true},
+		{"consistent alias", `{"type":"error","status":409,"error":{"status_code":409,"code":"previous_response_not_found"}}`, true},
+		{"conflicting alias", `{"type":"error","status":409,"status_code":400,"code":"previous_response_not_found"}`, false},
+		{"duplicate conflict", `{"type":"error","status":409,"status":409,"code":"previous_response_not_found"}`, false},
+		{"ordinary conflict", `{"type":"error","status":409,"code":"conflict"}`, false},
+		{"not found", `{"type":"error","status":404,"code":"previous_response_not_found"}`, false},
 		{"top level code", `{"type":"error","status":400,"code":"previous_response_not_found"}`, true},
 		{"missing status", `{"type":"error","error":{"code":"previous_response_not_found"}}`, true},
 		{"nested status", `{"type":"error","error":{"status":400,"code":"previous_response_not_found"}}`, true},
@@ -70,7 +76,7 @@ func TestWebSocketContinuationRejectionBoundaries(t *testing.T) {
 		{"unavailable", `{"type":"error","status":503,"code":"previous_response_not_found"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, inspectWebSocketErrorFrame([]byte(tc.body)).continuationRejected())
+			require.Equal(t, tc.want, inspectWebSocketErrorFrame([]byte(tc.body)).decision(true, false) == "continuation_rejected")
 		})
 	}
 }
@@ -84,6 +90,8 @@ func TestTopLevelWebSocketErrorRejectsAmbiguousEvidence(t *testing.T) {
 			unsafe bool
 		}{
 			{"valid 400", `"status":400`, 400, false},
+			{"409 with server status", `"status":409,"error":{"status":503,"code":%q,"message":"original detail"}`, 503, true},
+			{"409 with malformed status", `"status":409,"error":{"status":"bad","code":%q}`, 0, true},
 			{"valid nested 400", `"error":{"status":400,"code":%q,"message":"original detail"}`, 400, false},
 			{"string status", `"status":"400"`, 0, true},
 			{"string conflicting nested", `"status":"500","error":{"status":400,"code":%q}`, 0, true},
@@ -352,7 +360,7 @@ func TestWebSocketContinuationRejectionOwnsErrorBody(t *testing.T) {
 }
 
 func TestResponsesRecoveryClassificationPreservesRealUpstreamStatus(t *testing.T) {
-	for _, status := range []int{0, 400, 401, 403, 429, 500, 502, 503} {
+	for _, status := range []int{0, 400, 401, 403, 404, 409, 429, 500, 502, 503} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			wire := &httpclient.Error{StatusCode: status, Body: []byte(`{"error":{"code":"previous_response_not_found"}}`)}
 			want := status == 0 || status == 400
@@ -366,6 +374,97 @@ func TestResponsesRecoveryClassificationPreservesRealUpstreamStatus(t *testing.T
 		err := &llm.ResponseError{StatusCode: http.StatusBadGateway, SuppressStatusText: suppressStatusText, Detail: llm.ErrorDetail{Code: "previous_response_not_found"}}
 		require.False(t, shared.IsResponsesRecoveryError(err), "an explicit 502 must not be guessed to be a statusless terminal")
 	}
+}
+
+func TestWebSocketFailureObservationAtCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause error
+		seen  bool
+	}{
+		{"client canceled", context.Canceled, false},
+		{"first event timeout", pipeline.ErrStreamFirstEventTimeout, false},
+		{"after metadata", pipeline.ErrStreamFirstEventTimeout, true},
+		{"aggregation timeout", pipeline.ErrNonStreamResponseTimeout, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+				if tc.seen {
+					_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"r"}}`))
+				}
+				_, _, _ = conn.ReadMessage()
+			}))
+			defer server.Close()
+			executor := NewWebSocketExecutor(nil)
+			defer executor.Close()
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			var evidence *httpclient.WebSocketFailure
+			policy := &httpclient.ResponsesWebSocketPolicy{ObserveFailure: func(f *httpclient.WebSocketFailure) { evidence = f }}
+			stream, err := executor.DoStream(ctx, &httpclient.Request{URL: server.URL, Body: []byte(`{"input":"hello"}`), ResponsesWebSocket: policy})
+			require.NoError(t, err)
+			if tc.seen {
+				require.True(t, stream.Next())
+			}
+			cancel(tc.cause)
+			require.False(t, stream.Next())
+			require.NoError(t, stream.Close())
+			if tc.cause == context.Canceled {
+				require.Nil(t, evidence)
+				return
+			}
+			require.NotNil(t, evidence)
+			require.ErrorIs(t, stream.Err(), httpclient.ErrRequestMayHaveExecuted)
+			require.ErrorIs(t, stream.Err(), tc.cause)
+			require.Equal(t, tc.seen, evidence.SeenEvent)
+			require.Equal(t, "response_timeout", evidence.Reason)
+			if tc.seen {
+				require.Equal(t, "streaming", evidence.Phase)
+			} else {
+				require.Equal(t, "awaiting_event", evidence.Phase)
+			}
+		})
+	}
+}
+
+func TestWebSocketHandshakeCancellationIsNotFailure(t *testing.T) {
+	var observation *httpclient.WebSocketFailure
+	policy := &httpclient.ResponsesWebSocketPolicy{ObserveFailure: func(f *httpclient.WebSocketFailure) { observation = f }}
+	observeWebSocketClose(policy, &webSocketHandshakeError{cause: context.Canceled}, "not_sent")
+	require.Nil(t, observation)
+	observeWebSocketClose(policy, &webSocketHandshakeError{cause: context.DeadlineExceeded}, "not_sent")
+	require.NotNil(t, observation)
+	require.Equal(t, "handshake_failed", observation.Reason)
+}
+
+func TestWebSocketHandshakeConflictDoesNotRecover(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprint(w, `{"error":{"code":"previous_response_not_found"}}`)
+	}))
+	defer server.Close()
+	executor := NewWebSocketExecutor(nil)
+	defer executor.Close()
+	var captured *httpclient.WebSocketFailure
+	policy := &httpclient.ResponsesWebSocketPolicy{ObserveFailure: func(f *httpclient.WebSocketFailure) { captured = f }}
+	_, err := executor.DoStream(t.Context(), &httpclient.Request{URL: server.URL, Body: []byte(`{"input":"root"}`), ResponsesWebSocket: policy})
+	require.ErrorIs(t, err, httpclient.ErrRequestNotSent)
+	require.False(t, canFallbackWebSocket(t.Context(), err, policy))
+	require.False(t, shared.IsResponsesRecoveryError(err))
+	require.NotErrorIs(t, err, shared.ErrUpstreamContinuationRejected)
+	require.NotNil(t, captured)
+	require.Equal(t, "not_sent", captured.Phase)
+	require.Equal(t, "handshake_failed", captured.Reason)
+	require.Zero(t, captured.Status)
 }
 
 func TestWebSocketContinuationRejectionTransport(t *testing.T) {
@@ -387,6 +486,8 @@ func TestWebSocketContinuationRejectionTransport(t *testing.T) {
 				status    int
 			}{
 				{name: "explicit delta", frames: []string{rejection}, rejected: true, status: 400},
+				{name: "nested conflict matched prefix", frames: []string{`{"type":"error","error":{"status_code":409,"code":"previous_response_not_found"}}`}, matched: true, rejected: true, status: 409},
+				{name: "conflict full", frames: []string{`{"type":"error","status":409,"code":"previous_response_not_found"}`}, full: true, status: 409},
 				{name: "explicit delta without policy", frames: []string{rejection}, rejected: true, nilPolicy: true, status: 400},
 				{name: "matched prefix", frames: []string{rejection}, matched: true, rejected: true, status: 400},
 				{name: "missing status", frames: []string{`{"type":"error","code":"previous_response_not_found"}`}, rejected: true, status: 400},
@@ -509,7 +610,7 @@ func TestWebSocketContinuationRejectionTransport(t *testing.T) {
 						var wire *httpclient.Error
 						require.ErrorAs(t, err, &wire)
 						require.Equal(t, tc.status, wire.StatusCode)
-						if tc.status != http.StatusBadRequest {
+						if tc.status != http.StatusBadRequest && !tc.rejected {
 							require.NotErrorIs(t, err, shared.ErrResponsesContinuationUnavailable)
 							require.False(t, shared.IsResponsesRecoveryError(err), "explicit upstream failures must retain their health classification")
 						}

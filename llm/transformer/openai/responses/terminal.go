@@ -39,36 +39,47 @@ func hasContinuationCodeAt(object gjson.Result, path ...string) bool {
 type responseErrorStatus struct {
 	code  int
 	valid bool
+	// Conflicting 400/409 values can still identify a business error for
+	// route health, but cannot authorize replay.
+	onlyRefusalStatuses bool
 }
 
 func eventErrorStatus(raw []byte, detail gjson.Result) responseErrorStatus {
-	result := responseErrorStatus{valid: true}
+	result := responseErrorStatus{valid: true, onlyRefusalStatuses: true}
 	for _, field := range [...]gjson.Result{gjson.GetBytes(raw, "status"), gjson.GetBytes(raw, "status_code"), detail.Get("status"), detail.Get("status_code")} {
 		if !field.Exists() {
 			continue
 		}
 		code, err := strconv.Atoi(field.Raw)
 		if field.Type != gjson.Number || err != nil || code < http.StatusBadRequest || code > 599 {
+			result.onlyRefusalStatuses = false
 			result.valid = false
 			continue
+		}
+		if code != http.StatusBadRequest && code != http.StatusConflict {
+			result.onlyRefusalStatuses = false
 		}
 		if result.code != 0 && result.code != code {
 			result.valid = false
 		}
-		// An explicit failure takes precedence over a conflicting 400.
-		if result.code == 0 || result.code == http.StatusBadRequest {
+		// A conflicting server or auth error outranks either refusal status.
+		if result.code == 0 || result.code == http.StatusBadRequest || result.code == http.StatusConflict && code != http.StatusBadRequest {
 			result.code = code
 		}
 	}
 	return result
 }
 
+func (s responseErrorStatus) ambiguousRefusal() bool {
+	return !s.valid && (s.code == 0 || s.code == http.StatusBadRequest || s.code == http.StatusConflict)
+}
+
 // ErrorStatus resolves the provider's optional event and nested error statuses.
-// Malformed evidence cannot establish a session-only 400.
+// Malformed evidence cannot establish a session-only refusal.
 // For a non-stream response, pass a nil event and only the error detail.
 func ErrorStatus(fallback int, event []byte, detail gjson.Result) int {
 	status := eventErrorStatus(event, detail)
-	if !status.valid && (status.code == 0 || status.code == http.StatusBadRequest) {
+	if status.ambiguousRefusal() {
 		return http.StatusBadGateway
 	}
 	if status.code != 0 {

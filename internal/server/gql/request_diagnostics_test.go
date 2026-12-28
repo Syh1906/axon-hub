@@ -12,6 +12,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/enttest"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
+	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 	"net/http"
@@ -360,6 +361,34 @@ func TestRequestLogPageJump(t *testing.T) {
 	require.Zero(t, crossProject.TotalCount)
 	_, err = resolver.RequestLogs(context.Background(), nil, lo.ToPtr(20), nil, nil, order, where, &RequestLogFilterInput{Offset: lo.ToPtr(20)})
 	require.Error(t, err)
+}
+
+func TestWebSocketFailureDiagnosticsWithoutPayload(t *testing.T) {
+	client := enttest.NewEntClient(t, "sqlite3", "file:ws_failure_diagnostics?mode=memory&_fk=0")
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	ctx := authz.WithTestBypass(ent.NewContext(t.Context(), client))
+	req := client.Request.Create().SetModelID("ws").SetRequestBody(objects.JSONRawMessage(`{}`)).SetStatus("failed").SaveX(ctx)
+	for _, ws := range []*httpclient.WebSocketFailure{nil, {
+		Status: 409, Phase: "streaming", Reason: "prior_event", SeenEvent: true, HasUsage: true,
+	}} {
+		client.RequestExecution.Create().SetRequestID(req.ID).SetModelID("ws").SetRequestBody(objects.JSONRawMessage(`{}`)).
+			SetStatus("failed").SetFailure(&objects.RequestExecutionFailure{Source: "upstream_stream", WebSocket: ws}).SaveX(ctx)
+	}
+	server := handler.NewDefaultServer(NewExecutableSchema(Config{Resolvers: &Resolver{client: client}}))
+	query := `{ requestLogs(first:1) { edges { node { executions(first:2) { edges { node {
+		responseStatusCode failure { webSocket { status closeCode phase reason seenEvent hasResponse hasUsage } }
+	} } } } } } }`
+	body, err := json.Marshal(map[string]string{"query": query})
+	require.NoError(t, err)
+	r := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(string(body))).WithContext(ctx)
+	r.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, r)
+	require.Equal(t, http.StatusOK, response.Code)
+	require.NotContains(t, response.Body.String(), `"errors"`)
+	require.Contains(t, response.Body.String(), `"webSocket":null`)
+	require.Contains(t, response.Body.String(), `"webSocket":{"status":409,"closeCode":0,"phase":"streaming","reason":"prior_event","seenEvent":true,"hasResponse":false,"hasUsage":true}`)
+	require.Equal(t, 2, strings.Count(response.Body.String(), `"responseStatusCode":null`))
 }
 
 func TestRequestListCalculatedFieldsDoNotSelectPayloadColumns(t *testing.T) {

@@ -33,12 +33,23 @@ type RequestRoutingCandidate {
   sessionReuse: Boolean!
 }
 
+type WebSocketFailure {
+  status: Int!
+  closeCode: Int!
+  phase: String!
+  reason: String!
+  seenEvent: Boolean!
+  hasResponse: Boolean!
+  hasUsage: Boolean!
+}
+
 type RequestExecutionFailure {
   source: String!
   code: String!
   type: String!
   body: String!
   bodyTruncated: Boolean!
+  webSocket: WebSocketFailure
 }
 
 type RequestFailure {

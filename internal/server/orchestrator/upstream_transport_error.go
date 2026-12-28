@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"syscall"
 
+	"github.com/gorilla/websocket"
 	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/internal/contexts"
@@ -29,7 +30,7 @@ const (
 // IsUpstreamTransportError reports whether err is a transport-level failure of the
 // upstream connection rather than an HTTP error body or a local cancellation: the
 // connection ended early (io.EOF / io.ErrUnexpectedEOF), the stream never delivered a
-// terminal event, or the network reported a reset or timeout.
+// terminal event, WebSocket close 1011, or the network reported a reset or timeout.
 func IsUpstreamTransportError(err error) bool {
 	if err == nil {
 		return false
@@ -46,6 +47,10 @@ func IsUpstreamTransportError(err error) bool {
 
 	if _, ok := errors.AsType[*llm.ResponseError](err); ok {
 		return false
+	}
+
+	if closeErr, ok := errors.AsType[*websocket.CloseError](err); ok && closeErr.Code == websocket.CloseInternalServerErr {
+		return true
 	}
 
 	if errors.Is(err, io.EOF) ||
@@ -71,12 +76,22 @@ func ClassifyUpstreamTransportError(err error) error {
 		return err
 	}
 
+	code := ErrCodeUpstreamStreamInterrupted
+	message := "Upstream provider closed the connection before the response completed"
+	if closeErr, ok := errors.AsType[*websocket.CloseError](err); ok && closeErr.Code == websocket.CloseInternalServerErr {
+		code = httpclient.ErrCodeUpstreamWebSocketClosed1011
+		// Close text is provider-controlled and can contain credentials or request data.
+		message = "Upstream provider closed the WebSocket connection before the response completed (1011)."
+	} else {
+		message += ": " + err.Error()
+	}
+
 	return &llm.ResponseError{
 		StatusCode: http.StatusBadGateway,
 		Detail: llm.ErrorDetail{
-			Message: "Upstream provider closed the connection before the response completed: " + err.Error(),
+			Message: message,
 			Type:    ErrTypeUpstreamError,
-			Code:    ErrCodeUpstreamStreamInterrupted,
+			Code:    code,
 		},
 		Cause: err,
 	}
@@ -103,6 +118,7 @@ func persistRequestExecutionFailure(
 	failure := ClassifyUpstreamTransportError(rawErr)
 	key, _ := contexts.GetChannelAPIKey(ctx)
 	info := extractExecutionErrorInfo(failure, key)
+	info.Failure.WebSocket = execution.Selection.WebSocketFailure()
 	if response != nil {
 		info.ResponseBody = response.Body
 		info.ExternalID = gjson.GetBytes(response.Body, "id").String()

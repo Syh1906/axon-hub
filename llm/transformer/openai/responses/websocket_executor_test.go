@@ -1433,6 +1433,8 @@ func TestWebSocketExecutorDoesNotReplayAfterReusedSessionWriteFailure(t *testing
 	secondRequest := *request
 	secondRequest.TransportTrace = new(httpclient.TransportTrace)
 	secondRequest.OnReplayUnsafe = func() { _ = pooled.conn.Close() }
+	var observation *httpclient.WebSocketFailure
+	secondRequest.ResponsesWebSocket = &httpclient.ResponsesWebSocketPolicy{ObserveFailure: func(ws *httpclient.WebSocketFailure) { observation = ws }}
 	secondRequest.Body = []byte(`{"model":"gpt-5","input":[{"id":"first","type":"message"},{"id":"second","type":"message"}]}`)
 	second, err := executor.DoStream(ctx, &secondRequest)
 	require.Error(t, err, "a failed write on a reused session must be surfaced")
@@ -1440,6 +1442,9 @@ func TestWebSocketExecutorDoesNotReplayAfterReusedSessionWriteFailure(t *testing
 	require.Nil(t, second)
 	require.ErrorIs(t, err, httpclient.ErrRequestMayHaveExecuted)
 	require.False(t, secondRequest.TransportTrace.UploadedBody())
+	require.NotNil(t, observation)
+	require.Equal(t, "write_unknown", observation.Phase)
+	require.False(t, observation.SeenEvent)
 	require.Zero(t, secondRequest.TransportTrace.Snapshot().WebSocket.FrameBytes)
 	require.Equal(t, int32(1), upgrades.Load(),
 		"the request must not be resent on a new upstream connection")

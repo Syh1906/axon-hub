@@ -331,6 +331,8 @@ func TestBillingReceiptConfirmsOnlyReleasedContinuationRejection(t *testing.T) {
 		confirmed               bool
 	}{
 		{name: "released refusal", confirmed: true},
+		{name: "released WS missing history 409", failure: &objects.RequestExecutionFailure{Source: "upstream_stream", Code: "previous_response_not_found", WebSocketRejectionStatus: http.StatusConflict}, confirmed: true},
+		{name: "ordinary WS conflict", failure: &objects.RequestExecutionFailure{Source: "upstream_stream", Code: "conflict", WebSocketRejectionStatus: http.StatusConflict}},
 		{name: "released websocket rate limit", failure: &objects.RequestExecutionFailure{Source: "upstream_stream", Code: "rate_limit", WebSocketRejectionStatus: http.StatusTooManyRequests}, confirmed: true},
 		{name: "released websocket bad request without code", failure: &objects.RequestExecutionFailure{Source: "upstream_stream", WebSocketRejectionStatus: http.StatusBadRequest}, confirmed: true},
 		{name: "websocket refusal missing charge", failure: &objects.RequestExecutionFailure{Source: "upstream_stream", WebSocketRejectionStatus: http.StatusTooManyRequests}, noCharge: true},
@@ -426,6 +428,7 @@ func TestBillingReceiptDistinguishesRejectionFromUnknownOutcome(t *testing.T) {
 		{http.StatusTooManyRequests, true},
 		{http.StatusServiceUnavailable, true},
 		{http.StatusRequestTimeout, false},
+		{http.StatusConflict, false},
 		{http.StatusGatewayTimeout, false},
 		{http.StatusInternalServerError, false},
 	} {

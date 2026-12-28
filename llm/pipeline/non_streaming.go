@@ -37,6 +37,9 @@ func (p *pipeline) notStream(
 		if errors.Is(err, shared.ErrUpstreamContinuationRejected) {
 			return nil, WrapUpstreamError(err)
 		}
+		if errors.Is(err, shared.ErrResponsesContinuationUnavailable) && errors.Is(err, httpclient.ErrRequestNotSent) {
+			return nil, err
+		}
 
 		if httpErr, ok := errors.AsType[*httpclient.Error](err); ok {
 			return nil, WrapUpstreamError(p.Outbound.TransformError(ctx, httpErr))

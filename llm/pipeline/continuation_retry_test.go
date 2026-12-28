@@ -174,6 +174,28 @@ func TestContinuationRecoveryPolicy(t *testing.T) {
 	}
 }
 
+func TestContinuationRecoveryKeepsLocalCheckoutMiss(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			missing := errors.Join(httpclient.ErrRequestNotSent, shared.ResponsesRecoveryError())
+			executor := &mockExecutor{
+				do: func(context.Context, *httpclient.Request) (*httpclient.Response, error) { return nil, missing },
+				doStream: func(context.Context, *httpclient.Request) (streams.Stream[*httpclient.StreamEvent], error) {
+					return nil, missing
+				},
+			}
+			in := &mockInbound{transformRequest: func(context.Context, *httpclient.Request) (*llm.Request, error) {
+				return &llm.Request{Stream: &stream}, nil
+			}}
+			p := NewFactory(executor).Pipeline(in, &mockOutbound{})
+			_, err := p.Process(shared.WithResponsesWebSocket(t.Context()), &httpclient.Request{})
+			require.ErrorIs(t, err, shared.ErrResponsesContinuationUnavailable)
+			require.False(t, IsUpstreamError(err), "local checkout cannot become an upstream HTTP rejection")
+			require.NotErrorIs(t, err, httpclient.ErrRequestMayHaveExecuted)
+		})
+	}
+}
+
 func TestContinuationRejectionSurvivesExecutionPaths(t *testing.T) {
 	for _, mode := range []string{"non-stream", "stream dispatch", "stream transform", "aggregate dispatch", "aggregate transform"} {
 		for _, unsafe := range []bool{false, true} {

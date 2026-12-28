@@ -1,5 +1,11 @@
 # Fork 维护台账
 
+## Responses WS 续聊拒收与断连诊断（未发布）
+
+- [增量恢复](../internal/server/api/responses_replay_test.go)：同步时保留首帧 400、409 和无状态码的明确拒收判断。普通 HTTP 409 不作为未执行凭据。核对恢复前后两笔预算和原上游身份。
+- [双站断连](../internal/server/api/responses_websocket_close_test.go)：写后 1011 不重放，隐藏错误文案后仍能区分上游断连。请求日志抽屉的「错误详情」使用执行失败记录中的 WS 诊断，与 HTTP 状态、正文存储和计费判据分开。
+- [渠道验证](../internal/server/api/channel_websocket_test.go)：核对工具与推理输出、单次空输出不影响原验证期限，以及关闭连接后的实际回退。参见 [Codex 接入](zh/guides/codex-integration.md#websocket-与-http-回退)。
+
 ## rc1-fork.62 Responses WebSocket 续聊与传输诊断（2026-12-28）
 
 [精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.62)从提交 [`417b4d6cb`](https://github.com/Syh1906/axon-hub/commit/417b4d6cbf52b7f195e2addd5481e28001e1ae81) 发布。[分支测试](https://github.com/Syh1906/axon-hub/actions/runs/52264384383)首次在 HTTP/2 并发上传用例失败，同一提交重跑失败任务后通过。[构建](https://github.com/Syh1906/axon-hub/actions/runs/52264384187)、[静态检查](https://github.com/Syh1906/axon-hub/actions/runs/52264384474)和 [Go 漏洞检查](https://github.com/Syh1906/axon-hub/actions/runs/52264384285)通过。

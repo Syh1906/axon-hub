@@ -176,6 +176,7 @@ export function RequestDiagnostics({
   const evidence = selected.reasoningEvidence;
   const formatEffort = (value: string) => /^-?\d+$/.test(value) ? t('requests.effort.tokens', { value }) : value;
   const selection = selected.selection;
+  const ws = selected.failure?.webSocket;
   const sessionState = selection?.sessionState;
   const sessionLabel = isRequestChannelSessionState(sessionState) ? t(`requests.diagnostics.sessions.${sessionState}`) : undefined;
   const sessionDetails = sessionLabel && (
@@ -200,6 +201,7 @@ export function RequestDiagnostics({
           transfer: selection?.transfer ?? undefined,
           source: selected.failure?.source ?? null,
           upstreamStatusCode: selected.responseStatusCode ?? null,
+          webSocket: ws ?? undefined,
           errorCode: selected.failure?.code ?? null,
           errorMessage: selected.errorMessage,
           response: selected.failure?.body ?? null,
@@ -379,6 +381,15 @@ export function RequestDiagnostics({
               ...(sessionLabel ? [[t('requests.diagnostics.session'), sessionLabel]] : []),
               [t('requests.diagnostics.code'), selected.failure?.code || selected.failure?.type || unknown],
               [t('requests.diagnostics.decision'), decisionName(selected.retryDecision)],
+              ...(ws ? [
+                [t('requests.diagnostics.ws.phase'), t(`requests.diagnostics.ws.phases.${ws.phase}`, { defaultValue: unknown })],
+                [t('requests.diagnostics.ws.reason'), t(`requests.diagnostics.ws.reasons.${ws.reason}`, { defaultValue: unknown })],
+                ...(ws.status ? [[t('requests.diagnostics.ws.status'), String(ws.status)]] : []),
+                ...(ws.closeCode ? [[t('requests.diagnostics.ws.close'), String(ws.closeCode)]] : []),
+                ...(ws.hasResponse || ws.hasUsage
+                  ? [[t('requests.diagnostics.ws.fields'), [ws.hasResponse && 'response', ws.hasUsage && 'usage'].filter(Boolean).join(' · ')]]
+                  : []),
+              ] : []),
             ].map(([label, value]) => (
               <div key={label} className='flex min-w-0 flex-col gap-1'>
                 <dt className='text-muted-foreground'>{label}</dt>

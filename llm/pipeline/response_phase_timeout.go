@@ -160,7 +160,7 @@ func (g *responsePhaseGuard) finishBeforeFirstEvent(err error) error {
 	}
 	g.stop()
 	if failure := g.timeoutError(); failure != nil {
-		err = failure
+		err = responseTimeoutError(failure, err)
 	} else {
 		err = requestTimeoutCause(g.parent, err)
 	}
@@ -170,9 +170,17 @@ func (g *responsePhaseGuard) finishBeforeFirstEvent(err error) error {
 
 func requestTimeoutCause(ctx context.Context, err error) error {
 	if cause := context.Cause(ctx); err != nil && isResponseTimeoutError(cause) {
-		return cause
+		return responseTimeoutError(cause, err)
 	}
 	return err
+}
+
+// The first persistence callback runs before the deferred dispatch guard.
+func responseTimeoutError(cause, err error) error {
+	if errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
+		return afterUnsafeDispatch(cause)
+	}
+	return cause
 }
 
 // Normalize transport cancellation before persistence and other stream observers

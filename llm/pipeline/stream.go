@@ -297,10 +297,11 @@ func (p *pipeline) stream(
 	outboundStream, err := executor.DoStream(streamCtx, request)
 	if firstEventGuard.timedOut() {
 		if outboundStream != nil {
-			outboundStream.Close()
+			closeErr := outboundStream.Close()
+			err = errors.Join(err, outboundStream.Err(), closeErr)
 		}
 
-		timeoutErr := firstEventGuard.finishBeforeFirstEvent(ErrStreamFirstEventTimeout)
+		timeoutErr := firstEventGuard.finishBeforeFirstEvent(err)
 		p.applyRawErrorResponseMiddlewares(ctx, timeoutErr)
 
 		return nil, timeoutErr
@@ -317,6 +318,9 @@ func (p *pipeline) stream(
 
 		if errors.Is(err, shared.ErrUpstreamContinuationRejected) {
 			return nil, WrapUpstreamError(err)
+		}
+		if errors.Is(err, shared.ErrResponsesContinuationUnavailable) && errors.Is(err, httpclient.ErrRequestNotSent) {
+			return nil, err
 		}
 
 		if httpErr, ok := errors.AsType[*httpclient.Error](err); ok {

@@ -292,6 +292,9 @@ func canRetryBillingDispatch(req *httpclient.Request, err error) bool {
 	if err == nil || errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
 		return false
 	}
+	if errors.Is(err, shared.ErrUpstreamContinuationRejected) {
+		return true
+	}
 	if rejection, ok := errors.AsType[*httpclient.Error](err); ok {
 		return biz.BillingRequestRejected(rejection.StatusCode)
 	}
@@ -299,7 +302,7 @@ func canRetryBillingDispatch(req *httpclient.Request, err error) bool {
 	return trace.HTTPObserved && trace.ConnectionAttempts == 1 && trace.ConnectMs == nil && !trace.UploadCompleted
 }
 
-func (e dispatchRecordingExecutor) record(ctx context.Context, req *httpclient.Request, err error) {
+func (e dispatchRecordingExecutor) record(ctx context.Context, req *httpclient.Request, err error) error {
 	// Responses can reject a continuation inside its executor before delegating
 	// to HTTP. These typed errors never represent a provider response.
 	if transportConfirmedUnsent(err) {
@@ -310,10 +313,15 @@ func (e dispatchRecordingExecutor) record(ctx context.Context, req *httpclient.R
 				s.Transfer.History = responsesHistoryReason(ctx)
 			}
 		}
-		return
+		return err
 	}
 	if e.preventReplay && !canRetryBillingDispatch(req, err) {
 		req.OnReplayUnsafe()
+		// The raw failure snapshot precedes the retry guard, including when a
+		// partial write leaves no upload-complete or response-header timestamp.
+		if err != nil && !errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
+			err = errors.Join(err, httpclient.ErrRequestMayHaveExecuted)
+		}
 	}
 	if err != nil {
 		uploaded, headers := req.TransportTrace.ResponseTimes()
@@ -321,7 +329,7 @@ func (e dispatchRecordingExecutor) record(ctx context.Context, req *httpclient.R
 			if trace.ConnectMs != nil && e.execution.Selection.Transfer != nil {
 				e.execution.Selection.UpstreamTransport = "http"
 			}
-			return
+			return err
 		}
 	}
 	selection := *e.execution.Selection
@@ -341,6 +349,7 @@ func (e dispatchRecordingExecutor) record(ctx context.Context, req *httpclient.R
 		selection.MarkSelectionDirty()
 		log.Warn(ctx, "Failed to persist request dispatch", log.Cause(err))
 	}
+	return err
 }
 
 func (e dispatchRecordingExecutor) Do(ctx context.Context, request *httpclient.Request) (*httpclient.Response, error) {
@@ -350,7 +359,7 @@ func (e dispatchRecordingExecutor) Do(ctx context.Context, request *httpclient.R
 	}
 	response, err := e.Executor.Do(ctx, request)
 	if active {
-		e.record(ctx, request, err)
+		err = e.record(ctx, request, err)
 	}
 	return response, err
 }
@@ -362,7 +371,7 @@ func (e dispatchRecordingExecutor) DoStream(ctx context.Context, request *httpcl
 	}
 	stream, err := e.Executor.DoStream(ctx, request)
 	if active {
-		e.record(ctx, request, err)
+		err = e.record(ctx, request, err)
 	}
 	return stream, err
 }
@@ -543,6 +552,11 @@ func extractExecutionErrorInfo(err error, secret string) *biz.ExecutionErrorInfo
 		if errors.Is(err, shared.ErrUpstreamContinuationRejected) || failure.MayHaveExecuted {
 			failure.Source = "upstream_stream"
 		}
+		if errors.Is(err, shared.ErrUpstreamContinuationRejected) && !failure.MayHaveExecuted {
+			if wire, ok := errors.AsType[*httpclient.Error](err); ok {
+				failure.WebSocketRejectionStatus = wire.StatusCode
+			}
+		}
 		return info
 	}
 	if httpErr, ok := xerrors.As[*httpclient.Error](err); ok {
@@ -578,7 +592,7 @@ func extractExecutionErrorInfo(err error, secret string) *biz.ExecutionErrorInfo
 		}
 		failure.Code = sanitizeDiagnosticText(respErr.Detail.Code, secret)
 		failure.Type = sanitizeDiagnosticText(respErr.Detail.Type, secret)
-		if respErr.Detail.Code == ErrCodeUpstreamStreamInterrupted {
+		if respErr.Detail.Code == ErrCodeUpstreamStreamInterrupted || respErr.Detail.Code == httpclient.ErrCodeUpstreamWebSocketClosed1011 {
 			failure.Source = "transport"
 		}
 	}

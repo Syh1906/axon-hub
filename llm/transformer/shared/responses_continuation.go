@@ -19,6 +19,9 @@ var ErrResponsesContinuationUnavailable = errors.New("Responses continuation una
 var ErrUpstreamContinuationRejected = errors.New("upstream Responses continuation rejected")
 
 func IsResponsesRecoveryError(err error) bool {
+	if errors.Is(err, ErrUpstreamContinuationRejected) {
+		return true
+	}
 	var response *llm.ResponseError
 	var wire *httpclient.Error
 	if errors.As(err, &response) {
@@ -41,9 +44,22 @@ func IsResponsesRecoveryError(err error) bool {
 }
 
 func ResponsesRecoveryError() error {
+	return responsesRecoveryError(http.StatusBadRequest)
+}
+
+// RejectedContinuation is only for a proven first-frame delta refusal.
+// Use a safe public message even when no complete history is available.
+func RejectedContinuation(status int) error {
+	if status == 0 {
+		status = http.StatusBadRequest
+	}
+	return errors.Join(ErrUpstreamContinuationRejected, responsesRecoveryError(status))
+}
+
+func responsesRecoveryError(status int) error {
 	return errors.Join(ErrResponsesContinuationUnavailable, &httpclient.Error{
-		StatusCode: http.StatusBadRequest,
-		Status:     http.StatusText(http.StatusBadRequest),
+		StatusCode: status,
+		Status:     http.StatusText(status),
 		Body:       []byte(`{"error":{"type":"invalid_request_error","code":"previous_response_not_found","message":"Continuation context is unavailable; resend the full input without previous_response_id."}}`),
 	})
 }
