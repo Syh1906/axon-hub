@@ -27,7 +27,7 @@ func (ts *InboundPersistentStream) persistStreamFailure(ctx context.Context, cau
 	if !errors.Is(cause, errStreamDeliveryUnconfirmed) &&
 		(ts.outcome.deliveryErr == nil || !errors.Is(cause, ts.outcome.deliveryErr)) {
 		var failure *objects.RequestFailure
-		if errors.Is(cause, shared.ErrResponsesContinuationUnavailable) && errors.Is(cause, httpclient.ErrRequestMayHaveExecuted) {
+		if errors.Is(cause, shared.ErrResponsesContinuationUnavailable) && upstreamHistoryRejected(cause) {
 			failure = upstreamMissingHistoryFailure()
 		}
 		return ts.requestService.UpdateRequestStatusFromError(ctx, ts.request, cause, failure, ts.responseChunks...)
@@ -70,7 +70,7 @@ func persistRequestFailure(ctx context.Context, state *PersistenceState, err err
 		}
 	}
 	if errors.Is(err, shared.ErrResponsesContinuationUnavailable) || errors.Is(err, httpclient.ErrContinuationUnavailable) ||
-		failure.Code == "previous_response_not_found" {
+		failure.Code == "previous_response_not_found" && shared.IsResponsesRecoveryError(err) {
 		failure.Stage, failure.Code, failure.Type = "continuation", "previous_response_not_found", "invalid_request_error"
 		var history string
 		if exec := state.RequestExec; exec != nil && exec.Selection != nil && exec.Selection.Transfer != nil {
@@ -81,7 +81,7 @@ func persistRequestFailure(ctx context.Context, state *PersistenceState, err err
 		switch {
 		case errors.Is(err, errResponsesHistoryRejected) || history == "rejected":
 			failure.Message = "The restored conversation failed validation before it could be sent upstream."
-		case history == "upstream_missing" || errors.Is(err, httpclient.ErrRequestMayHaveExecuted):
+		case history == "upstream_missing" || errors.Is(err, shared.ErrUpstreamContinuationRejected) || errors.Is(err, httpclient.ErrRequestMayHaveExecuted):
 			failure = upstreamMissingHistoryFailure()
 		default:
 			failure.Message = responsesHistoryFailure(ctx)

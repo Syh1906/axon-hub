@@ -3,6 +3,7 @@ package responses
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -374,14 +375,114 @@ func TestAggregateStreamChunks_TerminalUsageIsExplicitFinal(t *testing.T) {
 	}
 }
 
+func TestAggregateContinuationFailureDoesNotPromoteIntermediateUsage(t *testing.T) {
+	for _, terminal := range []string{"response.failed", "response.completed", "response.done"} {
+		for _, usage := range []struct {
+			name       string
+			fields     string
+			final      bool
+			finalTotal int64
+		}{
+			{"missing", "", false, 0},
+			{"null", `,"usage":null`, false, 0},
+			{"authoritative zero", `,"usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}`, true, 0},
+			{"authoritative nonzero", `,"usage":{"input_tokens":20,"output_tokens":3,"total_tokens":23}`, true, 23},
+		} {
+			t.Run(terminal+"/"+usage.name, func(t *testing.T) {
+				aggregation := NewStreamAggregation()
+				for _, data := range []string{
+					`{"type":"response.created","response":{"id":"refused","model":"fixture","usage":{"input_tokens":10,"output_tokens":1,"total_tokens":11}}}`,
+					`{"type":"response.in_progress","response":{"id":"refused","usage":{"input_tokens":12,"output_tokens":2,"total_tokens":14}}}`,
+					`{"type":"` + terminal + `","response":{"id":"refused","status":"failed","error":{"code":"previous_response_not_found","message":"context missing"},"output":[]` + usage.fields + `}}`,
+				} {
+					aggregation.Add(t.Context(), &httpclient.StreamEvent{Data: []byte(data)})
+				}
+				body, meta, err := aggregation.Result()
+				require.NoError(t, err)
+				require.Equal(t, "failed", meta.Status)
+				require.False(t, meta.Completed)
+				require.NotNil(t, meta.Usage)
+				require.Equal(t, "previous_response_not_found", gjson.GetBytes(body, "error.code").Str)
+				if usage.final {
+					require.Equal(t, llm.AccountingEvidenceExplicitFinal, meta.AccountingEvidence)
+					require.Equal(t, usage.finalTotal, meta.Usage.TotalTokens)
+					require.Equal(t, usage.finalTotal, gjson.GetBytes(body, "usage.total_tokens").Int())
+				} else {
+					require.Equal(t, llm.AccountingEvidenceUnavailable, meta.AccountingEvidence)
+					require.Equal(t, int64(14), meta.Usage.TotalTokens, "retain intermediate counters for diagnosis")
+					require.False(t, gjson.GetBytes(body, "usage").Exists(), "non-streaming clients must not receive intermediate counters as a final receipt")
+					response, err := new(OutboundTransformer).TransformResponse(t.Context(), &httpclient.Response{StatusCode: 200, Body: body})
+					require.NoError(t, err)
+					require.Nil(t, response.Usage, "conversion must not reintroduce a chargeable receipt")
+				}
+			})
+		}
+	}
+}
+
+func TestAggregateFailedResponsePreservesErrorStatus(t *testing.T) {
+	for _, terminal := range []string{"response.failed", "response.completed", "response.done"} {
+		for _, tc := range []struct {
+			name   string
+			top    string
+			nested string
+			status int64
+		}{
+			{"statusless continuation", "", "", 400},
+			{"top unauthorized", `,"status":401`, "", 401},
+			{"top rate limit alias", `,"status_code":429`, "", 429},
+			{"top service unavailable", `,"status":503`, "", 503},
+			{"nested unauthorized", "", `,"status":401`, 401},
+			{"nested rate limit alias", "", `,"status_code":429`, 429},
+			{"nested service unavailable", "", `,"status":503`, 503},
+			{"same alias status", `,"status":429,"status_code":429`, `,"status":429,"status_code":429`, 429},
+			{"top conflicts with nested", `,"status":400`, `,"status_code":503`, 503},
+			{"alias conflicts with nested", `,"status_code":401`, `,"status":400`, 401},
+			{"malformed nested status", "", `,"status":"503"`, 502},
+			{"malformed nested alias", "", `,"status_code":"401"`, 502},
+			{"malformed top status", `,"status":"503"`, "", 502},
+			{"malformed top alias", `,"status_code":"401"`, "", 502},
+			{"malformed mixed with 400", `,"status":"503"`, `,"status_code":400`, 502},
+			{"malformed mixed with real failure", `,"status":"400"`, `,"status_code":503`, 503},
+			{"null nested status", "", `,"status":null`, 502},
+			{"true 502", "", `,"status_code":502`, 502},
+		} {
+			t.Run(terminal+"/"+tc.name, func(t *testing.T) {
+				aggregation := NewStreamAggregation()
+				for _, data := range []string{
+					`{"type":"response.created","response":{"id":"refused","model":"fixture"}}`,
+					fmt.Sprintf(`{"type":%q%s,"response":{"id":"refused","status":"failed","error":{"type":"invalid_request_error","code":"previous_response_not_found","message":"original detail"%s},"output":[]}}`, terminal, tc.top, tc.nested),
+				} {
+					aggregation.Add(t.Context(), &httpclient.StreamEvent{Data: []byte(data)})
+				}
+				body, meta, err := aggregation.Result()
+				require.NoError(t, err)
+				require.Equal(t, "failed", meta.Status, "malformed error status must not discard the terminal")
+				if tc.name == "statusless continuation" {
+					require.False(t, gjson.GetBytes(body, "error.status").Exists(), "an absent upstream status must remain absent")
+				} else {
+					require.Equal(t, tc.status, gjson.GetBytes(body, "error.status").Int())
+				}
+				require.Equal(t, "previous_response_not_found", gjson.GetBytes(body, "error.code").Str)
+				require.Equal(t, "original detail", gjson.GetBytes(body, "error.message").Str)
+				response, err := new(OutboundTransformer).TransformResponse(t.Context(), &httpclient.Response{StatusCode: 200, Body: body})
+				require.NoError(t, err)
+				require.NotNil(t, response.Error)
+				require.Equal(t, int(tc.status), response.Error.StatusCode, "downstream classification must retain the aggregate status")
+			})
+		}
+	}
+}
+
 func TestAggregateStreamChunks_MissingTerminalUsageIsUnavailable(t *testing.T) {
-	_, meta, err := AggregateStreamChunks(t.Context(), []*httpclient.StreamEvent{
+	body, meta, err := AggregateStreamChunks(t.Context(), []*httpclient.StreamEvent{
 		{Type: "response.in_progress", Data: []byte(`{"type":"response.in_progress","response":{"id":"resp","usage":{"input_tokens":12,"output_tokens":34,"total_tokens":46}}}`)},
 		{Type: "response.completed", Data: []byte(`{"type":"response.completed","response":{"id":"resp","status":"completed"}}`)},
 	})
 	require.NoError(t, err)
 	require.Equal(t, llm.AccountingEvidenceUnavailable, meta.AccountingEvidence)
 	require.NotNil(t, meta.Usage)
+	require.Equal(t, int64(46), gjson.GetBytes(body, "usage.total_tokens").Int(), "ordinary success keeps its existing usage contract")
 }
 
 func TestAggregateStreamChunks_CompletedEventPreservesResponseSnapshot(t *testing.T) {

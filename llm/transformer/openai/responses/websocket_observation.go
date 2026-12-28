@@ -54,6 +54,12 @@ func (e *webSocketEvidence) event(typ string, body []byte) {
 	if e.policy == nil || e.policy.Observe == nil {
 		return
 	}
+	if typ == "response.completed" || typ == "response.done" {
+		switch status := gjson.GetBytes(body, "response.status").Str; status {
+		case "failed", "incomplete", "cancelled", "canceled":
+			typ = "response." + status
+		}
+	}
 	switch typ {
 	case "response.created":
 		id := gjson.GetBytes(body, "response.id").String()
@@ -77,8 +83,57 @@ func (e *webSocketEvidence) event(typ string, body []byte) {
 		}
 		e.policy.Observe(httpclient.WebSocketObservation{Stage: "model", Reason: reason})
 	case "error", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
-		e.policy.Observe(httpclient.WebSocketObservation{Stage: "model", Reason: "model_failed"})
+		status, reason := webSocketFailureReason(typ, body)
+		if e.policy.Probe {
+			reason = "model_failed"
+		}
+		if reason != "" {
+			e.policy.Observe(httpclient.WebSocketObservation{Stage: "model", Reason: reason, Status: status})
+		}
 	}
+}
+
+func webSocketFailureReason(typ string, body []byte) (int, string) {
+	detail := gjson.GetBytes(body, "error")
+	if typ != "error" {
+		detail = gjson.GetBytes(body, "response.error")
+	}
+	parsed := eventErrorStatus(body, detail)
+	status := parsed.code
+	if !parsed.valid {
+		return status, "model_failed"
+	}
+	if typ == "response.incomplete" || typ == "response.cancelled" || typ == "response.canceled" {
+		return status, ""
+	}
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return status, "auth_error"
+	case http.StatusTooManyRequests:
+		return status, "rate_limited"
+	case 0:
+		// Providers may send only a structured error code, without a status.
+		for _, code := range []string{detail.Get("code").Str, gjson.GetBytes(body, "code").Str, detail.Get("type").Str} {
+			switch code {
+			case "rate_limit_exceeded", "rate_limit_error":
+				return 0, "rate_limited"
+			case "invalid_api_key", "authentication_error", "permission_denied":
+				return 0, "auth_error"
+			case "previous_response_not_found", "invalid_request_error", "invalid_encrypted_content", "context_length_exceeded":
+				return 0, ""
+			}
+		}
+		// A duplicate code can obscure a session error. It cannot authorize
+		// replay, but by itself does not disprove an existing WS connection.
+		if AmbiguousContinuationError(body) {
+			return 0, ""
+		}
+	default:
+		if status >= http.StatusBadRequest && status < http.StatusInternalServerError {
+			return status, ""
+		}
+	}
+	return status, "model_failed"
 }
 
 func meaningfulWSOutput(output gjson.Result) bool {

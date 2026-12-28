@@ -42,6 +42,30 @@ func (s *responsesErrorAfterEventsStream) Close() error {
 	return nil
 }
 
+func TestPipeline_ResponsesAggregatedContinuationFailureIsNotEmpty(t *testing.T) {
+	for _, fields := range []string{`"id":"failed","model":"test",`, ""} {
+		outbound, err := responsestransformer.NewOutboundTransformer("https://example.invalid", "test-key")
+		require.NoError(t, err)
+		calls := 0
+		executor := &mockExecutor{doFunc: func(ctx context.Context, req *httpclient.Request) (*httpclient.Response, error) {
+			calls++
+			req.OnReplayUnsafe()
+			return &httpclient.Response{Request: req, StatusCode: http.StatusOK,
+				Body: []byte(`{` + fields + `"status":"failed","error":{"code":"previous_response_not_found","message":"history missing"},"output":[]}`)}, nil
+		}}
+		pipe := pipeline.NewFactory(executor).Pipeline(responsestransformer.NewInboundTransformer(), outbound,
+			pipeline.WithEmptyResponseDetection(), pipeline.WithRetry(1, 1, 0))
+		result, err := pipe.Process(t.Context(), &httpclient.Request{Body: []byte(`{"model":"test","input":"hello","stream":false}`)})
+		require.NoError(t, err)
+		require.Equal(t, 1, calls)
+		var response responsestransformer.Response
+		require.NoError(t, json.Unmarshal(result.Response.Body, &response))
+		require.Equal(t, new("failed"), response.Status)
+		require.NotNil(t, response.Error)
+		require.Equal(t, "previous_response_not_found", response.Error.Code)
+	}
+}
+
 func TestPipeline_ResponsesDisconnectAfterTerminalPreservesOutcome(t *testing.T) {
 	tests := []struct {
 		name             string

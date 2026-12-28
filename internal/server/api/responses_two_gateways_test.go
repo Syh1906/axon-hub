@@ -21,6 +21,7 @@ import (
 
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/ent"
+	"github.com/looplj/axonhub/internal/ent/budgetcharge"
 	"github.com/looplj/axonhub/internal/ent/channel"
 	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/ent/usagelog"
@@ -269,6 +270,174 @@ func TestResponsesTwoGatewaysWebSocketToHTTP(t *testing.T) {
 		}
 		t.Logf("second turn: inner ingress %d bytes, final HTTP JSON %d bytes, zstd body %d bytes, business posts %d", secondBytes, len(body), wire, posts.Load()-1)
 	})
+}
+
+func TestResponsesTwoGatewaysPreserveUnsafeContinuationRejection(t *testing.T) {
+	for _, tc := range []struct {
+		name, field, message string
+		policy               string
+		finalRule, httpSSE   bool
+	}{
+		{"with_usage", `"usage":{"input_tokens":1}`, "supplier-private-message", biz.UpstreamErrorModePassthrough, false, false},
+		{"with_response", `"response":{"id":"private-response-evidence","output":[]}`, "supplier-private-message", biz.UpstreamErrorModePassthrough, false, false},
+		{"final_rule", `"response":{"id":"private-response-evidence","output":[]}`, "safe final message", biz.UpstreamErrorModePassthrough, true, false},
+		{"hidden_usage", `"usage":{"input_tokens":1}`, biz.DefaultUpstreamErrorMessage, biz.UpstreamErrorModeHidden, false, false},
+		{"hidden_response", `"response":{"id":"private-response-evidence","output":[]}`, biz.DefaultUpstreamErrorMessage, biz.UpstreamErrorModeHidden, false, false},
+		{"custom", `"response":{"id":"private-response-evidence","output":[]}`, "safe custom message", biz.UpstreamErrorModeCustom, false, false},
+		{"http_sse", "", "supplier-private-message", biz.UpstreamErrorModePassthrough, false, true},
+		{"http_sse_hidden", "", biz.DefaultUpstreamErrorMessage, biz.UpstreamErrorModeHidden, false, true},
+		{"http_sse_custom", "", "safe custom message", biz.UpstreamErrorModeCustom, false, true},
+		{"http_sse_existing_usage", `"usage":{"input_tokens":1}`, "supplier-private-message", biz.UpstreamErrorModePassthrough, false, true},
+		{"http_sse_existing_response", `"response":{"id":"private-response-evidence","output":[]}`, "supplier-private-message", biz.UpstreamErrorModePassthrough, false, true},
+		{"http_sse_hidden_response", `"response":{"id":"private-response-evidence","output":[]}`, biz.DefaultUpstreamErrorMessage, biz.UpstreamErrorModeHidden, false, true},
+		{"http_sse_top_code", "", "supplier-private-message", biz.UpstreamErrorModePassthrough, false, true},
+		{"http_sse_hidden_top_code", "", biz.DefaultUpstreamErrorMessage, biz.UpstreamErrorModeHidden, false, true},
+		{"http_sse_nested_503", "", "supplier-private-message", biz.UpstreamErrorModePassthrough, false, true},
+		{"http_sse_duplicate_code", "", "supplier-private-message", biz.UpstreamErrorModePassthrough, false, true},
+		{"http_sse_duplicate_error", "", "supplier-private-message", biz.UpstreamErrorModePassthrough, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls, posts, middleRequests atomic.Int32
+			frames := make(chan []byte, 4)
+			reply := func(frame []byte) string {
+				frames <- frame
+				if calls.Add(1) == 1 {
+					return `{"type":"response.completed","response":{"id":"first","model":"synthetic-model","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`
+				}
+				switch tc.name {
+				case "http_sse_duplicate_code":
+					return `{"type":"error","status":400,"code":"other","code":"previous_response_not_found","message":"supplier-private-message"}`
+				case "http_sse_duplicate_error":
+					return `{"type":"error","status":400,"error":{"code":"other"},"error":{"code":"previous_response_not_found","message":"supplier-private-message"}}`
+				}
+				if strings.HasSuffix(tc.name, "top_code") {
+					return `{"type":"error","status_code":400,"code":"previous_response_not_found","message":"supplier-private-message","private_extension":"supplier-private-extension"}`
+				}
+				if tc.name == "http_sse_nested_503" {
+					return `{"type":"error","error":{"status_code":503,"code":"previous_response_not_found","message":"supplier-private-message","private_extension":"supplier-private-extension"}}`
+				}
+				extra := ""
+				if tc.field != "" {
+					extra = "," + tc.field
+				}
+				return `{"type":"error","status":400,"error":{"code":"previous_response_not_found","message":"supplier-private-message","private_extension":"supplier-private-extension"}` + extra + `}`
+			}
+			supplier := responsesIntegrationServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !websocket.IsWebSocketUpgrade(r) {
+					posts.Add(1)
+					if !tc.httpSSE {
+						http.Error(w, "unexpected HTTP fallback", http.StatusBadGateway)
+						return
+					}
+					body, err := httpclient.ReadHTTPRequest(r)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(w, "data: "+reply(body.Body)+"\n\n")
+					return
+				}
+				conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					t.Error(err)
+					return
+				}
+				for {
+					_, frame, err := conn.ReadMessage()
+					if err != nil {
+						return
+					}
+					event := reply(frame)
+					if conn.WriteMessage(websocket.TextMessage, []byte(event)) != nil || calls.Load() > 1 {
+						return
+					}
+				}
+			}))
+			innerDB, inner, innerProject := newResponsesIntegrationFixture(t, supplier.URL, func(c *ent.ChannelCreate) {
+				if tc.httpSSE {
+					c.SetEndpoints([]objects.ChannelEndpoint{{APIFormat: "openai/responses"}})
+				} else {
+					responsesReplayWSChannel(c)
+				}
+			})
+			duplicate := strings.HasPrefix(tc.name, "http_sse_duplicate_")
+			responsesReplayBudget(t, innerDB, inner, innerProject, duplicate)
+			innerCtx := authz.WithTestBypass(ent.NewContext(t.Context(), innerDB))
+			policy := inner.SystemService.RetryPolicyOrDefault(innerCtx)
+			if tc.httpSSE {
+				policy.Enabled, policy.MaxSingleChannelRetries, policy.MaxChannelRetries = false, 0, 0
+			}
+			policy.UpstreamErrorPolicy = biz.UpstreamErrorPolicy{Mode: tc.policy, CustomMessage: "safe custom message"}
+			require.NoError(t, inner.SystemService.SetRetryPolicy(innerCtx, policy))
+			if tc.finalRule {
+				rules := `{"mode":"custom","rules":[{"name":"safe continuation error","enabled":true,"stage":"final","conditions":[{"field":"status","match":"exact","value":"400"}],"actions":[{"kind":"error","status":400,"code":"previous_response_not_found","message":"safe final message"}]}]}`
+				require.NoError(t, inner.SystemService.SaveReplyRules(innerCtx, 0, []byte(rules)))
+			}
+			innerLifetime := lifecycle.New()
+			defer innerLifetime.Shutdown(nil)
+			innerSite := responsesIntegrationGateway(t, innerDB, inner, innerProject, innerLifetime)
+			counted := responsesIntegrationServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				middleRequests.Add(1)
+				innerSite.Config.Handler.ServeHTTP(w, r)
+			}))
+			db, outer, project := newResponsesIntegrationFixture(t, counted.URL, responsesReplayWSChannel)
+			responsesReplayBudget(t, db, outer, project, false)
+			outerLifetime := lifecycle.New()
+			defer outerLifetime.Shutdown(nil)
+			conn := responsesIntegrationDial(t, responsesIntegrationGateway(t, db, outer, project, outerLifetime))
+			first := responsesIntegrationTurn(t, conn, `{"type":"response.create","model":"synthetic-model","input":"root"}`)
+			require.Equal(t, "first", gjson.GetBytes(first, "response.id").Str, string(first))
+			event := responsesIntegrationTurn(t, conn, `{"type":"response.create","model":"synthetic-model","previous_response_id":"first","input":"more"}`)
+			require.Equal(t, "previous_response_not_found", gjson.GetBytes(event, "error.code").Str, string(event))
+			status := http.StatusBadRequest
+			if tc.name == "http_sse_nested_503" {
+				status = http.StatusServiceUnavailable
+			} else if duplicate {
+				status = http.StatusBadGateway
+			}
+			require.EqualValues(t, status, gjson.GetBytes(event, "status").Int(), string(event))
+			require.NotContains(t, string(event), "private-response-evidence")
+			require.Equal(t, tc.message, gjson.GetBytes(event, "error.message").Str, string(event))
+			require.True(t, gjson.GetBytes(event, "response").Exists(), "uncertain execution evidence must cross both gateways")
+			require.Equal(t, gjson.Null, gjson.GetBytes(event, "response").Type)
+			if tc.finalRule || tc.policy != biz.UpstreamErrorModePassthrough {
+				require.NotContains(t, string(event), "supplier-private-message")
+				require.NotContains(t, string(event), "supplier-private-extension")
+			}
+			require.EqualValues(t, 2, calls.Load(), "neither gateway may replay the supplier's unsafe rejection")
+			require.EqualValues(t, 1, middleRequests.Load(), "the outer gateway must keep its original upstream connection")
+			require.Len(t, frames, 2)
+			<-frames
+			delta := <-frames
+			if tc.httpSSE {
+				require.EqualValues(t, 2, posts.Load(), "the HTTP supplier must receive only the initial turn and one full continuation")
+				require.False(t, gjson.GetBytes(delta, "previous_response_id").Exists())
+				for _, text := range []string{"root", "ok", "more"} {
+					require.Contains(t, string(delta), text)
+				}
+			} else {
+				require.Zero(t, posts.Load())
+				require.Equal(t, "first", gjson.GetBytes(delta, "previous_response_id").Str)
+			}
+			for _, siteDB := range []*ent.Client{innerDB, db} {
+				ctx := authz.WithTestBypass(ent.NewContext(t.Context(), siteDB))
+				executions := siteDB.RequestExecution.Query().Order(ent.Asc("id")).AllX(ctx)
+				require.Len(t, executions, 2, "each hop must retain only the normal turn and rejected increment")
+				require.Equal(t, "failed", string(executions[1].Status))
+				require.NotNil(t, executions[1].Failure)
+				require.Equal(t, "previous_response_not_found", executions[1].Failure.Code)
+				require.True(t, executions[1].Failure.MayHaveExecuted)
+				require.Zero(t, siteDB.UsageLog.Query().Where(usagelog.ExecutionIDEQ(executions[1].ID)).CountX(ctx))
+				responsesReplayAssertCharge(t, siteDB, executions[1].ID, budgetcharge.StatusUnknown)
+			}
+		})
+	}
 }
 
 func TestResponsesHTTPGatewaysNegotiatePerHop(t *testing.T) {

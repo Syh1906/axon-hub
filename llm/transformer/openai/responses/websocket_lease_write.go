@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"time"
 
+	"github.com/go-json-experiment/json/jsontext"
 	"github.com/gorilla/websocket"
+	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/transformer/shared"
@@ -24,13 +27,51 @@ func WebSocketCredentialIdentity(r *httpclient.Request) string {
 }
 
 func isWebSocketRecoveryEvent(raw []byte) bool {
-	var event struct {
-		Code  string `json:"code"`
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
+	return gjson.GetBytes(raw, "code").Str == "previous_response_not_found" || gjson.GetBytes(raw, "error.code").Str == "previous_response_not_found"
+}
+
+func webSocketErrorHasExecutionEvidence(raw []byte) bool {
+	// Even a null field is ambiguous: compatible providers can omit accounting
+	// details after execution, so only complete field absence permits recovery.
+	return gjson.GetBytes(raw, "usage").Exists() || gjson.GetBytes(raw, "response").Exists()
+}
+
+type webSocketErrorFrame struct {
+	status   responseErrorStatus
+	valid    bool
+	history  bool
+	executed bool
+}
+
+func inspectWebSocketErrorFrame(raw []byte) webSocketErrorFrame {
+	detail := gjson.GetBytes(raw, "error")
+	frame := webSocketErrorFrame{
+		status:   eventErrorStatus(raw, detail),
+		valid:    gjson.GetBytes(raw, "type").Str == "error" && jsontext.Value(raw).IsValid(),
+		history:  isWebSocketRecoveryEvent(raw),
+		executed: webSocketErrorHasExecutionEvidence(raw),
 	}
-	return json.Unmarshal(raw, &event) == nil && (event.Code == "previous_response_not_found" || event.Error.Code == "previous_response_not_found")
+	if detail.Exists() && !detail.IsObject() {
+		frame.valid = false
+	}
+	for _, field := range []string{"message", "param"} {
+		value := gjson.GetBytes(raw, field)
+		if value.Exists() && value.Type != gjson.String && value.Type != gjson.Null {
+			frame.valid = false
+		}
+	}
+	top, nested := gjson.GetBytes(raw, "code"), detail.Get("code")
+	// Ordinary provider errors can have a null code. A continuation refusal
+	// still needs unambiguous agreement from every supplied code field.
+	if top.Type != gjson.Null && top.Type != gjson.String || nested.Type != gjson.Null && nested.Type != gjson.String ||
+		top.Exists() && nested.Exists() && top.Str != nested.Str && (frame.history || top.Str != "" && nested.Str != "") {
+		frame.valid = false
+	}
+	return frame
+}
+
+func (frame webSocketErrorFrame) continuationRejected() bool {
+	return frame.valid && frame.status.valid && frame.history && !frame.executed && (frame.status.code == 0 || frame.status.code == http.StatusBadRequest)
 }
 
 type webSocketMessageWriter struct {

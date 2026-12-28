@@ -284,7 +284,11 @@ func (s *ChannelService) RecordWebSocketObservation(key WebSocketScope, mappedMo
 	if found && previous.started.After(started) {
 		return evidence
 	}
-	if observation.Reason == "accepted" && found && previous.State == "verified" && now.Before(*previous.ExpiresAt) {
+	// A model-level account refusal says nothing about WS capability. Keep
+	// the original verification deadline, but return this attempt's evidence.
+	accountRefusal := source == "traffic" && observation.Stage == "model" &&
+		(observation.Reason == "auth_error" || observation.Reason == "rate_limited")
+	if (observation.Reason == "accepted" || accountRefusal) && found && previous.State == "verified" && now.Before(*previous.ExpiresAt) {
 		return evidence
 	}
 	previous.ChannelWebSocketEvidence, previous.started, previous.mappedModel = evidence, started, mappedModel

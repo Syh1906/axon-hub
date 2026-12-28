@@ -9,6 +9,8 @@ import (
 // HTTPURL is the saved HTTP endpoint after address selection.
 type ResponsesWebSocketPolicy struct {
 	Probe bool
+	// SkipPrefixMatch keeps a recovered full input independent of any pooled turn.
+	SkipPrefixMatch bool
 	// VerifiedHTTP permits an HTTP generation to use a verified pooled WS.
 	VerifiedHTTP bool
 	NativeOnly   bool

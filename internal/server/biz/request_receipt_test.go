@@ -316,6 +316,103 @@ func TestBillingReceiptTerminalCancellationAndReadFailure(t *testing.T) {
 	require.Nil(t, result)
 }
 
+func TestBillingReceiptConfirmsOnlyReleasedContinuationRejection(t *testing.T) {
+	ctx, db, svc := setupBillingReceiptTestService(t)
+	for _, tc := range []struct {
+		name                    string
+		requestStatus           request.Status
+		executionStatus         requestexecution.Status
+		failure                 *objects.RequestExecutionFailure
+		missingFailure          bool
+		chargeStatus            budgetcharge.Status
+		noCharge                bool
+		missingReleaseTimestamp bool
+		earlierCharge           bool
+		confirmed               bool
+	}{
+		{name: "released refusal", confirmed: true},
+		{name: "released websocket rate limit", failure: &objects.RequestExecutionFailure{Source: "upstream_stream", Code: "rate_limit", WebSocketRejectionStatus: http.StatusTooManyRequests}, confirmed: true},
+		{name: "released websocket bad request without code", failure: &objects.RequestExecutionFailure{Source: "upstream_stream", WebSocketRejectionStatus: http.StatusBadRequest}, confirmed: true},
+		{name: "websocket refusal missing charge", failure: &objects.RequestExecutionFailure{Source: "upstream_stream", WebSocketRejectionStatus: http.StatusTooManyRequests}, noCharge: true},
+		{name: "websocket refusal unknown charge", failure: &objects.RequestExecutionFailure{Source: "upstream_stream", WebSocketRejectionStatus: http.StatusTooManyRequests}, chargeStatus: budgetcharge.StatusUnknown},
+		{name: "websocket refusal missing release timestamp", failure: &objects.RequestExecutionFailure{Source: "upstream_stream", WebSocketRejectionStatus: http.StatusTooManyRequests}, missingReleaseTimestamp: true},
+		{name: "websocket refusal earlier charge", failure: &objects.RequestExecutionFailure{Source: "upstream_stream", WebSocketRejectionStatus: http.StatusTooManyRequests}, earlierCharge: true},
+		{name: "websocket refusal after execution", failure: &objects.RequestExecutionFailure{Source: "upstream_stream", WebSocketRejectionStatus: http.StatusTooManyRequests, MayHaveExecuted: true}},
+		{name: "gateway with websocket status", failure: &objects.RequestExecutionFailure{Source: "gateway", WebSocketRejectionStatus: http.StatusTooManyRequests}},
+		{name: "non-rejection websocket status", failure: &objects.RequestExecutionFailure{Source: "upstream_stream", Code: "rate_limit", WebSocketRejectionStatus: http.StatusInternalServerError}},
+		{name: "no charge", noCharge: true},
+		{name: "unknown outcome", chargeStatus: budgetcharge.StatusUnknown},
+		{name: "still sent", chargeStatus: budgetcharge.StatusSent},
+		{name: "settled without usage", chargeStatus: budgetcharge.StatusSettled},
+		{name: "missing release timestamp", missingReleaseTimestamp: true},
+		{name: "earlier attempt released", earlierCharge: true},
+		{name: "may have executed", failure: &objects.RequestExecutionFailure{Source: "upstream_stream", Code: "previous_response_not_found", MayHaveExecuted: true}},
+		{name: "gateway error", failure: &objects.RequestExecutionFailure{Source: "gateway", Code: "previous_response_not_found"}},
+		{name: "other upstream failure", failure: &objects.RequestExecutionFailure{Source: "upstream_stream", Code: "rate_limit_exceeded"}},
+		{name: "no failure evidence", missingFailure: true},
+		{name: "completed execution", executionStatus: requestexecution.StatusCompleted},
+		{name: "completed request", requestStatus: request.StatusCompleted},
+		{name: "canceled request", requestStatus: request.StatusCanceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reqStatus := tc.requestStatus
+			if reqStatus == "" {
+				reqStatus = request.StatusFailed
+			}
+			exStatus := tc.executionStatus
+			if exStatus == "" {
+				exStatus = requestexecution.StatusFailed
+			}
+			failure := tc.failure
+			if failure == nil {
+				failure = &objects.RequestExecutionFailure{Source: "upstream_stream", Code: "previous_response_not_found"}
+			}
+			req := db.Request.Create().SetProjectID(1).SetAPIKeyID(2).SetChannelID(3).
+				SetModelID("public-model").SetStatus(reqStatus).SetCorrelationID(tc.name).
+				SetRequestBody(objects.JSONRawMessage(`{}`)).SaveX(ctx)
+			var earlier *ent.RequestExecution
+			if tc.earlierCharge {
+				earlier = receiptAttempt(t, ctx, db, req, 3, requestexecution.StatusFailed)
+			}
+			ex := receiptAttempt(t, ctx, db, req, 3, exStatus)
+			if !tc.missingFailure {
+				db.RequestExecution.UpdateOne(ex).SetFailure(failure).ExecX(ctx)
+			}
+			db.Request.UpdateOne(req).SetResultExecutionID(ex.ID).ExecX(ctx)
+			if !tc.noCharge {
+				status := tc.chargeStatus
+				if status == "" {
+					status = budgetcharge.StatusReleased
+				}
+				chargeExecutionID := ex.ID
+				if earlier != nil {
+					chargeExecutionID = earlier.ID
+				}
+				charge := db.BudgetCharge.Create().SetProjectID(1).SetRequestID(req.ID).SetKeyID(2).
+					SetExecutionID(chargeExecutionID).SetKeyAccountID(1).SetEstimate(10).
+					SetKeyVersions(map[budget.Period]int64{}).SetGroupVersions(map[budget.Period]int64{}).
+					SetStatus(status).SetCheckAfter(time.Now())
+				if !tc.missingReleaseTimestamp {
+					charge.SetReservationReleasedAt(time.Now())
+				}
+				charge.SaveX(ctx)
+			}
+			receipt, err := svc.GetBillingReceiptByCorrelationID(ctx, 2, tc.name)
+			require.NoError(t, err)
+			require.Equal(t, tc.confirmed, receipt.Confirmed)
+			require.NotNil(t, receipt.ResultExecutionID)
+			require.Equal(t, ex.ID, *receipt.ResultExecutionID)
+			require.Equal(t, "none", receipt.UsageSource)
+			require.Nil(t, receipt.Usage)
+			if tc.confirmed {
+				require.Equal(t, "failed", receipt.Status)
+			} else {
+				require.Equal(t, "in_progress", receipt.Status)
+			}
+		})
+	}
+}
+
 func TestBillingReceiptDistinguishesRejectionFromUnknownOutcome(t *testing.T) {
 	ctx, db, svc := setupBillingReceiptTestService(t)
 	req := db.Request.Create().SetProjectID(1).SetAPIKeyID(2).SetChannelID(3).

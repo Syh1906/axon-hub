@@ -451,7 +451,7 @@ func (l *responsesWebSocketLane) rejectParent(id string) {
 
 func (r *responsesWebSocketResponse) writeError(writer *responsesWebSocketWriter, failure *httpclient.Error) error {
 	r.lane.rejectContinuation(failure.StatusCode)
-	return writeResponsesWebSocketError(writer, failure, r.streamID)
+	return writeResponsesWebSocketFailure(writer, failure, r.streamID, true)
 }
 
 func (d *responsesWebSocketDispatcher) processMessage(lane *responsesWebSocketLane, frame responsesFrame, bodyRead time.Time) error {
@@ -500,7 +500,7 @@ func (d *responsesWebSocketDispatcher) processMessage(lane *responsesWebSocketLa
 		} else {
 			lane.rejectContinuation(httpErr.StatusCode)
 		}
-		return writeResponsesWebSocketError(d.writer, httpErr, streamID)
+		return writeResponsesWebSocketFailure(d.writer, httpErr, streamID, errors.Is(processErr, httpclient.ErrRequestMayHaveExecuted))
 	}
 
 	response := &responsesWebSocketResponse{dispatcher: d, lane: lane, streamID: streamID, cancel: cancel}
@@ -1036,7 +1036,7 @@ func writeResponsesWebSocketResult(
 }
 
 func transformResponsesWebSocketError(ctx context.Context, err error, transformError responsesWebSocketErrorFunc) *httpclient.Error {
-	if errors.Is(err, shared.ErrResponsesContinuationUnavailable) {
+	if errors.Is(err, shared.ErrResponsesContinuationUnavailable) && !errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
 		if recovery, ok := errors.AsType[*httpclient.Error](err); ok {
 			return recovery
 		}
@@ -1095,6 +1095,10 @@ func responsesWebSocketQueueLimitError() *httpclient.Error {
 }
 
 func writeResponsesWebSocketError(writer *responsesWebSocketWriter, httpErr *httpclient.Error, streamID string) error {
+	return writeResponsesWebSocketFailure(writer, httpErr, streamID, false)
+}
+
+func writeResponsesWebSocketFailure(writer *responsesWebSocketWriter, httpErr *httpclient.Error, streamID string, mayHaveExecuted bool) error {
 	status := http.StatusInternalServerError
 	if httpErr != nil && httpErr.StatusCode != 0 {
 		status = httpErr.StatusCode
@@ -1113,11 +1117,13 @@ func writeResponsesWebSocketError(writer *responsesWebSocketWriter, httpErr *htt
 		}
 	}
 
-	return writeResponsesWebSocketJSON(writer, responsesWebSocketEvent(streamID, gin.H{
-		"type":   "error",
-		"status": status,
-		"error":  detail,
-	}))
+	event := gin.H{"type": "error", "status": status, "error": detail}
+	if mayHaveExecuted && detail["code"] == "previous_response_not_found" {
+		// An outer gateway may see this as its first frame. Preserve ambiguity
+		// without forwarding the provider's private response or inventing usage.
+		event["response"] = nil
+	}
+	return writeResponsesWebSocketJSON(writer, responsesWebSocketEvent(streamID, event))
 }
 
 func responsesWebSocketEvent(streamID string, event gin.H) gin.H {

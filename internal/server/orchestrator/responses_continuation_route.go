@@ -306,6 +306,9 @@ func continuationRouteError(code, message string) error {
 }
 
 func invalidResponsesContinuation(err error) bool {
+	if errors.Is(err, shared.ErrResponsesContinuationUnavailable) {
+		return true
+	}
 	var responseErr *llm.ResponseError
 	var code, message string
 	if errors.As(err, &responseErr) {
@@ -316,8 +319,12 @@ func invalidResponsesContinuation(err error) bool {
 		if !errors.As(err, &rawErr) {
 			return false
 		}
-		code = gjson.GetBytes(rawErr.Body, "error.code").String()
-		message = gjson.GetBytes(rawErr.Body, "error.message").String()
+		detail := gjson.GetBytes(rawErr.Body, "error")
+		code = detail.Get("code").String()
+		message = detail.Get("message").String()
+	}
+	if code == "previous_response_not_found" {
+		return shared.IsResponsesRecoveryError(err)
 	}
 	if code == "invalid_encrypted_content" {
 		return true

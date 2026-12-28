@@ -12,6 +12,7 @@ import (
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/streams"
+	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
 const (
@@ -109,6 +110,21 @@ func shouldWrapPreReadStreamError(err error) bool {
 		!errors.Is(err, ErrEmptyResponse) &&
 		!errors.Is(err, context.Canceled) &&
 		!errors.Is(err, context.DeadlineExceeded)
+}
+
+// The first error snapshot precedes processRequest's deferred replay guard.
+// An auto-aggregated stream can also fail after a successful first read.
+func (p *pipeline) streamReadError(ctx context.Context, request *httpclient.Request, err error) error {
+	if _, _, mode, sent := request.TransportTrace.UploadedPayload(); sent && mode != "" {
+		err = afterUnsafeDispatch(err)
+	}
+	p.applyRawErrorResponseMiddlewares(ctx, err)
+	// Some providers attach the empty-output cause to a structured failure.
+	// Keep its origin for error masking, including failures after pre-read.
+	if _, structured := errors.AsType[*llm.ResponseError](err); structured {
+		return WrapUpstreamError(err)
+	}
+	return err
 }
 
 // preReadLlmStream reads the initial LLM stream events so the pipeline can
@@ -299,6 +315,10 @@ func (p *pipeline) stream(
 			return nil, err
 		}
 
+		if errors.Is(err, shared.ErrUpstreamContinuationRejected) {
+			return nil, WrapUpstreamError(err)
+		}
+
 		if httpErr, ok := errors.AsType[*httpclient.Error](err); ok {
 			return nil, WrapUpstreamError(p.Outbound.TransformError(ctx, httpErr))
 		}
@@ -333,6 +353,26 @@ func (p *pipeline) stream(
 				return event
 			},
 		))
+	}
+
+	preReadLlm := p.emptyResponseDetection || firstEventTimeout > 0 || p.hasStreamRetryBudget() || p.streamOutputCommit
+	var preReadErr error
+	if !preReadLlm {
+		_, _, payloadMode, uploaded := request.TransportTrace.UploadedPayload()
+		if uploaded && payloadMode == "delta" {
+			// A Responses converter may discard metadata and read another event.
+			// Delta recovery only inspects one raw event, then replays it through
+			// conversion and persistence exactly once. Even on failure, attach those
+			// wrappers below before closing so their attempt finalizers still run.
+			if outboundStream.Next() {
+				outboundStream = preserveStreamCapabilities(outboundStream, streams.PrependStream(outboundStream, outboundStream.Current()))
+			} else {
+				preReadErr = outboundStream.Err()
+				if preReadErr == nil {
+					preReadErr = llm.ErrStreamIncomplete
+				}
+			}
+		}
 	}
 
 	llmStream, err := p.Outbound.TransformStream(ctx, request, outboundStream)
@@ -375,23 +415,23 @@ func (p *pipeline) stream(
 
 	// Check stream start before the handler commits the response. This enforces
 	// first-event timeout, empty-response detection, and pre-content retry.
-	if p.emptyResponseDetection || firstEventTimeout > 0 || p.hasStreamRetryBudget() || p.streamOutputCommit {
-		rawLlmStream := llmStream
-
-		llmStream, err = p.preReadLlmStream(ctx, llmStream, firstEventGuard)
-		if err != nil {
-			rawLlmStream.Close()
-			err = firstEventGuard.finishBeforeFirstEvent(err)
-			p.applyRawErrorResponseMiddlewares(ctx, err)
-
-			if !shouldWrapPreReadStreamError(err) {
-				return nil, err
-			}
-
-			return nil, WrapUpstreamError(err)
+	if preReadLlm {
+		source := llmStream
+		llmStream, preReadErr = p.preReadLlmStream(ctx, source, firstEventGuard)
+		if preReadErr != nil {
+			source.Close()
 		}
-	} else if firstEventGuard != nil {
+	} else if preReadErr != nil {
+		llmStream.Close()
+	} else {
 		firstEventGuard.stop()
+	}
+	if preReadErr != nil {
+		err = p.streamReadError(ctx, request, firstEventGuard.finishBeforeFirstEvent(preReadErr))
+		if !shouldWrapPreReadStreamError(err) {
+			return nil, err
+		}
+		return nil, WrapUpstreamError(err)
 	}
 
 	firstEventRecorded := false

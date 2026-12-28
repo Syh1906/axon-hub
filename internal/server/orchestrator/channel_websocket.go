@@ -255,6 +255,12 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 		_, policy.HandshakeTimeout = service.WebSocketDecision(key)
 		return nil
 	}
+	if c := p.state.ResponsesContinuation; c != nil && c.recoveryOrigin != nil {
+		policy.SkipPrefixMatch = true
+		policy.VerifiedHTTP, policy.NativeOnly = httpClient, true
+		_, policy.HandshakeTimeout = service.WebSocketDecision(key)
+		return p.configureRestoredFallback(raw, *c.recoveryOrigin)
+	}
 	if httpClient {
 		switch mode {
 		case objects.ResponsesTransportPreferWS:
@@ -374,6 +380,10 @@ func (p *PersistentOutboundTransformer) restoreWebSocketContinuation(ctx context
 	if err := p.restoreNativeContinuation(ctx, raw); err != nil {
 		return err
 	}
+	return p.configureRestoredFallback(raw, p.state.ResponsesContinuation.owner.Origin)
+}
+
+func (p *PersistentOutboundTransformer) configureRestoredFallback(raw *httpclient.Request, owner shared.ResponsesOrigin) error {
 	policy := raw.ResponsesWebSocket
 	if policy.HTTPDisabled {
 		return nil
@@ -388,7 +398,6 @@ func (p *PersistentOutboundTransformer) restoreWebSocketContinuation(ctx context
 	} else if !ch.WebSocketHTTPAllowed(entries, p.GetRequestedModel()) {
 		return nil
 	}
-	owner := p.state.ResponsesContinuation.owner.Origin
 	if owner.ChannelID != ch.ID || owner.Endpoint != raw.URL || owner.Auth == "" ||
 		owner.Model != gjson.GetBytes(raw.Body, "model").String() {
 		return nil

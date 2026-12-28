@@ -14,6 +14,7 @@ import (
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
 	"github.com/looplj/axonhub/llm/streams"
+	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
 const errorMatchBodyLimit = 8 * 1024
@@ -106,7 +107,10 @@ func (m *performanceRecording) OnOutboundLlmResponse(ctx context.Context, respon
 		m.outbound.state.attemptClock.FirstContent()
 	}
 	if m.outbound.state.ResponseTerminalError != nil {
-		m.OnOutboundRawError(ctx, m.outbound.state.ResponseTerminalError)
+		// A WS terminal aggregated into HTTP 200 bypasses the raw error middleware.
+		if !shared.IsResponsesRecoveryError(m.outbound.state.ResponseTerminalError) {
+			m.OnOutboundRawError(ctx, m.outbound.state.ResponseTerminalError)
+		}
 	} else {
 		if response != nil && response.Usage != nil {
 			if tokenCount := response.Usage.GetCompletionTokens(); tokenCount != nil && *tokenCount > 0 {

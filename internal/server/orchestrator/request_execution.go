@@ -25,6 +25,7 @@ import (
 	"github.com/looplj/axonhub/llm/modelname"
 	"github.com/looplj/axonhub/llm/pipeline"
 	"github.com/looplj/axonhub/llm/streams"
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
@@ -383,7 +384,17 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawResponse(ctx context.Co
 			if state.ResponseTerminalError != nil && upstreamHistoryRejected(state.ResponseTerminalError) {
 				recordRejectedHistory(state.RequestExec)
 			}
-			if err := state.RequestService.SetExecutionUpstreamStatus(ctx, state.RequestExec.ID, response.StatusCode); err != nil {
+			// A WS aggregate uses an internal 200 to carry its response object.
+			// It did not receive an HTTP response to the business frame.
+			var wsMode string
+			if response.Request != nil {
+				_, _, wsMode, _ = response.Request.TransportTrace.UploadedPayload()
+			}
+			if wsMode != "" {
+				if state.ResponseTerminalError != nil {
+					state.ResponseTerminalError = errors.Join(state.ResponseTerminalError, responses.ErrWebSocketErrorFrame, httpclient.ErrRequestMayHaveExecuted)
+				}
+			} else if err := state.RequestService.SetExecutionUpstreamStatus(ctx, state.RequestExec.ID, response.StatusCode); err != nil {
 				log.Warn(ctx, "Failed to persist upstream response status", log.Cause(err))
 			}
 		}
@@ -529,14 +540,21 @@ func extractExecutionErrorInfo(err error, secret string) *biz.ExecutionErrorInfo
 	}
 	if errors.Is(err, shared.ErrResponsesContinuationUnavailable) || errors.Is(err, httpclient.ErrContinuationUnavailable) {
 		failure.Code, failure.Type = "previous_response_not_found", "invalid_request_error"
-		if failure.MayHaveExecuted {
+		if errors.Is(err, shared.ErrUpstreamContinuationRejected) || failure.MayHaveExecuted {
 			failure.Source = "upstream_stream"
 		}
 		return info
 	}
 	if httpErr, ok := xerrors.As[*httpclient.Error](err); ok {
-		info.StatusCode = &httpErr.StatusCode
-		failure.Source = "upstream_http"
+		if errors.Is(err, responses.ErrWebSocketErrorFrame) {
+			failure.Source = "upstream_stream"
+			if !failure.MayHaveExecuted && biz.BillingRequestRejected(httpErr.StatusCode) {
+				failure.WebSocketRejectionStatus = httpErr.StatusCode
+			}
+		} else {
+			info.StatusCode = &httpErr.StatusCode
+			failure.Source = "upstream_http"
+		}
 		failure.Body, failure.BodyTruncated = sanitizedDiagnosticBody(httpErr.Body, secret)
 		for _, path := range []string{"error.code", "errors.0.code", "code"} {
 			if code := gjson.GetBytes(httpErr.Body, path); code.Exists() {
@@ -555,6 +573,9 @@ func extractExecutionErrorInfo(err error, secret string) *biz.ExecutionErrorInfo
 			info.StatusCode = &respErr.StatusCode
 		}
 		failure.Source = "structured_error"
+		if errors.Is(err, responses.ErrWebSocketErrorFrame) || failure.MayHaveExecuted && respErr.Detail.Code == "previous_response_not_found" {
+			failure.Source = "upstream_stream"
+		}
 		failure.Code = sanitizeDiagnosticText(respErr.Detail.Code, secret)
 		failure.Type = sanitizeDiagnosticText(respErr.Detail.Type, secret)
 		if respErr.Detail.Code == ErrCodeUpstreamStreamInterrupted {

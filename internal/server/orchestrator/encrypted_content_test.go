@@ -53,7 +53,7 @@ func TestEncryptedContentFailedStreamUsesBadRequest(t *testing.T) {
 	require.Equal(t, "invalid_encrypted_content", gjson.GetBytes(wire.Body, "error.code").String())
 	require.Equal(t, "input", gjson.GetBytes(wire.Body, "error.param").String())
 	require.Equal(t, biz.HealthGateOutcomeNeutral, classifyHealthGateOutcome(t.Context(), err))
-	ordinary := responseStatusError("failed", llm.ErrorDetail{Code: "server_error", Message: "temporary provider error"})
+	ordinary := nonStreamingResponseError(llm.APIFormatOpenAIResponse, []byte(`{"status":"failed","error":{"code":"server_error","message":"temporary provider error"}}`))
 	require.Equal(t, http.StatusBadGateway, ExtractStatusCodeFromError(ordinary))
 	require.Equal(t, biz.HealthGateOutcomeFailure, classifyHealthGateOutcome(t.Context(), ordinary))
 }

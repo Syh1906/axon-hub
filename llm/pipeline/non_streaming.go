@@ -10,6 +10,7 @@ import (
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/streams"
+	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
 // Process executes the non-streaming LLM pipeline
@@ -32,6 +33,10 @@ func (p *pipeline) notStream(
 		err = requestTimeoutCause(ctx, err)
 		// Apply error response middlewares
 		p.applyRawErrorResponseMiddlewares(ctx, err)
+
+		if errors.Is(err, shared.ErrUpstreamContinuationRejected) {
+			return nil, WrapUpstreamError(err)
+		}
 
 		if httpErr, ok := errors.AsType[*httpclient.Error](err); ok {
 			return nil, WrapUpstreamError(p.Outbound.TransformError(ctx, httpErr))
@@ -74,7 +79,9 @@ func (p *pipeline) notStream(
 			return nil, nil
 		}
 	}
-	if p.emptyResponseDetection && !hasResponseContent(llmResp) {
+	// An explicit failed terminal is the result, not a missing response.
+	if p.emptyResponseDetection && !hasResponseContent(llmResp) &&
+		(llmResp == nil || llmResp.Error == nil || llmResp.Error.Detail.Code != "previous_response_not_found") {
 		p.applyRawErrorResponseMiddlewares(ctx, ErrEmptyResponse)
 
 		return nil, ErrEmptyResponse
@@ -126,24 +133,20 @@ func (p *pipeline) autoAggregateStream(
 	}
 
 	if err := inboundStream.Err(); err != nil {
-		p.applyRawErrorResponseMiddlewares(ctx, err)
-		return nil, err
+		return nil, p.streamReadError(ctx, request, err)
 	}
 
 	if len(chunks) == 0 {
-		p.applyRawErrorResponseMiddlewares(ctx, ErrEmptyStreamChunks)
-		return nil, ErrEmptyStreamChunks
+		return nil, p.streamReadError(ctx, request, ErrEmptyStreamChunks)
 	}
 
 	body, _, err := p.Inbound.AggregateStreamChunks(ctx, chunks)
 	if err != nil {
-		p.applyRawErrorResponseMiddlewares(ctx, err)
-		return nil, err
+		return nil, p.streamReadError(ctx, request, err)
 	}
 
 	if len(body) == 0 {
-		p.applyRawErrorResponseMiddlewares(ctx, ErrEmptyAggregatedBody)
-		return nil, ErrEmptyAggregatedBody
+		return nil, p.streamReadError(ctx, request, ErrEmptyAggregatedBody)
 	}
 
 	responseHeaders := http.Header{
@@ -169,7 +172,7 @@ func (p *pipeline) autoAggregateStream(
 
 	resp, err = p.applyInboundRawResponseMiddlewares(ctx, resp)
 	if err != nil {
-		p.applyRawErrorResponseMiddlewares(ctx, err)
+		err = p.streamReadError(ctx, request, err)
 		return nil, fmt.Errorf("failed to apply inbound raw response middlewares: %w", err)
 	}
 	resp.Headers = httpclient.MergeForwardResponseHeaders(resp.Headers, responseHeaders)

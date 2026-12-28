@@ -9,6 +9,7 @@ import (
 
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
+	"github.com/looplj/axonhub/llm/streams"
 	"github.com/looplj/axonhub/llm/transformer"
 	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 )
@@ -45,6 +46,33 @@ func TestResponsesTransportConversionPreservesItems(t *testing.T) {
 				parsed, err := outbound.TransformResponse(context.Background(), &httpclient.Response{StatusCode: 200, Body: responseBody})
 				require.NoError(t, err)
 				require.Equal(t, "resp_provider", parsed.ID)
+			})
+		}
+	}
+}
+
+func TestResponsesTransportConversionPreservesUnassignedHistoryFailure(t *testing.T) {
+	const refusal = `{"status":"failed","error":{"type":"invalid_request_error","code":"previous_response_not_found","message":"provider context missing"},"output":[],"future_failure":{"preserved":true}}`
+	body, err := responses.AggregateStream(t.Context(), streams.SliceStream([]*httpclient.StreamEvent{{Type: "response.failed", Data: []byte(`{"type":"response.failed","response":` + refusal + `}`)}}))
+	require.NoError(t, err)
+	for _, source := range []llm.APIFormat{llm.APIFormatOpenAIResponse, llm.APIFormatOpenAIResponseWebSocket} {
+		for _, target := range []llm.APIFormat{llm.APIFormatOpenAIResponse, llm.APIFormatOpenAIResponseWebSocket} {
+			t.Run(source.String()+" to "+target.String(), func(t *testing.T) {
+				converted, err := responses.AdaptResponseBody(body, source, target)
+				require.NoError(t, err)
+				require.Equal(t, body, converted)
+				converted, err = responses.AdaptResponseBody([]byte(refusal), source, target)
+				require.NoError(t, err)
+				require.Equal(t, refusal, string(converted), "unknown failure fields must survive adaptation")
+				for _, invalid := range []string{
+					`{"status":"completed","output":[]}`,
+					`{"status":"completed","error":{"code":"previous_response_not_found"}}`,
+					`{"status":"failed","error":{"code":"server_error"}}`,
+					`{"status":"failed"}`,
+				} {
+					_, err := responses.AdaptResponseBody([]byte(invalid), source, target)
+					require.ErrorIs(t, err, transformer.ErrInvalidResponse)
+				}
 			})
 		}
 	}

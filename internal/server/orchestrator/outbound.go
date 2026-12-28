@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/samber/lo"
-	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
@@ -149,7 +148,8 @@ func (ts *OutboundPersistentStream) consumeTailEvent(event *httpclient.StreamEve
 	if ts.terminalState == streamTerminalNone && ts.terminalTracker.Observe(event) {
 		ts.terminalState = ts.terminalTracker.TerminalState()
 		ts.state.OutboundStreamTerminal = ts.terminalState
-		if ts.terminalState != streamTerminalCompleted && isResponsesFormat(ts.apiFormat) && responsesEventRejectedHistory(event, streamTerminalError(event)) {
+		ts.state.observeStreamTerminal(event)
+		if ts.terminalState != streamTerminalCompleted && isResponsesFormat(ts.apiFormat) && upstreamHistoryRejected(ts.state.StreamTerminalError) {
 			recordRejectedHistory(ts.requestExec)
 		}
 		ts.outcome.observeTerminalEvent(ts.terminalState, event)
@@ -224,12 +224,13 @@ func (ts *OutboundPersistentStream) Current() *httpclient.StreamEvent {
 				ts.state.OutboundStreamTerminal = ts.terminalState
 				if ts.terminalState != streamTerminalCompleted {
 					ts.terminalError = streamTerminalErrorMessage(event, ts.terminalState)
-					if isResponsesFormat(ts.apiFormat) && responsesEventRejectedHistory(event, ts.state.StreamTerminalError) {
-						recordRejectedHistory(ts.requestExec)
-					}
 				}
 				ts.outcome.observeTerminalEvent(ts.terminalState, event)
-				ts.markPerformanceTerminal(ts.terminalState, ts.terminalError)
+				if ts.terminalState != streamTerminalCompleted && isResponsesFormat(ts.apiFormat) && upstreamHistoryRejected(ts.state.StreamTerminalError) {
+					recordRejectedHistory(ts.requestExec)
+				} else {
+					ts.markPerformanceTerminal(ts.terminalState, ts.terminalError)
+				}
 				if isNonChoiceTerminalEvent(event) {
 					ts.sourceEnd = llm.SourceEndSemantic
 				}
@@ -300,18 +301,6 @@ func (ts *OutboundPersistentStream) closeSource() error {
 		ts.sourceCloseErr = ts.stream.Close()
 	})
 	return ts.sourceCloseErr
-}
-
-func responsesEventRejectedHistory(event *httpclient.StreamEvent, terminalErr error) bool {
-	if upstreamHistoryRejected(terminalErr) {
-		return true
-	}
-	// SSE may omit the event line; the Responses type then lives only in data.
-	if event.Type != "error" && gjson.GetBytes(event.Data, "type").Str != "error" {
-		return false
-	}
-	return gjson.GetBytes(event.Data, "error.code").Str == "previous_response_not_found" ||
-		gjson.GetBytes(event.Data, "code").Str == "previous_response_not_found"
 }
 
 func recordRejectedHistory(execution *ent.RequestExecution) {
@@ -570,14 +559,17 @@ func (ts *OutboundPersistentStream) persistAggregatedResponse(ctx context.Contex
 	costState.RequestExec = ts.requestExec
 	costState.RawProviderRequest = ts.rawProviderRequest
 	captureImageCostEvidence(ctx, &costState, responseBody)
-	if usage := meta.Usage; usage != nil && accountingMayBeFinal(ts.apiFormat, meta, sourceEnd) || biz.NeedsUsageLogWithoutTokens(ts.requestExec.CostSnapshot) {
-		err := ts.saveStreamUsage(ctx, usage)
+	// A failed continuation without final usage is not proof of a billable
+	// invocation, even on flat-fee channels. Keep it pending reconciliation.
+	finalUsage := meta.Usage != nil && accountingMayBeFinal(ts.apiFormat, meta, sourceEnd)
+	if finalUsage || biz.NeedsUsageLogWithoutTokens(ts.requestExec.CostSnapshot) && !failedContinuation(ts.state.StreamTerminalError) {
+		err := ts.saveStreamUsage(ctx, meta.Usage)
 		if err != nil {
 			log.Warn(ctx, "Failed to create usage log from request", log.Cause(err))
 			ts.persistenceErr = errors.Join(ts.persistenceErr, err)
 		}
 	}
-	if meta.Usage == nil || !accountingMayBeFinal(ts.apiFormat, meta, sourceEnd) {
+	if !finalUsage {
 		log.Warn(ctx, "Authoritative usage unavailable",
 			log.Int("execution_id", ts.requestExec.ID), log.String("reason", accountingUnavailableReason(meta, sourceEnd)))
 	}
@@ -602,17 +594,19 @@ func (ts *OutboundPersistentStream) persistAggregatedResponse(ctx context.Contex
 		}
 		ts.state.routeCompletion = completion
 	}
-	err := ts.RequestService.UpdateRequestExecutionFinalized(
-		ctx,
-		ts.requestExec,
-		status,
-		ts.terminalError,
-		meta.ID,
-		responseBody,
-		metrics,
-		ts.upstreamModelID,
-		ts.responseHeaders(), ts.responseChunks...,
-	)
+	var err error
+	if status == requestexecution.StatusFailed && failedContinuation(ts.state.StreamTerminalError) {
+		// An actual terminal event is never the WS reader's pre-execution
+		// refusal. Raw pass-through can finish without an error callback.
+		failure := errors.Join(ts.state.StreamTerminalError, httpclient.ErrRequestMayHaveExecuted)
+		err = persistRequestExecutionFailure(ctx, ts.RequestService, ts.requestExec, failure, metrics,
+			&httpclient.Response{Body: responseBody}, ts.upstreamModelID, ts.responseHeaders(), ts.responseChunks...)
+	} else {
+		err = ts.RequestService.UpdateRequestExecutionFinalized(
+			ctx, ts.requestExec, status, ts.terminalError, meta.ID, responseBody,
+			metrics, ts.upstreamModelID, ts.responseHeaders(), ts.responseChunks...,
+		)
+	}
 	if err != nil {
 		ts.persistenceErr = errors.Join(ts.persistenceErr, err)
 		log.Warn(
@@ -845,9 +839,11 @@ func (p *PersistentOutboundTransformer) TransformRequest(ctx context.Context, ll
 	ctx = contexts.WithChannelAPIKey(ctx, "")
 	p.state.OutboundStreamTerminal = streamTerminalNone
 	p.state.CleanEOFCompletionEvidence = false
-	p.refreshCandidateAPIFormat(ctx, candidate, p.state.CurrentModelIndex, llmRequest)
-
-	p.selectHTTPResponsesTransport(ctx, candidate, entry, llmRequest)
+	recovering := p.state.ResponsesContinuation != nil && p.state.ResponsesContinuation.recoveryOrigin != nil
+	if !recovering {
+		p.refreshCandidateAPIFormat(ctx, candidate, p.state.CurrentModelIndex, llmRequest)
+		p.selectHTTPResponsesTransport(ctx, candidate, entry, llmRequest)
+	}
 	p.wrapped = selectOutboundForCandidate(candidate)
 
 	log.Debug(ctx, "using candidate",
@@ -931,7 +927,7 @@ func (p *PersistentOutboundTransformer) TransformRequest(ctx context.Context, ll
 		}
 	}
 
-	if (p.addressIndex > 0 || candidate.continuationBound) && p.addressAPIKey != "" {
+	if (recovering || p.addressIndex > 0 || candidate.continuationBound) && p.addressAPIKey != "" {
 		ctx = biz.WithFixedChannelAPIKey(ctx, p.addressAPIKey)
 	}
 	if candidate.continuationKeyRef != "" || candidate.continuationKeyHint != "" {

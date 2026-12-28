@@ -3,11 +3,13 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"net/http"
 
 	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 )
 
 // responseStatusCanceledAlternate preserves an accepted provider wire value.
@@ -20,13 +22,42 @@ func (s *PersistenceState) observeStreamTerminal(event *httpclient.StreamEvent) 
 	}
 }
 
+// A conflicting provider status can count against channel health, but it
+// still cannot prove a billable invocation in the absence of final usage.
+func failedContinuation(err error) bool {
+	failure, ok := errors.AsType[*llm.ResponseError](err)
+	return ok && failure.Detail.Code == "previous_response_not_found"
+}
+
+func ambiguousContinuationFailure() error {
+	return &llm.ResponseError{StatusCode: http.StatusBadGateway, Detail: llm.ErrorDetail{
+		Code: "previous_response_not_found", Type: "upstream_response_error", Message: "Ambiguous upstream continuation failure",
+	}}
+}
+
 func streamTerminalError(event *httpclient.StreamEvent) error {
 	if event == nil {
 		return nil
 	}
 	kind := event.Type
-	if kind == "" {
+	if kind == "" || kind == "message" {
 		kind = gjson.GetBytes(event.Data, "type").String()
+	}
+	if kind == "error" {
+		if responses.AmbiguousContinuationError(event.Data) {
+			return ambiguousContinuationFailure()
+		}
+		detail := gjson.GetBytes(event.Data, "error")
+		if detail.Get("code").Str != "previous_response_not_found" && gjson.GetBytes(event.Data, "code").Str != "previous_response_not_found" {
+			return nil
+		}
+		message := detail.Get("message").String()
+		if message == "" {
+			message = gjson.GetBytes(event.Data, "message").String()
+		}
+		return responseStatusError("failed", llm.ErrorDetail{
+			Code: "previous_response_not_found", Message: message, Type: detail.Get("type").String(), Param: detail.Get("param").String(),
+		}, event.Data, detail)
 	}
 	status := gjson.GetBytes(event.Data, "response.status").String()
 	if status == "" {
@@ -50,13 +81,19 @@ func streamTerminalError(event *httpclient.StreamEvent) error {
 			}
 		}
 	}
-	message := gjson.GetBytes(event.Data, "response.error.message").String()
+	if status == "" || status == "completed" || status == "in_progress" {
+		return nil
+	}
+	if status == "failed" && responses.AmbiguousContinuationError(event.Data) {
+		return ambiguousContinuationFailure()
+	}
+	detail := gjson.GetBytes(event.Data, "response.error")
 	return responseStatusError(status, llm.ErrorDetail{
-		Message: message,
-		Code:    gjson.GetBytes(event.Data, "response.error.code").String(),
-		Type:    gjson.GetBytes(event.Data, "response.error.type").String(),
-		Param:   gjson.GetBytes(event.Data, "response.error.param").String(),
-	})
+		Message: detail.Get("message").String(),
+		Code:    detail.Get("code").String(),
+		Type:    detail.Get("type").String(),
+		Param:   detail.Get("param").String(),
+	}, event.Data, detail)
 }
 
 // Read provider status before protocol conversion can replace it with a tool-call
@@ -65,15 +102,20 @@ func nonStreamingResponseError(format llm.APIFormat, body []byte) error {
 	if !isResponsesFormat(format) {
 		return nil
 	}
-	return responseStatusError(gjson.GetBytes(body, "status").String(), llm.ErrorDetail{
-		Message: gjson.GetBytes(body, "error.message").String(),
-		Code:    gjson.GetBytes(body, "error.code").String(),
-		Type:    gjson.GetBytes(body, "error.type").String(),
-		Param:   gjson.GetBytes(body, "error.param").String(),
-	})
+	status := gjson.GetBytes(body, "status").String()
+	if status != "failed" && status != "incomplete" && status != "canceled" && status != responseStatusCanceledAlternate {
+		return nil
+	}
+	detail := gjson.GetBytes(body, "error")
+	return responseStatusError(status, llm.ErrorDetail{
+		Message: detail.Get("message").String(),
+		Code:    detail.Get("code").String(),
+		Type:    detail.Get("type").String(),
+		Param:   detail.Get("param").String(),
+	}, nil, detail)
 }
 
-func responseStatusError(status string, detail llm.ErrorDetail) error {
+func responseStatusError(status string, detail llm.ErrorDetail, event []byte, rawError gjson.Result) error {
 	if status != "failed" && status != "incomplete" && status != "canceled" && status != responseStatusCanceledAlternate {
 		return nil
 	}
@@ -86,10 +128,11 @@ func responseStatusError(status string, detail llm.ErrorDetail) error {
 	if detail.Type == "" {
 		detail.Type = "upstream_response_error"
 	}
-	err := &llm.ResponseError{StatusCode: 502, Detail: detail}
-	if detail.Code == "invalid_encrypted_content" {
-		err.StatusCode = 400
+	statusCode := http.StatusBadGateway
+	if detail.Code == "invalid_encrypted_content" || detail.Code == "previous_response_not_found" {
+		statusCode = http.StatusBadRequest
 	}
+	err := &llm.ResponseError{StatusCode: responses.ErrorStatus(statusCode, event, rawError), Detail: detail}
 	if status == "canceled" || status == responseStatusCanceledAlternate {
 		return errors.Join(context.Canceled, err)
 	}

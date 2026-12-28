@@ -50,25 +50,49 @@ var errChannelUnavailableForRetry = errors.New("current channel is no longer ava
 //     Ollama deployments) — leaves the candidate untouched and keeps retry
 //     behavior identical to upstream.
 func (p *PersistentOutboundTransformer) refreshChannelBeforeRetry(ctx context.Context) error {
+	replace, err := p.checkRetryChannel(ctx)
+	if err != nil || !replace {
+		return err
+	}
+	candidate := p.state.CurrentCandidate
+	fresh, err := p.state.ChannelService.GetChannel(ctx, candidate.Channel.ID)
+	if err != nil || fresh == nil {
+		return errChannelUnavailableForRetry
+	}
+
+	previous := candidate.Channel
+	candidate.Channel = fresh
+	rebuilt := selectOutboundForCandidate(candidate)
+	if rebuilt == nil {
+		candidate.Channel = previous
+		return errChannelUnavailableForRetry
+	}
+	p.wrapped = rebuilt
+	return nil
+}
+
+// checkRetryChannel reports whether a retry would require a different credential
+// without modifying the candidate that owns the failed execution.
+func (p *PersistentOutboundTransformer) checkRetryChannel(ctx context.Context) (replace bool, err error) {
 	if p == nil || p.state == nil {
-		return nil
+		return false, nil
 	}
 
 	candidate := p.state.CurrentCandidate
 	if candidate == nil || candidate.Channel == nil || p.state.ChannelService == nil {
-		return nil
+		return false, nil
 	}
 
 	// Only a channel that was in service when this candidate was selected can
 	// have left it. A pinned channel that is not enabled is not "leaving"
 	// anything, so the guard stays silent and the retry behaves as upstream.
 	if candidate.Channel.Status != channel.StatusEnabled {
-		return nil
+		return false, nil
 	}
 
 	client := ent.FromContext(ctx)
 	if client == nil {
-		return nil
+		return false, nil
 	}
 
 	entity, err := client.Channel.Get(ctx, candidate.Channel.ID)
@@ -76,16 +100,16 @@ func (p *PersistentOutboundTransformer) refreshChannelBeforeRetry(ctx context.Co
 		// A soft-deleted channel is filtered out of the normal query, so a
 		// not-found is a confirmed removal: the channel cannot serve anymore.
 		if ent.IsNotFound(err) {
-			return errChannelUnavailableForRetry
+			return false, errChannelUnavailableForRetry
 		}
 
 		// Transient lookup failure (permission denied, database hiccup): a degraded
 		// read must never cancel an otherwise legitimate retry.
-		return nil
+		return false, nil
 	}
 
 	if entity.Status != channel.StatusEnabled {
-		return errChannelUnavailableForRetry
+		return false, errChannelUnavailableForRetry
 	}
 
 	// A channel that authenticates without any credential has nothing to refresh.
@@ -100,7 +124,7 @@ func (p *PersistentOutboundTransformer) refreshChannelBeforeRetry(ctx context.Co
 	// would mark a perfectly healthy channel as unavailable and drop its remaining
 	// retries.
 	if len(candidate.Channel.Credentials.GetAllCredentialRefs()) == 0 {
-		return nil
+		return false, nil
 	}
 
 	// Identify the credential this attempt authenticated with. OAuth channels are
@@ -109,7 +133,7 @@ func (p *PersistentOutboundTransformer) refreshChannelBeforeRetry(ctx context.Co
 	// none and has nothing to refresh.
 	currentRef := currentRetryCredentialRef(ctx, p)
 	if currentRef == "" {
-		return nil
+		return false, nil
 	}
 
 	// Compare against the credential references the channel can be disabled on,
@@ -118,7 +142,7 @@ func (p *PersistentOutboundTransformer) refreshChannelBeforeRetry(ctx context.Co
 	// single reference here — keeps retrying untouched.
 	enabledRefs := entity.Credentials.GetEnabledCredentialRefs(entity.DisabledAPIKeys)
 	if slices.Contains(enabledRefs, currentRef) {
-		return nil
+		return false, nil
 	}
 
 	if len(enabledRefs) == 0 {
@@ -126,38 +150,9 @@ func (p *PersistentOutboundTransformer) refreshChannelBeforeRetry(ctx context.Co
 		// usable credential left — its credentials were replaced while the request
 		// was in flight, for example. Continuing would keep sending a credential the
 		// channel no longer accepts, so give up on this candidate.
-		return errChannelUnavailableForRetry
+		return false, errChannelUnavailableForRetry
 	}
-
-	fresh, err := p.state.ChannelService.GetChannel(ctx, entity.ID)
-	if err != nil || fresh == nil {
-		// The refresh was required because the credential this attempt used is
-		// gone, and the refreshed snapshot is the only way this candidate can
-		// authenticate with an enabled one. Without it, retrying would send that
-		// credential again, so stop the retry for this candidate instead of
-		// spending the remaining same-channel budget on a request that cannot
-		// succeed. The pipeline switches to the next candidate, or ends the
-		// request when there is none.
-		return errChannelUnavailableForRetry
-	}
-
-	previous := candidate.Channel
-	candidate.Channel = fresh
-
-	rebuilt := selectOutboundForCandidate(candidate)
-	if rebuilt == nil {
-		// The refreshed channel offers no transformer for this protocol, so the
-		// pinned candidate — and the credential it carries — is still the only one
-		// available. Restore the candidate and stop retrying it for the same
-		// reason as above.
-		candidate.Channel = previous
-
-		return errChannelUnavailableForRetry
-	}
-
-	p.wrapped = rebuilt
-
-	return nil
+	return true, nil
 }
 
 // currentRetryCredentialRef returns the credential identifier the current attempt

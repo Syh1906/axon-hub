@@ -847,7 +847,10 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 			if streamEvent.Response.Usage != nil {
 				s.enqueue(&llm.Response{Object: "chat.completion.chunk", ID: s.state.responseID, Model: s.state.responseModel, Created: s.state.created, Choices: []llm.Choice{}, Usage: streamEvent.Response.Usage.ToUsage()})
 			}
-			return responseFailedError(streamEvent)
+			failure := failedResponseError(streamEvent.Response, event.Data, gjson.GetBytes(event.Data, "response.error"))
+			failure.SuppressStatusText = true
+			failure.Cause = llm.ErrEmptyResponse
+			return failure
 		}
 		completed := (streamEvent.Type == StreamEventTypeResponseCompleted || streamEvent.Type == "response.done") && (streamEvent.Response == nil || streamEvent.Response.Status == nil || *streamEvent.Response.Status == "completed")
 		if completed {
@@ -907,7 +910,7 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 			}
 		case "failed":
 			finishReason = "error"
-			resp.Error = failedResponseError(streamEvent.Response)
+			resp.Error = failedResponseError(streamEvent.Response, event.Data, gjson.GetBytes(event.Data, "response.error"))
 		case "cancelled", "canceled":
 			finishReason = "cancelled"
 		}
@@ -1056,7 +1059,7 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 			}
 		}
 		return &llm.ResponseError{
-			StatusCode: streamEvent.Status,
+			StatusCode: ErrorStatus(0, event.Data, gjson.GetBytes(event.Data, "error")),
 			Detail:     detail,
 		}
 
@@ -1128,33 +1131,6 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 	}
 
 	return nil
-}
-
-func responseFailedError(streamEvent StreamEvent) *llm.ResponseError {
-	detail := llm.ErrorDetail{}
-	if streamEvent.Response != nil && streamEvent.Response.Error != nil {
-		detail = llm.ErrorDetail{
-			Code:    streamEvent.Response.Error.Code,
-			Message: streamEvent.Response.Error.Message,
-			Type:    streamEvent.Response.Error.Type,
-			Param:   streamEvent.Response.Error.Param,
-		}
-	}
-
-	return &llm.ResponseError{
-		StatusCode:         failedResponseStatus(streamEvent.Status),
-		Detail:             detail,
-		SuppressStatusText: true,
-		Cause:              llm.ErrEmptyResponse,
-	}
-}
-
-func failedResponseStatus(status int) int {
-	if status >= http.StatusBadRequest && status < 600 {
-		return status
-	}
-
-	return http.StatusBadGateway
 }
 
 func (s *responsesOutboundStream) reconcileCustomToolCallInput(resp *llm.Response, callID, finalInput string) (bool, error) {

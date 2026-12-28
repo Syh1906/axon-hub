@@ -1178,6 +1178,10 @@ type Error struct {
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
 	Param   string `json:"param,omitempty"`
+	// Compatible providers attach HTTP-like status details to response errors.
+	// Raw values preserve permissive decoding; the failure boundary validates them.
+	Status     json.RawMessage `json:"status,omitempty"`
+	StatusCode json.RawMessage `json:"status_code,omitempty"`
 }
 
 type rawJSONSchema struct {

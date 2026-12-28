@@ -13,24 +13,31 @@ import (
 
 var ErrResponsesContinuationUnavailable = errors.New("Responses continuation unavailable")
 
+// ErrUpstreamContinuationRejected is reserved for a WS delta explicitly
+// refused before generation. Other errors with the same public 400 code
+// do not carry this identity.
+var ErrUpstreamContinuationRejected = errors.New("upstream Responses continuation rejected")
+
 func IsResponsesRecoveryError(err error) bool {
-	if errors.Is(err, ErrResponsesContinuationUnavailable) {
-		return true
-	}
 	var response *llm.ResponseError
-	if errors.As(err, &response) {
-		return response.Detail.Code == "previous_response_not_found"
-	}
 	var wire *httpclient.Error
-	if errors.As(err, &wire) {
-		var body struct {
-			Error struct {
-				Code string `json:"code"`
-			} `json:"error"`
+	if errors.As(err, &response) {
+		wire = response.RawUpstream
+		if wire == nil && !errors.As(response.Cause, &wire) {
+			return (response.StatusCode == 0 || response.StatusCode == http.StatusBadRequest) && response.Detail.Code == "previous_response_not_found"
 		}
-		return json.Unmarshal(wire.Body, &body) == nil && body.Error.Code == "previous_response_not_found"
+	} else if !errors.As(err, &wire) {
+		return errors.Is(err, ErrResponsesContinuationUnavailable)
 	}
-	return false
+	if wire.StatusCode != 0 && wire.StatusCode != http.StatusBadRequest {
+		return false
+	}
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(wire.Body, &body) == nil && body.Error.Code == "previous_response_not_found"
 }
 
 func ResponsesRecoveryError() error {

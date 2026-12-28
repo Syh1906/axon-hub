@@ -189,81 +189,71 @@ func aggregateStream(ctx context.Context, stream streams.Stream[*httpclient.Stre
 	return body, err
 }
 
+// ErrWebSocketErrorFrame distinguishes a protocol error frame from an HTTP
+// handshake rejection without losing the upstream status or response detail.
+var ErrWebSocketErrorFrame = errors.New("websocket error frame")
+
 // TopLevelWebSocketError returns an error when collected WebSocket stream events contain a top-level protocol error.
 func TopLevelWebSocketError(chunks []*httpclient.StreamEvent) error {
 	for _, chunk := range chunks {
-		if chunk == nil || chunk.Type != string(StreamEventTypeError) {
-			continue
+		if chunk != nil && chunk.Type == string(StreamEventTypeError) {
+			return topLevelWebSocketError(chunk.Data, inspectWebSocketErrorFrame(chunk.Data))
 		}
-
-		var event struct {
-			Status  int             `json:"status"`
-			Code    string          `json:"code"`
-			Message string          `json:"message"`
-			Param   string          `json:"param"`
-			Error   json.RawMessage `json:"error"`
-		}
-		if err := json.Unmarshal(chunk.Data, &event); err != nil {
-			return fmt.Errorf("websocket error event")
-		}
-		if event.Status >= http.StatusBadRequest && event.Status <= 599 {
-			detail := map[string]any{}
-			if event.Message != "" {
-				detail["message"] = event.Message
-			}
-			if event.Code != "" {
-				detail["type"] = event.Code
-				detail["code"] = event.Code
-			}
-			if event.Param != "" {
-				detail["param"] = event.Param
-			}
-			if len(event.Error) > 0 && string(event.Error) != "null" {
-				var nested map[string]any
-				if err := json.Unmarshal(event.Error, &nested); err != nil {
-					return fmt.Errorf("failed to decode websocket error detail: %w", err)
-				}
-				for key, value := range nested {
-					if value == nil {
-						continue
-					}
-					if text, ok := value.(string); ok && text == "" {
-						continue
-					}
-					detail[key] = value
-				}
-			}
-			body, err := json.Marshal(struct {
-				Error map[string]any `json:"error"`
-			}{Error: detail})
-			if err != nil {
-				return fmt.Errorf("failed to encode websocket error response: %w", err)
-			}
-
-			cause := &httpclient.Error{
-				StatusCode: event.Status,
-				Status:     http.StatusText(event.Status),
-				Body:       body,
-			}
-			if gjson.GetBytes(chunk.Data, "usage").Exists() || gjson.GetBytes(chunk.Data, "response").Exists() {
-				return fmt.Errorf("%w: %w", httpclient.ErrRequestMayHaveExecuted, cause)
-			}
-			return cause
-		}
-		if event.Code != "" && event.Message != "" {
-			return fmt.Errorf("websocket error event: %s: %s", event.Code, event.Message)
-		}
-		if event.Message != "" {
-			return fmt.Errorf("websocket error event: %s", event.Message)
-		}
-		if event.Code != "" {
-			return fmt.Errorf("websocket error event: %s", event.Code)
-		}
-
-		return fmt.Errorf("websocket error event")
 	}
-
 	return nil
+}
+
+func topLevelWebSocketError(raw []byte, frame webSocketErrorFrame) error {
+	status := frame.status.code
+	ambiguous := !frame.valid || !frame.status.valid
+	if ambiguous && (status == 0 || status == http.StatusBadRequest || !frame.valid) {
+		return errors.Join(ErrWebSocketErrorFrame, httpclient.ErrRequestMayHaveExecuted, errors.New("invalid or conflicting websocket error event"))
+	}
+	if status == 0 && frame.history {
+		status = http.StatusBadRequest
+	}
+	code, message, param := gjson.GetBytes(raw, "code"), gjson.GetBytes(raw, "message"), gjson.GetBytes(raw, "param")
+	if status == 0 {
+		var cause error
+		switch {
+		case code.Str != "" && message.Str != "":
+			cause = fmt.Errorf("websocket error event: %s: %s", code.Str, message.Str)
+		case message.Str != "":
+			cause = fmt.Errorf("websocket error event: %s", message.Str)
+		case code.Str != "":
+			cause = fmt.Errorf("websocket error event: %s", code.Str)
+		default:
+			cause = errors.New("websocket error event")
+		}
+		return errors.Join(ErrWebSocketErrorFrame, httpclient.ErrRequestMayHaveExecuted, cause)
+	}
+	detail := make(map[string]json.RawMessage)
+	if message.Str != "" {
+		detail["message"] = json.RawMessage(message.Raw)
+	}
+	if code.Str != "" {
+		detail["type"], detail["code"] = json.RawMessage(code.Raw), json.RawMessage(code.Raw)
+	}
+	if param.Str != "" {
+		detail["param"] = json.RawMessage(param.Raw)
+	}
+	gjson.GetBytes(raw, "error").ForEach(func(key, value gjson.Result) bool {
+		if value.Type != gjson.Null && (value.Type != gjson.String || value.Str != "") {
+			detail[key.Str] = json.RawMessage(value.Raw)
+		}
+		return true
+	})
+	body, err := json.Marshal(struct {
+		Error map[string]json.RawMessage `json:"error"`
+	}{Error: detail})
+	if err != nil {
+		return errors.Join(ErrWebSocketErrorFrame, httpclient.ErrRequestMayHaveExecuted, fmt.Errorf("failed to encode websocket error response: %w", err))
+	}
+	cause := errors.Join(ErrWebSocketErrorFrame, &httpclient.Error{StatusCode: status, Status: http.StatusText(status), Body: body})
+	if ambiguous || frame.executed || frame.history && status != http.StatusBadRequest {
+		return errors.Join(httpclient.ErrRequestMayHaveExecuted, cause)
+	}
+	return cause
 }
 
 func (e *WebSocketExecutor) DoStream(ctx context.Context, request *httpclient.Request) (streams.Stream[*httpclient.StreamEvent], error) {
@@ -339,7 +329,8 @@ func (e *WebSocketExecutor) DoStream(ctx context.Context, request *httpclient.Re
 	}
 
 	request.TransportTrace.WebSocketFrameWritten()
-	stream := &webSocketStream{ctx: ctx, lease: lease, done: make(chan struct{}), onFirstResponseByte: request.OnFirstResponseByte, evidence: webSocketEvidence{policy: request.ResponsesWebSocket}}
+	sentDelta := timing.Payload == "delta"
+	stream := &webSocketStream{ctx: ctx, lease: lease, done: make(chan struct{}), sentDelta: sentDelta, onFirstResponseByte: request.OnFirstResponseByte, evidence: webSocketEvidence{policy: request.ResponsesWebSocket}}
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -506,7 +497,8 @@ func (e *WebSocketExecutor) acquirePreparedLease(ctx context.Context, request *h
 			return nil, err
 		}
 		lease.native = shared.IsResponsesWebSocket(ctx)
-		timing.Reason, err = prepareWebSocketPayloadForLease(payload, lease, timing.Restored)
+		skipPrefixMatch := timing.Restored || request.ResponsesWebSocket != nil && request.ResponsesWebSocket.SkipPrefixMatch
+		timing.Reason, err = prepareWebSocketPayloadForLease(payload, lease, skipPrefixMatch)
 		if err == nil {
 			if reconnectReason != "" && !lease.reused {
 				timing.Reason = reconnectReason
@@ -1177,7 +1169,7 @@ func (lease *webSocketLease) independentRequest(reason string) (string, error) {
 	return reason, nil
 }
 
-func prepareWebSocketPayloadForLease(payload webSocketCreatePayload, lease *webSocketLease, restored bool) (string, error) {
+func prepareWebSocketPayloadForLease(payload webSocketCreatePayload, lease *webSocketLease, skipPrefixMatch bool) (string, error) {
 	if explicitID := explicitPreviousResponseID(payload); explicitID != "" {
 		if lease.pooled == nil || !lease.reused {
 			return "continuation_unavailable", shared.ResponsesRecoveryError()
@@ -1223,7 +1215,7 @@ func prepareWebSocketPayloadForLease(payload webSocketCreatePayload, lease *webS
 	}
 
 	reason := "restored_history"
-	if !restored {
+	if !skipPrefixMatch {
 		suffix, matched := inputSuffix(previousInput, fullInput)
 		switch {
 		case !matched:
@@ -1389,6 +1381,7 @@ type webSocketStream struct {
 	err                 error
 	closed              bool
 	sawEvent            bool
+	sentDelta           bool
 	terminal            bool
 	onFirstResponseByte func(time.Time)
 }
@@ -1453,14 +1446,23 @@ func (s *webSocketStream) Next() bool {
 	}
 	s.evidence.event(typ, msg)
 	if typ == "error" && isWebSocketRecoveryEvent(msg) {
-		s.setErr(shared.ResponsesRecoveryError())
+		frame := inspectWebSocketErrorFrame(msg)
+		if s.sentDelta && !s.hasSeenEvent() && frame.continuationRejected() {
+			s.setErr(errors.Join(ErrWebSocketErrorFrame, shared.ErrUpstreamContinuationRejected, shared.ResponsesRecoveryError()))
+		} else {
+			cause := topLevelWebSocketError(msg, frame)
+			if shared.IsResponsesRecoveryError(cause) {
+				cause = errors.Join(shared.ErrResponsesContinuationUnavailable, cause)
+			}
+			s.setErr(pipeline.WrapUpstreamError(cause))
+		}
 		s.finish(true)
 		return false
 	}
-	s.setCurrent(&httpclient.StreamEvent{
-		Type: typ,
-		Data: normalizeWebSocketEvent(msg),
-	})
+	if typ == "error" {
+		msg = normalizeWebSocketEvent(msg)
+	}
+	s.setCurrent(&httpclient.StreamEvent{Type: typ, Data: msg})
 	if isTerminalWebSocketEvent(typ) {
 		s.markTerminal()
 		// Only top-level `error` events are transport failures. Response-level
@@ -1479,6 +1481,26 @@ func (s *webSocketStream) Next() bool {
 	}
 
 	return true
+}
+
+// Legacy stream consumers read flat error fields. Do not re-encode the
+// envelope: duplicate status fields must remain visible to billing.
+func normalizeWebSocketEvent(raw []byte) []byte {
+	detail := gjson.GetBytes(raw, "error")
+	for _, key := range []string{"code", "message", "param"} {
+		current := gjson.GetBytes(raw, key)
+		if current.Exists() && current.Type != gjson.Null && (current.Type != gjson.String || current.Str != "") {
+			continue
+		}
+		value := detail.Get(key)
+		if key == "code" && value.Type == gjson.Null {
+			value = detail.Get("type")
+		}
+		if value.Type == gjson.String {
+			raw, _ = sjson.SetRawBytes(raw, key, []byte(value.Raw))
+		}
+	}
+	return raw
 }
 
 func (s *webSocketStream) Current() *httpclient.StreamEvent {
@@ -1547,7 +1569,10 @@ func (s *webSocketStream) setErr(err error) {
 	if ctxErr := s.ctx.Err(); ctxErr != nil && !s.terminal {
 		s.err = fmt.Errorf("%w: %w", httpclient.ErrRequestMayHaveExecuted, ctxErr)
 	} else if !s.closed {
-		s.err = fmt.Errorf("%w: %w", httpclient.ErrRequestMayHaveExecuted, err)
+		if !errors.Is(err, shared.ErrUpstreamContinuationRejected) && !errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
+			err = fmt.Errorf("%w: %w", httpclient.ErrRequestMayHaveExecuted, err)
+		}
+		s.err = err
 	}
 	s.mu.Unlock()
 }
@@ -1617,47 +1642,4 @@ func terminalWebSocketEventEvicts(eventType string) bool {
 	default:
 		return false
 	}
-}
-
-func normalizeWebSocketEvent(raw []byte) []byte {
-	var payload map[string]any
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return append([]byte(nil), raw...)
-	}
-	if payload["type"] != "error" {
-		return append([]byte(nil), raw...)
-	}
-	errorValue, ok := payload["error"].(map[string]any)
-	if !ok {
-		return append([]byte(nil), raw...)
-	}
-	if jsonValueIsEmpty(payload["code"]) {
-		if value, ok := errorValue["code"]; ok {
-			payload["code"] = value
-		} else if value, ok := errorValue["type"]; ok {
-			payload["code"] = value
-		}
-	}
-	for _, key := range []string{"message", "param"} {
-		if jsonValueIsEmpty(payload[key]) {
-			value, ok := errorValue[key]
-			if !ok {
-				continue
-			}
-			payload[key] = value
-		}
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return append([]byte(nil), raw...)
-	}
-	return body
-}
-
-func jsonValueIsEmpty(value any) bool {
-	if value == nil {
-		return true
-	}
-	text, ok := value.(string)
-	return ok && text == ""
 }

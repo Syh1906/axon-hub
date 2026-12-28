@@ -4,7 +4,9 @@
 
 [转发行为](zh/guides/codex-integration.md#websocket-与-http-回退)增加本地缓存、空闲期限、实例容量和连接保活设置。配置随系统设置备份。WS 本地恢复限于同一客户端连接和流，HTTP 续聊独立保留历史。逐次传输数据沿用执行记录的选择信息，旧记录不补算，无需数据库迁移。
 
-同步上游时核对 [WS 入口](../internal/server/api/responses_websocket.go)的消息大小协商与分帧、[缓存回收](../internal/server/api/responses_websocket_cache_test.go)对排队请求和原生连接的保护，以及[双网关传输](../internal/server/api/responses_two_gateways_test.go)两端的字节数。检查历史缺失时没有向无状态渠道发送裸 ID，已开始发送的请求没有自动重放。
+同步上游时核对 [WS 入口](../internal/server/api/responses_websocket.go)的消息大小协商与分帧、[缓存回收](../internal/server/api/responses_websocket_cache_test.go)对排队请求和原生连接的保护，以及[双网关传输](../internal/server/api/responses_two_gateways_test.go)两端的字节数。检查历史缺失时没有向无状态渠道发送裸 ID。
+
+[续聊拒收恢复](../internal/server/api/responses_replay_test.go)覆盖原生 WS 和 HTTP 输入前缀匹配。同步时核对首帧明确拒收才释放首笔预算并允许同来源全量恢复一次，两次执行分别保留传输记录。带响应或用量、非首帧报错及写后断连不得重放，串联两层网关也不能丢失这一限制。续聊失败没有最终用量时不得按次结算。业务拒收、流内限流和鉴权失败不得覆盖已有的 WS 验证结果，握手和管理探针仍按原策略处理。
 
 ## rc1-fork.61 密钥分组分页设置（2026-12-28）
 

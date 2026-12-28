@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/samber/lo"
+	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
@@ -236,6 +238,13 @@ func (agg *StreamAggregation) Add(_ context.Context, chunk *httpclient.StreamEve
 	if json.Unmarshal(chunk.Data, &ev) == nil {
 		agg.observeSnapshot(&ev, chunk.Data)
 		agg.processEvent(&ev)
+		if agg.terminalSeen && agg.status == "failed" && agg.responseError != nil {
+			status := ErrorStatus(0, chunk.Data, gjson.GetBytes(chunk.Data, "response.error"))
+			if status != 0 {
+				agg.responseError.Status = strconv.AppendInt(nil, int64(status), 10)
+				agg.responseError.StatusCode = nil
+			}
+		}
 	}
 }
 
@@ -259,6 +268,11 @@ func (agg *StreamAggregation) Result() ([]byte, llm.ResponseMeta, error) {
 	}
 
 	resp := agg.buildResponse()
+	if agg.status == "failed" && agg.responseError != nil && agg.responseError.Code == "previous_response_not_found" {
+		// Intermediate counters remain diagnostic metadata, not a final receipt
+		// that non-streaming consumers may turn into an authoritative charge.
+		resp.Usage = agg.terminalUsage
+	}
 	output, err := agg.resolveOutput(resp.Output)
 	if err != nil {
 		meta.Completed = false

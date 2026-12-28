@@ -166,6 +166,9 @@ type RequestExecutionFailure struct {
 	Type            string `json:"type,omitempty"`
 	Body            string `json:"body,omitempty"`
 	BodyTruncated   bool   `json:"body_truncated,omitempty"`
+	// This is a validated WS refusal, not an HTTP response status. Error bodies
+	// may be omitted by storage policy and cannot carry billing evidence.
+	WebSocketRejectionStatus int `json:"websocket_rejection_status,omitempty"`
 }
 
 // RequestFailure also covers admission failures that have no upstream attempt.

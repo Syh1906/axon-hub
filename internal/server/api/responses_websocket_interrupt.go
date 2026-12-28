@@ -9,9 +9,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
 	"github.com/looplj/axonhub/internal/contexts"
+	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/orchestrator"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/transformer/openai/responses"
@@ -90,6 +92,66 @@ func (r *responsesWebSocketResponse) write(ctx context.Context, writer *response
 	if event == nil {
 		return false, errors.New("invalid Responses WebSocket event")
 	}
+	kind := responseWebSocketStringField(event, "type")
+	// Policy lookup may consult the database. Do it outside the interrupt lock.
+	var errorStatus int
+	if kind == "error" {
+		// Inspect the values we will actually serialize. The map keeps the
+		// last duplicate key, while a lookup on the original wire sees the first.
+		detail := gjson.ParseBytes(event["error"])
+		ambiguous := responses.AmbiguousContinuationError(source.Data)
+		errorStatus = responses.ErrorStatus(0, source.Data, detail)
+		if ambiguous || responseWebSocketStringField(event, "code") == "previous_response_not_found" || detail.Get("code").Str == "previous_response_not_found" {
+			if ambiguous {
+				errorStatus = 502
+				event["status"] = json.RawMessage("502")
+				delete(event, "status_code")
+			} else if errorStatus == 0 {
+				errorStatus = 400
+			}
+			replacement, err := r.maskedContinuationError(ctx, 0)
+			if err != nil {
+				return false, err
+			}
+			if replacement != nil {
+				event = map[string]json.RawMessage{"error": replacement, "type": json.RawMessage(`"error"`)}
+				event["status"], _ = json.Marshal(errorStatus)
+			}
+			// The inner gateway may have sent a full HTTP request. This raw
+			// SSE event cannot certify that an outer WS delta was unexecuted.
+			if event["response"] == nil && event["usage"] == nil {
+				event["response"] = json.RawMessage("null")
+			}
+		}
+	} else if kind == "response.failed" || (kind == "response.completed" || kind == "response.done") && gjson.GetBytes(event["response"], "status").Str == "failed" {
+		detail := gjson.GetBytes(event["response"], "error")
+		ambiguous := responses.AmbiguousContinuationError(source.Data)
+		if ambiguous || detail.Get("code").Str == "previous_response_not_found" {
+			status := responses.ErrorStatus(0, source.Data, detail)
+			if ambiguous {
+				status = 502
+			}
+			replacement, err := r.maskedContinuationError(ctx, status)
+			if err != nil {
+				return false, err
+			}
+			if replacement != nil {
+				// Rebuild the object so no second error survives a single-path
+				// replacement. Preserve the provider's ID, usage and output.
+				response := make(map[string]json.RawMessage)
+				if raw := event["response"]; len(raw) != 0 && raw[0] == '{' {
+					if err := json.Unmarshal(raw, &response); err != nil {
+						return false, err
+					}
+				}
+				response["error"] = replacement
+				event["response"], err = responses.MarshalWireJSON(response)
+				if err != nil {
+					return false, err
+				}
+			}
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.canInterrupt() {
@@ -100,7 +162,6 @@ func (r *responsesWebSocketResponse) write(ctx context.Context, writer *response
 	if raw := event["output_index"]; raw != nil {
 		_ = json.Unmarshal(raw, &index)
 	}
-	kind := responseWebSocketStringField(event, "type")
 	switch kind {
 	case "response.output_item.added":
 		if r.open == nil {
@@ -119,13 +180,7 @@ func (r *responsesWebSocketResponse) write(ctx context.Context, writer *response
 		r.terminal = true
 	case "error":
 		r.terminal = true
-		for _, key := range []string{"status", "status_code"} {
-			var status int
-			if json.Unmarshal(event[key], &status) == nil && status >= 400 && status < 600 {
-				r.lane.rejectContinuation(status)
-				break
-			}
-		}
+		r.lane.rejectContinuation(errorStatus)
 	}
 	completed := false
 	if raw := event["response"]; raw != nil || kind == "response.completed" || kind == "response.done" {
@@ -195,6 +250,25 @@ func (r *responsesWebSocketResponse) write(ctx context.Context, writer *response
 	}
 	contexts.GetRequestClock(ctx).WroteResponsesEvent(&httpclient.StreamEvent{Data: encoded})
 	return completed, nil
+}
+
+func (r *responsesWebSocketResponse) maskedContinuationError(ctx context.Context, status int) (json.RawMessage, error) {
+	cache := r.dispatcher.cache
+	if cache == nil || cache.system == nil {
+		return nil, nil
+	}
+	policy := loadUpstreamErrorPolicy(ctx, cache.system)
+	if policy.Mode == "" || policy.Mode == biz.UpstreamErrorModePassthrough {
+		return nil, nil
+	}
+	// A raw terminal bypasses the normal error callback. Replace the whole
+	// detail, including provider extensions, without dropping a nested status.
+	return json.Marshal(struct {
+		Code    string `json:"code"`
+		Type    string `json:"type"`
+		Message string `json:"message"`
+		Status  int    `json:"status,omitempty"`
+	}{"previous_response_not_found", "invalid_request_error", maskedUpstreamErrorMessage(policy), status})
 }
 
 func (r *responsesWebSocketResponse) recordOutput(index int, item json.RawMessage) {

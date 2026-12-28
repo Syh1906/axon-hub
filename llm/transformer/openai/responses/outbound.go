@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/samber/lo"
+	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/auth"
@@ -481,8 +482,9 @@ func (t *OutboundTransformer) transformStandardResponse(
 		return nil, fmt.Errorf("failed to unmarshal responses api response: %w", err)
 	}
 
-	// Validate that we got a valid response
-	if resp.ID == "" && resp.Model == "" && len(resp.Output) == 0 {
+	// A rejected continuation may have neither an assigned ID nor output.
+	historyRefusal := resp.Status != nil && *resp.Status == "failed" && resp.Error != nil && resp.Error.Code == "previous_response_not_found"
+	if !historyRefusal && resp.ID == "" && resp.Model == "" && len(resp.Output) == 0 {
 		return nil, fmt.Errorf("responses api returned empty response: body=%s", string(httpResp.Body))
 	}
 
@@ -566,6 +568,9 @@ func (t *OutboundTransformer) transformStandardResponse(
 	}
 	if resp.Error != nil || resp.IncompleteDetails != nil {
 		llmResp.TransformerMetadata[responsesTerminalDetailsTransformerMetadataKey] = responsesTerminalDetails{Error: resp.Error, IncompleteDetails: resp.IncompleteDetails}
+	}
+	if historyRefusal {
+		llmResp.Error = failedResponseError(&resp, nil, gjson.GetBytes(httpResp.Body, "error"))
 	}
 
 	choice := llm.Choice{

@@ -146,6 +146,14 @@ func TestRefreshChannelBeforeRetry(t *testing.T) {
 
 		transformer := newRetryGuardTransformer(channelService, snapshot, "key-1")
 
+		transformer.state.ResponsesContinuation = &responsesContinuation{complete: true}
+		prepared, err := transformer.PrepareContinuationRecovery(ctx)
+		require.NoError(t, err)
+		require.False(t, prepared)
+		require.Same(t, snapshot, transformer.state.CurrentCandidate.Channel)
+		require.Same(t, snapshot.Outbound, transformer.wrapped)
+		transformer.state.ResponsesContinuation = nil
+
 		// Go through the pipeline entry point: the guard is only useful while
 		// PrepareForRetry keeps calling it.
 		require.NoError(t, transformer.PrepareForRetry(ctx))

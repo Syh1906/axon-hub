@@ -484,9 +484,7 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 			); updateErr != nil {
 				log.Warn(persistCtx, "Failed to update request execution status from error", log.Cause(updateErr))
 			}
-			if !errors.Is(err, shared.ErrResponsesContinuationUnavailable) {
-				maybeEvaluateChannelAPIKeyRulesOnFailure(persistCtx, outbound, err)
-			}
+			maybeEvaluateChannelAPIKeyRulesOnFailure(persistCtx, outbound, err)
 		}
 
 		requestID := 0
@@ -494,12 +492,18 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 			requestID = state.Request.ID
 		}
 		upstreamFailure := pipeline.IsUpstreamError(err)
+		mayHaveExecuted := errors.Is(err, httpclient.ErrRequestMayHaveExecuted)
 		finalErr := healthGateTracker.finalize(ctx, err, false)
 		if _, matched := errors.AsType[*ReplyRuleError](err); !matched {
 			err = finalErr
 		}
 		if outbound.replyRules != nil && finalReplyCtx.Err() == nil && (upstreamFailure || isChannelCooldownError(err)) {
 			err = outbound.replyRules.applyError(finalReplyCtx, replyrule.Final, err, nil)
+		}
+		if mayHaveExecuted && !errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
+			// Client-facing health and reply policies may replace the error, but
+			// cannot turn an uncertain provider execution into a replayable one.
+			err = errors.Join(err, httpclient.ErrRequestMayHaveExecuted)
 		}
 		return ChatCompletionResult{RequestID: requestID}, err
 	}
@@ -565,7 +569,7 @@ func maybeEvaluateChannelAPIKeyRulesOnFailure(
 	outbound *PersistentOutboundTransformer,
 	rawErr error,
 ) {
-	if currentWSProbe(ctx) != nil || isLocalAdmissionError(rawErr) || errors.Is(rawErr, biz.ErrRequestInterrupted) {
+	if currentWSProbe(ctx) != nil || isLocalAdmissionError(rawErr) || errors.Is(rawErr, biz.ErrRequestInterrupted) || shared.IsResponsesRecoveryError(rawErr) {
 		return
 	}
 	if outbound == nil || outbound.state == nil || outbound.state.ChannelService == nil {

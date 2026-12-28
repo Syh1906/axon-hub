@@ -52,6 +52,12 @@ type ChannelRetryable interface {
 	PrepareForRetry(ctx context.Context) error
 }
 
+// ContinuationRecovery prepares one replay of an explicitly rejected Responses
+// continuation without changing the selected channel or consuming retry policy.
+type ContinuationRecovery interface {
+	PrepareContinuationRecovery(context.Context) (bool, error)
+}
+
 // ChannelTimeoutRetryable permits a timeout retry only when the transformer can
 // choose another address. Other transformers still skip same-channel timeouts.
 type ChannelTimeoutRetryable interface {
@@ -416,6 +422,28 @@ func (p *pipeline) Prepare(ctx context.Context, request *httpclient.Request) (*l
 	return llmRequest, nil
 }
 
+func afterUnsafeDispatch(err error) error {
+	if errors.Is(err, httpclient.ErrRequestMayHaveExecuted) || errors.Is(err, shared.ErrUpstreamContinuationRejected) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", httpclient.ErrRequestMayHaveExecuted, err)
+}
+
+func continuationStopReason(ctx context.Context, err error, fallback string) string {
+	switch {
+	case errors.Is(err, httpclient.ErrRequestMayHaveExecuted):
+		return "upstream_outcome_unknown"
+	case errors.Is(err, ErrPreCommitBufferExceeded), errors.Is(err, httpclient.ErrStreamEventTooLarge):
+		return "response_size_limit"
+	case ctx.Err() != nil:
+		return "context_done"
+	case shared.IsResponsesRecoveryError(err), errors.Is(err, httpclient.ErrContinuationUnavailable), errors.Is(err, httpclient.ErrContinuationRestoreFailed):
+		return "continuation_unavailable"
+	default:
+		return fallback
+	}
+}
+
 // ProcessPrepared runs the ordinary retry policy for an already prepared request.
 func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request, options ...Option) (*Result, error) {
 	defer p.finishProcess()
@@ -430,6 +458,7 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 
 	channelSwitches := 0
 	sameChannelRetries := 0
+	continuationRecoveries := 0
 
 	// Step 3: Process the request
 	for {
@@ -452,6 +481,29 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 			}
 			return result, nil
 		}
+		if _, stopped := errors.AsType[*DispatchStoppedError](err); stopped {
+			return nil, err
+		}
+		// A recovery execution must report its own outcome; neither another
+		// recovery nor an ordinary retry may replay it after a second failure.
+		if continuationRecoveries > 0 {
+			p.notifyRetryStopped(ctx, continuationStopReason(ctx, err, "retry_limit"))
+			return nil, err
+		}
+		if errors.Is(err, shared.ErrUpstreamContinuationRejected) && !errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
+			if recovery, ok := p.Outbound.(ContinuationRecovery); ok && ctx.Err() == nil {
+				prepared, preparationErr := recovery.PrepareContinuationRecovery(ctx)
+				if preparationErr != nil {
+					err = preparationErr
+				} else if prepared {
+					continuationRecoveries++
+					lastErr = err
+					continue
+				}
+			}
+			p.notifyRetryStopped(ctx, continuationStopReason(ctx, err, "continuation_unavailable"))
+			return nil, err
+		}
 		if p.nextRound != nil {
 			return nil, err
 		}
@@ -461,9 +513,6 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 			return nil, lastErr
 		}
 		lastErr = err
-		if _, stopped := errors.AsType[*DispatchStoppedError](err); stopped {
-			return nil, err
-		}
 		if errors.Is(lastErr, httpclient.ErrContinuationUnavailable) || errors.Is(lastErr, httpclient.ErrContinuationRestoreFailed) {
 			p.notifyRetryStopped(ctx, "continuation_unavailable")
 			return nil, lastErr
@@ -636,8 +685,8 @@ func (p *pipeline) processRequest(ctx context.Context, request *llm.Request) (_ 
 	replayUnsafe := false
 	httpReq.OnReplayUnsafe = func() { replayUnsafe = true }
 	defer func() {
-		if replayUnsafe && resultErr != nil && !errors.Is(resultErr, httpclient.ErrRequestMayHaveExecuted) {
-			resultErr = fmt.Errorf("%w: %w", httpclient.ErrRequestMayHaveExecuted, resultErr)
+		if replayUnsafe && resultErr != nil {
+			resultErr = afterUnsafeDispatch(resultErr)
 		}
 	}()
 

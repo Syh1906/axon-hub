@@ -38,6 +38,7 @@ type responsesContinuation struct {
 	replaceInputAtCommit bool
 	lane                 *shared.ResponsesLane
 	firstOrigin          *shared.ResponsesOrigin
+	recoveryOrigin       *shared.ResponsesOrigin
 	owner                *shared.ResponsesRecord
 	capture              *responsesCompletion
 }
@@ -63,7 +64,7 @@ func prepareResponsesAttemptBodyWithRequest(ctx context.Context, p *PersistentOu
 	c := p.state.ResponsesContinuation
 	c.releaseCapture()
 	c.capture = &responsesCompletion{}
-	if c.previous == "" && (c.clientMode == "delta" || c.clientMode == "warmup") {
+	if c.previous == "" && (c.recoveryOrigin != nil || c.clientMode == "delta" || c.clientMode == "warmup") {
 		c.capture.restoredBytes = len(c.original)
 	}
 	c.releaseRetention()
@@ -86,7 +87,7 @@ func prepareResponsesAttemptBodyWithRequest(ctx context.Context, p *PersistentOu
 		} else if c.store != nil && c.owner == nil {
 			c.owner = loadResponsesContinuationOwner(ctx, c)
 		}
-		nativeContinuation := c.owner != nil && target.forwardsID &&
+		nativeContinuation := c.recoveryOrigin == nil && c.owner != nil && target.forwardsID &&
 			target.origin.Format == string(llm.APIFormatOpenAIResponseWebSocket) &&
 			originMatches(c.owner.Origin, target.origin) && (c.lane != nil && c.lane.CanContinue(*c.owner) ||
 			c.lane == nil && c.owner.Origin.Generation != 0)
@@ -187,9 +188,61 @@ func loadResponsesContinuationOwner(ctx context.Context, c *responsesContinuatio
 	return owner
 }
 
+// PrepareContinuationRecovery keeps the rejected attempt's route. In particular,
+// a prefix matched by the WS pool already has complete input in c.original.
+func (p *PersistentOutboundTransformer) PrepareContinuationRecovery(ctx context.Context) (bool, error) {
+	s := p.state
+	c := s.ResponsesContinuation
+	if c == nil || currentWSProbe(ctx) != nil {
+		return false, nil
+	}
+	if s.BudgetStop != nil {
+		return false, s.BudgetStop
+	}
+	if !c.complete {
+		if c.owner == nil || c.owner.ID != c.previous {
+			return false, nil
+		}
+		if c.lane != nil {
+			record := c.lane.Record()
+			if record.Snapshot == nil || record != *c.owner {
+				return false, nil
+			}
+		} else if c.owner.Snapshot == nil {
+			if err := c.loadHTTPSnapshot(ctx); err != nil {
+				if errors.Is(err, shared.ErrResponsesContinuationUnavailable) {
+					return false, nil
+				}
+				return false, err
+			}
+		}
+	}
+
+	if lifecycle := streamLifecycleFromContext(ctx); lifecycle != nil {
+		lifecycle.closeAttempt()
+	}
+	// Unlike an ordinary retry, recovery cannot substitute another credential.
+	// If the original route left service, preserve the first refusal.
+	replace, err := p.checkRetryChannel(ctx)
+	if errors.Is(err, errChannelUnavailableForRetry) || replace {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	origin := shared.GetResponsesAttempt(ctx).Origin()
+	c.recoveryOrigin = &origin
+	p.recordRetryDecision(ctx, "continuation_recovery")
+	p.resetPassThroughStreamState()
+	s.RequestExec = nil
+	s.PassThroughApplied = false
+	p.trackCurrentChannelSelection()
+	return true, nil
+}
+
 func selectResponsesContinuationCandidate(ctx context.Context, p *PersistentOutboundTransformer, request *llm.Request) error {
 	c := p.state.ResponsesContinuation
-	if c == nil || c.previous == "" {
+	if c == nil || c.previous == "" || c.recoveryOrigin != nil {
 		return nil
 	}
 	if c.owner == nil {
@@ -374,6 +427,22 @@ func verifyResponsesAttempt(p *PersistentOutboundTransformer) pipeline.Middlewar
 		origin := shared.ResponsesOrigin{ChannelID: p.GetCurrentChannel().ID, Endpoint: request.URL, Format: request.APIFormat, Model: p.GetCurrentModelID(), Auth: responses.ContinuationAuthIdentity(request)}
 		if model := gjson.GetBytes(request.Body, "model").String(); model != "" {
 			origin.Model = model
+		}
+		if c.recoveryOrigin != nil {
+			// Recheck the actual destination after plugin and channel overrides.
+			if !c.recoveryOrigin.SameEndpoint(origin) {
+				return nil, shared.ResponsesRecoveryError()
+			}
+			if id := gjson.GetBytes(request.Body, "previous_response_id"); id.Exists() {
+				if id.Type != gjson.Null && (id.Type != gjson.String || id.Str != "") {
+					return nil, shared.ResponsesRecoveryError()
+				}
+				body, err := sjson.DeleteBytes(request.Body, "previous_response_id")
+				if err != nil {
+					return nil, err
+				}
+				request.Body = body
+			}
 		}
 		if c.complete && c.previous != "" && c.owner != nil && origin.ChannelID != c.owner.Origin.ChannelID &&
 			gjson.GetBytes(request.Body, "previous_response_id").String() == c.previous {

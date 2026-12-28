@@ -163,6 +163,19 @@ func (s *RequestService) GetBillingReceiptByCorrelationID(
 			}
 			rejected := ex.Status == requestexecution.StatusFailed && ex.ResponseStatusCode != nil &&
 				BillingRequestRejected(*ex.ResponseStatusCode)
+			if req.Status == request.StatusFailed && ex.Status == requestexecution.StatusFailed && ex.ResponseStatusCode == nil && ex.Failure != nil &&
+				ex.Failure.Source == "upstream_stream" &&
+				(ex.Failure.Code == "previous_response_not_found" || BillingRequestRejected(ex.Failure.WebSocketRejectionStatus)) {
+				// A WS refusal is not an HTTP response. Require the owned release as
+				// well, rather than confirming zero usage from an error code alone.
+				rejected, err = client.BudgetCharge.Query().Where(
+					budgetcharge.ExecutionIDEQ(ex.ID), budgetcharge.StatusEQ(budgetcharge.StatusReleased),
+					budgetcharge.ReservationReleasedAtNotNil(),
+				).Exist(ctx)
+				if err != nil {
+					return nil, err
+				}
+			}
 			if req.Status != request.StatusCompleted && (ex.Status == requestexecution.StatusCanceled || rejected) {
 				receipt.Confirmed, receipt.Status = true, string(req.Status)
 			}

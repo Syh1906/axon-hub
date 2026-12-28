@@ -299,6 +299,7 @@
   "requests.diagnostics.decisions.upstream_outcome_unknown": "Upstream execution outcome unknown; replay stopped",
   "requests.diagnostics.continuationFailed": "Final request outcome: continuation failed",
   "requests.diagnostics.decisions.continuation_unavailable": "Could not continue from the previous response",
+  "requests.diagnostics.decisions.continuation_recovery": "Upstream rejected the delta; attempting recovery with full input",
   "requests.diagnostics.decisions.response_size_limit": "Response size limit exceeded; retry stopped",
   "requests.diagnostics.decisions.stream_returned": "Response stream handed to client; no retry after interruption",
   "requests.diagnostics.decisions.context_done": "Request canceled or deadline exceeded",

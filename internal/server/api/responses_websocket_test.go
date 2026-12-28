@@ -504,6 +504,37 @@ func TestResponsesWebSocketStreamsHTTPSSEResponseIncrementally(t *testing.T) {
 	require.Equal(t, "response.completed", gjson.GetBytes(completed, "type").String())
 }
 
+func TestResponsesWebSocketRecoveryErrorPolicyBoundary(t *testing.T) {
+	for _, upstream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("upstream_%t", upstream), func(t *testing.T) {
+			failure := shared.ResponsesRecoveryError()
+			if upstream {
+				failure = errors.Join(responses.ErrWebSocketErrorFrame, httpclient.ErrRequestMayHaveExecuted,
+					&httpclient.Error{StatusCode: http.StatusBadRequest, Body: []byte(`{"error":{"code":"previous_response_not_found","message":"provider-private-message","private_extension":"provider-private-extension"}}`)},
+					shared.ErrResponsesContinuationUnavailable)
+			}
+			transformed := false
+			result := transformResponsesWebSocketError(t.Context(), failure, func(_ context.Context, err error) *httpclient.Error {
+				transformed = true
+				require.ErrorIs(t, err, responses.ErrWebSocketErrorFrame)
+				return &httpclient.Error{StatusCode: http.StatusBadRequest, Body: []byte(`{"error":{"code":"previous_response_not_found","message":"safe configured message"}}`)}
+			})
+			require.Equal(t, upstream, transformed)
+			require.Equal(t, http.StatusBadRequest, result.StatusCode)
+			require.Equal(t, "previous_response_not_found", gjson.GetBytes(result.Body, "error.code").Str)
+			require.NotContains(t, string(result.Body), "provider-private-message")
+			require.NotContains(t, string(result.Body), "provider-private-extension")
+			if upstream {
+				require.Equal(t, "safe configured message", gjson.GetBytes(result.Body, "error.message").Str)
+			} else {
+				local, ok := errors.AsType[*httpclient.Error](failure)
+				require.True(t, ok)
+				require.Same(t, local, result, "local fixed recovery errors must retain their existing delivery")
+			}
+		})
+	}
+}
+
 func TestResponsesWebSocketWritesProtocolAndProcessingErrorsWithoutClosingConnection(t *testing.T) {
 	process := func(_ context.Context, request *httpclient.Request) (orchestrator.ChatCompletionResult, error) {
 		if gjson.GetBytes(request.Body, "model").String() == "fail" {

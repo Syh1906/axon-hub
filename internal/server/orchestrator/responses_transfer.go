@@ -83,9 +83,8 @@ func observeResponsesUpload(selection *objects.RequestExecutionSelection, trace 
 
 func upstreamHistoryRejected(err error) bool {
 	if errors.Is(err, shared.ErrResponsesContinuationUnavailable) {
-		// A peer error frame is wrapped by the WS reader after the write.
-		// A local checkout error carries the same code but no such marker.
-		return errors.Is(err, httpclient.ErrRequestMayHaveExecuted)
+		// A local checkout miss carries neither of the peer's delivery markers.
+		return errors.Is(err, shared.ErrUpstreamContinuationRejected) || errors.Is(err, httpclient.ErrRequestMayHaveExecuted)
 	}
 	return shared.IsResponsesRecoveryError(err)
 }

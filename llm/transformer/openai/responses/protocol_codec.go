@@ -25,6 +25,9 @@ func checkResponsesFormats(source, target llm.APIFormat) error {
 type protocolResponseBody struct {
 	ID     string  `json:"id"`
 	Status *string `json:"status"`
+	Error  *struct {
+		Code string `json:"code"`
+	} `json:"error"`
 	// encoding/json discards excess array elements. Validate array or null
 	// without copying large items that remain intact in the returned bytes.
 	Output [0]struct{} `json:"output"`
@@ -98,7 +101,8 @@ func AdaptResponseBody(body []byte, source, target llm.APIFormat) ([]byte, error
 	if err := json.Unmarshal(body, &response); err != nil {
 		return nil, fmt.Errorf("%w: invalid Responses response: %w", transformer.ErrInvalidResponse, err)
 	}
-	if response.ID == "" {
+	historyRefusal := response.Status != nil && *response.Status == "failed" && response.Error != nil && response.Error.Code == "previous_response_not_found"
+	if response.ID == "" && !historyRefusal {
 		return nil, fmt.Errorf("%w: provider response ID is required", transformer.ErrInvalidResponse)
 	}
 	return bytes.Clone(body), nil

@@ -10,7 +10,70 @@ import (
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/streams"
+	"github.com/looplj/axonhub/llm/transformer/shared"
 )
+
+func TestResponsesTransformErrorRetainsExplicitContinuationFailureStatus(t *testing.T) {
+	for _, status := range []int{400, 401, 403, 429, 500, 502, 503} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			converted := new(OutboundTransformer).TransformError(t.Context(), &httpclient.Error{StatusCode: status, Body: []byte(`{"error":{"type":"invalid_request_error","code":"previous_response_not_found","message":"original upstream detail"}}`)})
+			require.Equal(t, status, converted.StatusCode)
+			require.Equal(t, "previous_response_not_found", converted.Detail.Code)
+			require.Nil(t, converted.RawUpstream, "exercise the non-pass-through conversion")
+			require.Nil(t, converted.Cause)
+			require.Equal(t, status == http.StatusBadRequest, shared.IsResponsesRecoveryError(converted))
+		})
+	}
+}
+
+func TestResponsesOutboundFailedContinuationStatus(t *testing.T) {
+	for _, kind := range []string{"response.failed", "response.completed", "response.done"} {
+		for _, code := range []string{"previous_response_not_found", "server_error"} {
+			for _, status := range []int{0, 400, 401, 429, 500, 502, 503} {
+				t.Run(fmt.Sprintf("%s/%s/status=%d", kind, code, status), func(t *testing.T) {
+					statusField := ""
+					if status != 0 {
+						statusField = fmt.Sprintf(`,"status":%d`, status)
+					}
+					body := fmt.Sprintf(`{"type":%q%s,"response":{"status":"failed","error":{"type":"invalid_request_error","code":%q,"message":"original detail"},"output":[]}}`, kind, statusField, code)
+					stream := newResponsesOutboundStream(streams.SliceStream([]*httpclient.StreamEvent{{Type: kind, Data: []byte(body)}}))
+					chunks, err := streams.All(stream)
+					var failure *llm.ResponseError
+					if kind == "response.failed" {
+						require.ErrorAs(t, err, &failure)
+					} else {
+						require.NoError(t, err)
+						for _, chunk := range chunks {
+							if chunk.Error != nil {
+								failure = chunk.Error
+							}
+						}
+						require.NotNil(t, failure)
+					}
+					wantStatus := status
+					if wantStatus == 0 {
+						wantStatus = http.StatusBadGateway
+						if code == "previous_response_not_found" {
+							wantStatus = http.StatusBadRequest
+						}
+					}
+					require.Equal(t, wantStatus, failure.StatusCode)
+					require.Equal(t, code, failure.Detail.Code)
+					require.Equal(t, "original detail", failure.Detail.Message)
+					require.Equal(t, code == "previous_response_not_found" && wantStatus == http.StatusBadRequest, shared.IsResponsesRecoveryError(failure))
+				})
+			}
+		}
+	}
+}
+
+func TestResponsesAggregatedFailedContinuationDefaultsToClientStatus(t *testing.T) {
+	response, err := new(OutboundTransformer).TransformResponse(t.Context(), &httpclient.Response{StatusCode: 200, Body: []byte(`{"status":"failed","error":{"type":"invalid_request_error","code":"previous_response_not_found","message":"original detail"},"output":[]}`)})
+	require.NoError(t, err)
+	require.NotNil(t, response.Error)
+	require.Equal(t, http.StatusBadRequest, response.Error.StatusCode)
+	require.True(t, shared.IsResponsesRecoveryError(response.Error))
+}
 
 func TestResponsesOutboundStreamResponseFailedStatus(t *testing.T) {
 	for _, tt := range []struct {

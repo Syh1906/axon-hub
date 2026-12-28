@@ -208,8 +208,11 @@ func (s *healthGateStream) Close() error {
 		}
 		// A structured failed terminal can end the converted stream cleanly.
 		// Preserve this request error when deciding health after commitment too.
-		if invalidResponsesContinuation(s.state.StreamTerminalError) {
+		continuationError := invalidResponsesContinuation(s.state.StreamTerminalError)
+		if continuationError {
 			streamErr = s.state.StreamTerminalError
+		} else {
+			continuationError = invalidResponsesContinuation(streamErr)
 		}
 		var outcome biz.HealthGateOutcome
 		switch {
@@ -217,7 +220,7 @@ func (s *healthGateStream) Close() error {
 			outcome = biz.HealthGateOutcomeSuccess
 		case healthGateClientCanceled(titleHealthContext(s.ctx, streamErr)):
 			outcome = biz.HealthGateOutcomeNeutral
-		case invalidResponsesContinuation(streamErr):
+		case continuationError:
 			outcome = biz.HealthGateOutcomeNeutral
 		case s.meaningful:
 			outcome = biz.HealthGateOutcomeUnstable

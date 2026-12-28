@@ -38,6 +38,35 @@ func TestWebSocketEvidenceScopeExpiryAndLateResult(t *testing.T) {
 	require.Equal(t, "websocket_unverified", reason)
 }
 
+func TestWebSocketTrafficAccountRefusalPreservesVerification(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		reason string
+	}{{401, "auth_error"}, {403, "auth_error"}, {429, "rate_limited"}} {
+		s := new(ChannelService)
+		key := WebSocketScope{ChannelID: 1, Model: "m", CredentialRef: "account"}
+		at := time.Now()
+		verified := s.RecordWebSocketObservation(key, key.Model, "", "", "traffic", at, httpclient.WebSocketObservation{Stage: "model", Reason: "verified"})
+		event := httpclient.WebSocketObservation{Stage: "model", Reason: tc.reason, Status: tc.status}
+		refusal := s.RecordWebSocketObservation(key, key.Model, "", "", "traffic", at.Add(time.Second), event)
+		require.Equal(t, tc.status, refusal.StatusCode)
+		require.Equal(t, tc.reason, refusal.Reason)
+		require.Equal(t, verified, s.wsEvidence.entries[key].ChannelWebSocketEvidence)
+		reason, _ := s.WebSocketTrafficDecision(t.Context(), key)
+		require.Empty(t, reason)
+
+		event.Stage = "handshake"
+		s.RecordWebSocketObservation(key, key.Model, "", "", "traffic", at.Add(2*time.Second), event)
+		reason, _ = s.WebSocketDecision(key)
+		require.Equal(t, "websocket_temporarily_unavailable", reason)
+		event.Stage = "model"
+		s.RecordWebSocketObservation(key, key.Model, "", "", "traffic", at.Add(3*time.Second), httpclient.WebSocketObservation{Stage: "model", Reason: "verified"})
+		s.RecordWebSocketObservation(key, key.Model, "", "", "probe", at.Add(4*time.Second), event)
+		reason, _ = s.WebSocketDecision(key)
+		require.Equal(t, "websocket_temporarily_unavailable", reason)
+	}
+}
+
 func TestWebSocketTrafficDiscoveryExpiryAndCancellation(t *testing.T) {
 	s := new(ChannelService)
 	key := WebSocketScope{ChannelID: 1, Model: "model"}

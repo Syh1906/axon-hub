@@ -299,6 +299,7 @@
   "requests.diagnostics.decisions.upstream_outcome_unknown": "上游执行结果未知，已停止重发",
   "requests.diagnostics.continuationFailed": "请求最终结果：续聊失败",
   "requests.diagnostics.decisions.continuation_unavailable": "无法接续上一轮响应",
+  "requests.diagnostics.decisions.continuation_recovery": "上游拒收增量，改用完整输入恢复续聊",
   "requests.diagnostics.decisions.response_size_limit": "响应大小超出限制，停止重试",
   "requests.diagnostics.decisions.stream_returned": "响应流已交给客户端，断流后不再重试",
   "requests.diagnostics.decisions.context_done": "请求已取消或超过截止时间",

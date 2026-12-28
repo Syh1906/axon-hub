@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/looplj/axonhub/internal/ent"
@@ -16,6 +17,7 @@ import (
 	"github.com/looplj/axonhub/llm/pipeline"
 	"github.com/looplj/axonhub/llm/streams"
 	"github.com/looplj/axonhub/llm/transformer/openai/responses"
+	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
 type budgetAdmission struct {
@@ -91,17 +93,30 @@ func (s *PersistenceState) reservePricedAttempt(ctx context.Context, raw *httpcl
 	return service.ReserveQuotedAttempt(ctx, s.APIKey.ProjectID, s.APIKey.ID, s.Request.ID, s.RequestExec.ID, quote, quoteErr, s.RequestExec.CostSnapshot)
 }
 
-func (m *budgetAdmission) OnOutboundRawError(ctx context.Context, _ error) {
+func (m *budgetAdmission) OnOutboundRawError(ctx context.Context, cause error) {
+	if errors.Is(cause, shared.ErrUpstreamContinuationRejected) {
+		if denied, ok := errors.AsType[*biz.BudgetDenied](cause); ok && m.outbound.state.BudgetStop == nil {
+			m.outbound.state.BudgetStop = denied
+		}
+	}
 	if err := m.outbound.endBudgetAttempt(ctx); err != nil {
+		if errors.Is(cause, shared.ErrUpstreamContinuationRejected) && m.outbound.state.BudgetStop == nil {
+			m.outbound.state.BudgetStop = errors.Join(err, &biz.BudgetDenied{Reason: "accounting_unavailable"})
+		}
 		log.Error(ctx, "close budget attempt", log.Cause(err))
 	}
 }
 func (p *PersistentOutboundTransformer) endBudgetAttempt(ctx context.Context) error {
+	if source := p.state.budgetStream; source != nil && p.state.RequestExec != nil && source.executionID == p.state.RequestExec.ID {
+		source.refusalMu.Lock()
+		defer source.refusalMu.Unlock()
+	}
 	if p.state.BudgetAttempt != nil {
 		p.state.BudgetAttempt.Stop()
 		p.state.BudgetAttempt = nil
 	}
-	if p.state.budgetUnreserved || p.state.APIKey == nil || p.state.RequestExec == nil || p.state.httpMeter.ownsDetachedBudget(p.state.RequestExec.ID) {
+	if p.state.budgetUnreserved || p.state.APIKey == nil || p.state.RequestExec == nil ||
+		p.state.budgetReleasedExecutionID == p.state.RequestExec.ID || p.state.httpMeter.ownsDetachedBudget(p.state.RequestExec.ID) {
 		return nil
 	}
 	persistCtx, cancel := xcontext.DetachWithTimeout(ctx, 10*time.Second)
@@ -141,7 +156,10 @@ func (p *PersistentOutboundTransformer) budgetExecutor(executor pipeline.Executo
 	if p.state.APIKey == nil || p.state.RequestExec == nil {
 		return executor
 	}
-	return &budgetExecutor{Executor: executor, service: p.state.UsageLogService.BudgetService, request: p.state.Request, execution: p.state.RequestExec, held: !p.state.budgetUnreserved, attempt: p.state.BudgetAttempt, state: p.state}
+	return &budgetExecutor{
+		Executor: executor, service: p.state.UsageLogService.BudgetService, state: p.state,
+		request: p.state.Request, execution: p.state.RequestExec, held: !p.state.budgetUnreserved, attempt: p.state.BudgetAttempt,
+	}
 }
 
 func (e *budgetExecutor) beginDispatch(ctx context.Context) error {
@@ -203,7 +221,14 @@ func (e *budgetExecutor) DoStream(ctx context.Context, request *httpclient.Reque
 		return stream, nil
 	}
 	checkRefusal := e.execution.Selection != nil && e.execution.Selection.UpstreamTransport == responses.TransportWebSocket
-	return &budgetStream{Stream: stream, ctx: ctx, service: e.service, executionID: e.execution.ID, attempt: e.attempt, cancel: cancel, meter: e.state.httpMeter, checkRefusal: checkRefusal}, nil
+	source := &budgetStream{
+		Stream: stream, ctx: ctx, service: e.service, executionID: e.execution.ID, attempt: e.attempt, cancel: cancel,
+		meter: e.state.httpMeter, checkRefusal: checkRefusal, releasedExecutionID: &e.state.budgetReleasedExecutionID,
+	}
+	if checkRefusal {
+		e.state.budgetStream = source
+	}
+	return source, nil
 }
 
 // MarkSent fences the transport before checkout. Only the transport can
@@ -216,6 +241,9 @@ func (e *budgetExecutor) releaseUnsent(ctx context.Context, request *httpclient.
 			defer cancel()
 			if err := e.service.ReleaseUnwrittenAttempt(persistCtx, e.execution.ID); err != nil {
 				return errors.Join(cause, &biz.BudgetDenied{Reason: "accounting_unavailable"})
+			}
+			if errors.Is(cause, shared.ErrUpstreamContinuationRejected) {
+				e.state.budgetReleasedExecutionID = e.execution.ID
 			}
 		}
 		return cause
@@ -234,35 +262,65 @@ func transportConfirmedUnsent(err error) bool {
 
 type budgetStream struct {
 	streams.Stream[*httpclient.StreamEvent]
-	checkRefusal bool
-	current      *httpclient.StreamEvent
-	meter        *httpAttemptMeter
-	ctx          context.Context
-	service      *biz.BudgetService
-	executionID  int
-	attempt      *biz.BudgetAttempt
-	cancel       context.CancelFunc
+	checkRefusal        bool
+	refusalMu           sync.Mutex
+	closed              bool
+	releaseErr          error
+	current             *httpclient.StreamEvent
+	meter               *httpAttemptMeter
+	ctx                 context.Context
+	service             *biz.BudgetService
+	executionID         int
+	attempt             *biz.BudgetAttempt
+	cancel              context.CancelFunc
+	releasedExecutionID *int
 }
 
 // WS 在建立流之后才收到拒收帧。只有第一帧能证明上游没有开始执行。
 func (s *budgetStream) Next() bool {
-	s.current = nil
-	if !s.Stream.Next() {
-		return false
-	}
-	s.current = s.Stream.Current()
-	if s.checkRefusal {
+	checkRefusal := s.checkRefusal
+	if checkRefusal {
 		s.checkRefusal = false
-		cause := responses.TopLevelWebSocketError([]*httpclient.StreamEvent{s.current})
-		if rejection, ok := errors.AsType[*httpclient.Error](cause); ok && !errors.Is(cause, httpclient.ErrRequestMayHaveExecuted) && biz.BillingRequestRejected(rejection.StatusCode) {
-			ctx, cancel := xcontext.DetachWithTimeout(s.ctx, 10*time.Second)
-			defer cancel()
-			if err := s.service.ReleaseUnwrittenAttempt(ctx, s.executionID); err != nil {
-				log.Error(ctx, "release rejected WebSocket attempt", log.Cause(err))
-			}
+		// Cancellation can close the source while its first read or release is
+		// still in flight. Later frames cannot release a hold and need no lock.
+		s.refusalMu.Lock()
+		defer s.refusalMu.Unlock()
+		if s.closed {
+			return false
 		}
 	}
-	return true
+	s.current = nil
+	next := s.Stream.Next()
+	if next {
+		s.current = s.Stream.Current()
+	}
+	if !checkRefusal {
+		return next
+	}
+	if next {
+		cause := responses.TopLevelWebSocketError([]*httpclient.StreamEvent{s.current})
+		rejection, ok := errors.AsType[*httpclient.Error](cause)
+		if !ok || errors.Is(cause, httpclient.ErrRequestMayHaveExecuted) || !biz.BillingRequestRejected(rejection.StatusCode) {
+			return true
+		}
+	} else {
+		// The WS reader consumes a rejected continuation rather than yielding it.
+		cause := s.Err()
+		if !errors.Is(cause, shared.ErrUpstreamContinuationRejected) || errors.Is(cause, httpclient.ErrRequestMayHaveExecuted) {
+			return false
+		}
+	}
+	ctx, cancel := xcontext.DetachWithTimeout(s.ctx, 10*time.Second)
+	defer cancel()
+	if err := s.service.ReleaseUnwrittenAttempt(ctx, s.executionID); err != nil {
+		log.Error(ctx, "release rejected WebSocket attempt", log.Cause(err))
+		if !next {
+			s.releaseErr = errors.Join(s.Stream.Err(), &biz.BudgetDenied{Reason: "accounting_unavailable"})
+		}
+	} else if !next {
+		*s.releasedExecutionID = s.executionID
+	}
+	return next
 }
 
 func (s *budgetStream) Current() *httpclient.StreamEvent { return s.current }
@@ -271,11 +329,15 @@ func (s *budgetStream) Close() error {
 	if s.cancel != nil {
 		defer s.cancel()
 	}
+	// Closing transport must unblock Next before waiting on its refusal work.
+	err := s.Stream.Close()
 	if s.attempt != nil {
 		s.attempt.Stop()
 	}
-	err := s.Stream.Close()
-	if s.meter.ownsDetachedBudget(s.executionID) {
+	s.refusalMu.Lock()
+	defer s.refusalMu.Unlock()
+	s.closed = true
+	if *s.releasedExecutionID == s.executionID || s.meter.ownsDetachedBudget(s.executionID) {
 		return err
 	}
 	ctx, cancel := xcontext.DetachWithTimeout(s.ctx, 10*time.Second)
@@ -303,6 +365,9 @@ func budgetOwnerError(attempt *biz.BudgetAttempt) error {
 func (s *budgetStream) Err() error {
 	if err := budgetOwnerError(s.attempt); err != nil {
 		return err
+	}
+	if s.releaseErr != nil {
+		return s.releaseErr
 	}
 	return s.Stream.Err()
 }
