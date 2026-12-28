@@ -1,5 +1,11 @@
 # Fork 维护台账
 
+## 未发布：Responses WebSocket 续聊与传输诊断
+
+[转发行为](zh/guides/codex-integration.md#websocket-与-http-回退)增加本地缓存、空闲期限、实例容量和连接保活设置。配置随系统设置备份。WS 本地恢复限于同一客户端连接和流，HTTP 续聊独立保留历史。逐次传输数据沿用执行记录的选择信息，旧记录不补算，无需数据库迁移。
+
+同步上游时核对 [WS 入口](../internal/server/api/responses_websocket.go)的消息大小协商与分帧、[缓存回收](../internal/server/api/responses_websocket_cache_test.go)对排队请求和原生连接的保护，以及[双网关传输](../internal/server/api/responses_two_gateways_test.go)两端的字节数。检查历史缺失时没有向无状态渠道发送裸 ID，已开始发送的请求没有自动重放。
+
 ## rc1-fork.61 密钥分组分页设置（2026-12-28）
 
 [精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.61)从提交 [`7cc367ef6`](https://github.com/Syh1906/axon-hub/commit/7cc367ef664e6c495b459dfbd37a38bcfa977aca) 发布。[分支测试](https://github.com/Syh1906/axon-hub/actions/runs/52218831648)、[构建](https://github.com/Syh1906/axon-hub/actions/runs/52218831748)、[静态检查](https://github.com/Syh1906/axon-hub/actions/runs/52218831683)和 [Go 漏洞检查](https://github.com/Syh1906/axon-hub/actions/runs/52218831806)通过。[发布流程](https://github.com/Syh1906/axon-hub/actions/runs/52219791664)已验证镜像在 PostgreSQL 17 上启动。唯一附件 `release.json` 记录的镜像摘要与 GHCR 上的 Linux amd64、arm64 多架构清单摘要一致，均为 `sha256:bbf3c664f91e53bf8a36f43909b152f47f4fb12b3558340cfb2f5671b19a77f9`。

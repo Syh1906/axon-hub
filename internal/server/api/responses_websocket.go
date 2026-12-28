@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,14 +9,16 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/go-json-experiment/json/jsontext"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
-	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/log"
@@ -30,8 +33,8 @@ import (
 const (
 	responseCreateWebSocketEventType   = "response.create"
 	responsesWebSocketMaxMessageSize   = 128 << 20 // 128 MiB
+	responsesWebSocketEventLimit       = 64 << 20
 	responsesWebSocketIdleTimeout      = 5 * time.Minute
-	responsesWebSocketPingInterval     = responsesWebSocketIdleTimeout / 2
 	responsesWebSocketPingWriteTimeout = 10 * time.Second
 	responsesWebSocketWriteTimeout     = 10 * time.Second
 	responsesWebSocketMaxActive        = 16
@@ -46,6 +49,7 @@ type responsesWebSocketErrorFunc func(context.Context, error) *httpclient.Error
 // serveResponsesWebSocket implements the downstream Responses WebSocket mode.
 func serveResponsesWebSocket(
 	c *gin.Context,
+	cache *responsesWebSocketCache,
 	requestTimeout time.Duration,
 	process responsesWebSocketProcessFunc,
 	transformError responsesWebSocketErrorFunc,
@@ -62,8 +66,16 @@ func serveResponsesWebSocket(
 	}
 	c.Request = c.Request.WithContext(ctx)
 
+	if err := cache.refresh(ctx); err != nil {
+		log.Error(ctx, "Failed to load Responses WebSocket settings", log.Cause(err))
+		JSONError(c, http.StatusServiceUnavailable, errors.New("Responses WebSocket settings unavailable"))
+		return
+	}
 	responseHeaders := c.Writer.Header().Clone()
 	responseHeaders.Set(responses.IndependentRequestsHeader, "1")
+	// Codex compares the whole serialized message before fragmenting it.
+	// Advertise the JSON admission limit, not the larger raw read buffer.
+	responseHeaders.Set("X-Codex-Websocket-Max-Message-Bytes", strconv.Itoa(min(responsesWebSocketMaxMessageSize, httpclient.MaxRequestBodySize())))
 	if c.Request.Header.Get(responses.WebSocketProgressHeader) == "1" {
 		responseHeaders.Set(responses.WebSocketProgressHeader, "1")
 	}
@@ -86,7 +98,7 @@ func serveResponsesWebSocket(
 		})
 		defer stop()
 	}
-	writer := &responsesWebSocketWriter{conn: conn}
+	writer := &responsesWebSocketWriter{conn: responsesClientConn{conn}}
 
 	conn.SetReadLimit(responsesWebSocketMaxMessageSize)
 	if err := conn.SetReadDeadline(time.Now().Add(responsesWebSocketIdleTimeout)); err != nil {
@@ -99,9 +111,9 @@ func serveResponsesWebSocket(
 
 	pingDone := make(chan struct{})
 	defer close(pingDone)
-	go runResponsesWebSocketPings(ctx, conn, pingDone)
+	go runResponsesWebSocketPings(ctx, conn, pingDone, cache)
 
-	dispatcher := newResponsesWebSocketDispatcher(ctx, cancelSession, conn, writer, c.Request, requestTimeout, process, transformError)
+	dispatcher := newResponsesWebSocketDispatcher(ctx, cancelSession, conn, writer, c.Request, requestTimeout, process, transformError, cache)
 	defer dispatcher.wait()
 	for {
 		messageType, reader, readErr := conn.NextReader()
@@ -158,6 +170,13 @@ func serveResponsesWebSocket(
 			continue
 		}
 
+		if err := cache.refresh(ctx); err != nil {
+			lease.Release()
+			if writeErr := writeResponsesWebSocketError(writer, transformResponsesWebSocketError(ctx, err, transformError), streamID); writeErr != nil {
+				return
+			}
+			continue
+		}
 		lane, laneErr := dispatcher.lane(streamID)
 		if laneErr != nil {
 			lease.Release()
@@ -167,6 +186,7 @@ func serveResponsesWebSocket(
 			continue
 		}
 		if !dispatcher.reserve(len(message)) {
+			dispatcher.rejectQueued(lane, frame)
 			lease.Release()
 			if err := writeResponsesWebSocketError(writer, responsesWebSocketQueueLimitError(), streamID); err != nil {
 				return
@@ -176,6 +196,30 @@ func serveResponsesWebSocket(
 
 		dispatcher.dispatch(lane, frame)
 	}
+}
+
+var errResponsesMessageTooLarge = errors.New("response event exceeds the client's 64 MiB message limit")
+
+type responsesClientConn struct{ *websocket.Conn }
+
+func (c responsesClientConn) WriteMessage(kind int, data []byte) error {
+	// Gorilla's server WriteMessage fast path always emits a single frame.
+	// Codex can read a 64 MiB event, but each frame must fit in 16 MiB.
+	if len(data) <= 16<<20 {
+		return c.Conn.WriteMessage(kind, data)
+	}
+	w, err := c.NextWriter(kind)
+	if err != nil {
+		return err
+	}
+	for len(data) > 0 {
+		n := min(len(data), 1<<20)
+		if _, err := w.Write(data[:n]); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	return w.Close()
 }
 
 type responsesWebSocketWriter struct {
@@ -189,9 +233,21 @@ type responsesWebSocketMessageWriter interface {
 }
 
 type responsesWebSocketLane struct {
-	session responsesWebSocketSession
-	tail    <-chan struct{}
-	owner   *shared.ResponsesLane
+	index     int
+	idleBytes int64
+	queued    int
+	last      time.Time
+	session   responsesWebSocketSession
+	tail      <-chan struct{}
+	owner     *shared.ResponsesLane
+	// A client can respond to the terminal before Deliver publishes its
+	// snapshot. This ID permits queuing a rejection, never continuation.
+	publishing atomic.Pointer[string]
+	// Only the socket reader enqueues work. Deduplicate each possible
+	// reference independently while an old and new ID coexist.
+	rejectedParent     string
+	rejectedPublishing string
+	rejectedWarmup     string
 }
 
 type responsesWebSocketDispatcher struct {
@@ -214,6 +270,7 @@ type responsesWebSocketDispatcher struct {
 	lastResponse   map[string]string
 	queueBudget    *shared.ResponsesBudget
 	retainedBudget *shared.ResponsesBudget
+	cache          *responsesWebSocketCache
 }
 
 func newResponsesWebSocketDispatcher(
@@ -225,6 +282,7 @@ func newResponsesWebSocketDispatcher(
 	requestTimeout time.Duration,
 	process responsesWebSocketProcessFunc,
 	transformError responsesWebSocketErrorFunc,
+	cache *responsesWebSocketCache,
 ) *responsesWebSocketDispatcher {
 	return &responsesWebSocketDispatcher{
 		ctx:            ctx,
@@ -241,7 +299,8 @@ func newResponsesWebSocketDispatcher(
 		responses:      make(map[string]*responsesWebSocketResponse),
 		lastResponse:   make(map[string]string),
 		queueBudget:    shared.NewResponsesBudget(128 << 20),
-		retainedBudget: shared.NewResponsesBudget(64 << 20),
+		retainedBudget: shared.NewConnectionBudget(64<<20, cache.adjust, cache.expire),
+		cache:          cache,
 	}
 }
 
@@ -272,7 +331,7 @@ func (d *responsesWebSocketDispatcher) lane(streamID string) (*responsesWebSocke
 
 	ready := make(chan struct{})
 	close(ready)
-	lane := &responsesWebSocketLane{tail: ready}
+	lane := &responsesWebSocketLane{tail: ready, index: -1}
 	lane.owner = shared.NewResponsesLane("responses-lane-"+uuid.NewString(), d.retainedBudget)
 	lane.session.budget = d.retainedBudget
 	d.lanes[streamID] = lane
@@ -283,14 +342,47 @@ func (d *responsesWebSocketDispatcher) lane(streamID string) (*responsesWebSocke
 	return lane, nil
 }
 
+func (d *responsesWebSocketDispatcher) rejectQueued(lane *responsesWebSocketLane, frame responsesFrame) {
+	id := frame.rejectedParent()
+	if id == "" || id == lane.rejectedParent || id == lane.rejectedPublishing || id == lane.rejectedWarmup {
+		return
+	}
+	// Check the pending handoff first: once cleared, any successful
+	// publication is already visible in Record.
+	if pending := lane.publishing.Load(); pending != nil && *pending == id {
+		lane.rejectedPublishing = *pending
+	} else if parent := lane.owner.Record().ID; parent == id {
+		lane.rejectedParent = parent
+	} else if warmup := lane.session.currentWarmup(); warmup == id {
+		lane.rejectedWarmup = warmup
+	} else {
+		return
+	}
+	d.cache.pin(lane)
+	previous := lane.tail
+	done := make(chan struct{})
+	lane.tail = done
+	d.wg.Go(func() {
+		defer close(done)
+		defer d.cache.unpin(lane)
+		// Wait for already accepted work, without blocking interrupts on
+		// the socket reader. The ID may have been superseded in the meantime.
+		<-previous
+		lane.rejectParent(id)
+	})
+}
+
 func (d *responsesWebSocketDispatcher) dispatch(lane *responsesWebSocketLane, frame responsesFrame) {
+	lane.rejectedParent, lane.rejectedPublishing, lane.rejectedWarmup = "", "", ""
 	bodyRead := time.Now()
+	d.cache.pin(lane)
 	previous := lane.tail
 	done := make(chan struct{})
 	lane.tail = done
 	d.wg.Go(func() {
 		// The next turn may need this turn's capacity as soon as it wakes.
 		defer close(done)
+		defer d.cache.unpin(lane)
 		defer frame.lease.Release()
 		defer func() { <-d.pending }()
 		defer d.queueBudget.Replace(len(frame.raw), 0)
@@ -304,11 +396,9 @@ func (d *responsesWebSocketDispatcher) dispatch(lane *responsesWebSocketLane, fr
 			}
 		}()
 
-		select {
-		case <-previous:
-		case <-d.ctx.Done():
-			return
-		}
+		// Even a canceled waiter must not signal its successor while the
+		// preceding turn still owns this lane.
+		<-previous
 		select {
 		case d.active <- struct{}{}:
 			defer func() { <-d.active }()
@@ -316,7 +406,21 @@ func (d *responsesWebSocketDispatcher) dispatch(lane *responsesWebSocketLane, fr
 			return
 		}
 
-		if err := d.processMessage(lane, frame, bodyRead); err != nil {
+		if d.ctx.Err() != nil {
+			return
+		}
+		defer func() { lane.session.previous = "" }()
+		err := d.processMessage(lane, frame, bodyRead)
+		if errors.Is(err, errResponsesMessageTooLarge) {
+			// This turn may already have been billed. Fail just this lane;
+			// never acknowledge the unwritten event or replay the turn.
+			lane.rejectContinuation(http.StatusBadRequest)
+			err = writeResponsesWebSocketError(d.writer, &httpclient.Error{
+				StatusCode: http.StatusBadRequest,
+				Body:       []byte(`{"error":{"type":"invalid_request_error","code":"response_too_large","message":"Response event exceeds 64 MiB. The upstream request may have completed; do not replay automatically."}}`),
+			}, frame.streamID)
+		}
+		if err != nil {
 			if !errors.Is(err, context.Canceled) && d.ctx.Err() == nil {
 				log.Warn(d.ctx, "Failed to write Responses WebSocket result", log.Cause(err))
 			}
@@ -328,17 +432,41 @@ func (d *responsesWebSocketDispatcher) dispatch(lane *responsesWebSocketLane, fr
 	})
 }
 
+// Only admitted turns run here, in FIFO order. A rejected create must
+// invalidate its own parent, never another stream's most recent response.
+func (l *responsesWebSocketLane) rejectContinuation(status int) {
+	if l == nil || status < 400 || status >= 600 || l.session.previous == "" {
+		return
+	}
+	l.rejectParent(l.session.previous)
+}
+
+func (l *responsesWebSocketLane) rejectParent(id string) {
+	if id == l.session.warmupID {
+		l.session.releaseWarmup()
+		return
+	}
+	l.owner.RejectParent(id)
+}
+
+func (r *responsesWebSocketResponse) writeError(writer *responsesWebSocketWriter, failure *httpclient.Error) error {
+	r.lane.rejectContinuation(failure.StatusCode)
+	return writeResponsesWebSocketError(writer, failure, r.streamID)
+}
+
 func (d *responsesWebSocketDispatcher) processMessage(lane *responsesWebSocketLane, frame responsesFrame, bodyRead time.Time) error {
 	streamID := frame.streamID
 	request, warmup, requestErr := lane.session.prepareFrame(d.rawRequest, frame)
 	defer lane.session.releaseConsumedWarmup()
 	if requestErr != nil {
+		lane.rejectContinuation(requestErr.StatusCode)
 		return writeResponsesWebSocketError(d.writer, requestErr, streamID)
 	}
 	if warmup != nil {
 		return writeResponsesWebSocketWarmup(d.writer, warmup, streamID)
 	}
 
+	lane.owner.BeginUpload(len(frame.raw), lane.session.uploadMode, d.cache.policy.Load().CacheEnabled)
 	requestCtx, clock := contexts.WithRequestClock(shared.WithResponsesLane(d.ctx, lane.owner), bodyRead)
 	// 控制帧没有 stream_id，仅用于协商过的默认流，不传响应编号、正文或工具参数。
 	if streamID == "" && d.rawRequest.Header.Get(responses.WebSocketProgressHeader) == "1" {
@@ -366,13 +494,18 @@ func (d *responsesWebSocketDispatcher) processMessage(lane *responsesWebSocketLa
 	result, processErr := d.process(requestCtx, request)
 	defer reportRequestTiming(requestCtx, clock, result.RequestID, processErr != nil)
 	if processErr != nil {
-		lane.owner.RetireLeases()
 		httpErr := transformResponsesWebSocketError(requestCtx, processErr, d.transformError)
+		if lane.session.previous == "" {
+			lane.owner.RetireLeases()
+		} else {
+			lane.rejectContinuation(httpErr.StatusCode)
+		}
 		return writeResponsesWebSocketError(d.writer, httpErr, streamID)
 	}
 
-	response := &responsesWebSocketResponse{dispatcher: d, streamID: streamID, cancel: cancel}
+	response := &responsesWebSocketResponse{dispatcher: d, lane: lane, streamID: streamID, cancel: cancel}
 	defer response.finish()
+	defer lane.publishing.Store(nil)
 	return writeResponsesWebSocketResult(requestCtx, d.writer, result, d.transformError, streamID, response)
 }
 
@@ -380,19 +513,21 @@ func (d *responsesWebSocketDispatcher) wait() {
 	d.cancel()
 	d.wg.Wait()
 	for _, lane := range d.lanes {
-		lane.owner.Close()
-		lane.session.releaseWarmup()
+		d.cache.detach(lane)
 	}
 }
 
-func runResponsesWebSocketPings(ctx context.Context, conn *websocket.Conn, done <-chan struct{}) {
+func runResponsesWebSocketPings(ctx context.Context, conn interface {
+	WriteControl(int, []byte, time.Time) error
+}, done <-chan struct{}, cache *responsesWebSocketCache) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			log.Error(ctx, "Panic while sending Responses WebSocket pings", log.Any("panic", recovered))
 		}
 	}()
 
-	ticker := time.NewTicker(responsesWebSocketPingInterval)
+	policy := cache.policy.Load()
+	ticker := time.NewTicker(time.Duration(policy.PingSeconds) * time.Second)
 	defer ticker.Stop()
 
 	for {
@@ -402,6 +537,12 @@ func runResponsesWebSocketPings(ctx context.Context, conn *websocket.Conn, done 
 			if err := conn.WriteControl(websocket.PingMessage, nil, deadline); err != nil {
 				return
 			}
+			if err := cache.refresh(ctx); err != nil && ctx.Err() == nil {
+				log.Warn(ctx, "Failed to refresh Responses WebSocket settings", log.Cause(err))
+			}
+		case <-policy.pingChanged:
+			policy = cache.policy.Load()
+			ticker.Reset(time.Duration(policy.PingSeconds) * time.Second)
 		case <-done:
 			return
 		case <-ctx.Done():
@@ -451,6 +592,36 @@ func parseResponsesFrame(message []byte) (responsesFrame, *httpclient.Error) {
 	return f, nil
 }
 
+// A rejected frame has no decoded payload. Unlike stream_id, a provider's
+// response ID has no routing length limit. Match the last exact key without
+// copying the rest of a large frame or treating differently cased keys as IDs.
+func (f responsesFrame) rejectedParent() string {
+	d := jsontext.NewDecoder(bytes.NewBuffer(f.raw), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	if _, err := d.ReadToken(); err != nil {
+		return ""
+	}
+	var id string
+	for d.PeekKind() != '}' {
+		key, err := d.ReadToken()
+		if err != nil {
+			return ""
+		}
+		if key.String() != "previous_response_id" {
+			if d.SkipValue() != nil {
+				return ""
+			}
+			continue
+		}
+		value, err := d.ReadValue()
+		if err != nil {
+			return ""
+		}
+		id = ""
+		_ = json.Unmarshal(value, &id)
+	}
+	return id
+}
+
 func validResponsesWebSocketStreamID(streamID string) bool {
 	if streamID == "" || len(streamID) > maxResponsesStreamID {
 		return false
@@ -466,11 +637,27 @@ func validResponsesWebSocketStreamID(streamID string) bool {
 }
 
 type responsesWebSocketSession struct {
+	previous      string
+	uploadMode    string
+	warmupAt      time.Time
+	warmupMu      sync.Mutex // the reader checks the published ID on queue rejection
 	warmupID      string
 	warmupPayload map[string]json.RawMessage
 	budget        *shared.ResponsesBudget
 	warmupBytes   int
 	warmupLease   *httpclient.BodyLease
+}
+
+func (s *responsesWebSocketSession) currentWarmup() string {
+	s.warmupMu.Lock()
+	defer s.warmupMu.Unlock()
+	return s.warmupID
+}
+
+func (s *responsesWebSocketSession) setWarmupID(id string) {
+	s.warmupMu.Lock()
+	s.warmupID = id
+	s.warmupMu.Unlock()
 }
 
 type responsesWebSocketWarmup struct {
@@ -480,10 +667,15 @@ type responsesWebSocketWarmup struct {
 }
 
 func (s *responsesWebSocketSession) prepareFrame(rawRequest *http.Request, frame responsesFrame) (*httpclient.Request, *responsesWebSocketWarmup, *httpclient.Error) {
+	if len(frame.raw) > httpclient.MaxRequestBodySize() {
+		s.previous = frame.rejectedParent()
+		return nil, nil, responsesWebSocketRequestError("WebSocket message too large; compact the conversation before retrying.", "input", "request_too_large")
+	}
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(frame.raw, &payload); err != nil {
 		return nil, nil, invalidResponsesWebSocketRequest("invalid response.create JSON payload", "")
 	}
+	s.previous = responseWebSocketStringField(payload, "previous_response_id")
 	generate := true
 	if rawGenerate, ok := payload["generate"]; ok {
 		if err := json.Unmarshal(rawGenerate, &generate); err != nil {
@@ -495,28 +687,12 @@ func (s *responsesWebSocketSession) prepareFrame(rawRequest *http.Request, frame
 	delete(payload, "background")
 	delete(payload, "stream_id")
 
-	previousResponseID := responseWebSocketStringField(payload, "previous_response_id")
-	mergeWarmup := s.warmupID != "" && previousResponseID == s.warmupID
-	var reserved int
-	// Until the merged turn is admitted, its pre-existing warmup remains usable.
-	defer func() {
-		if reserved > 0 {
-			s.budget.Replace(reserved, 0)
-		}
-	}()
+	mergeWarmup := s.warmupID != "" && s.previous == s.warmupID
 	if mergeWarmup {
-		size := responsesWarmupBytes(payload) + s.warmupBytes
-		if size > 64<<20 || !s.budget.Replace(0, size) {
-			return nil, nil, responsesWebSocketRetentionLimitError()
-		}
-		reserved = size
-		if err := frame.lease.Cover(s.warmupLease, int64(size)); err != nil {
-			return nil, nil, responsesBodyCapacityError()
-		}
-		var err error
-		payload, err = mergeResponsesWebSocketWarmup(s.warmupPayload, payload)
-		if err != nil {
-			return nil, nil, invalidResponsesWebSocketRequest(err.Error(), "input")
+		var failure *httpclient.Error
+		payload, failure = s.mergeWarmup(payload, frame.lease, generate)
+		if failure != nil {
+			return nil, nil, failure
 		}
 	}
 
@@ -531,20 +707,19 @@ func (s *responsesWebSocketSession) prepareFrame(rawRequest *http.Request, frame
 			s.budget = shared.NewResponsesBudget(64 << 20)
 		}
 		size := responsesWarmupBytes(payload)
-		if extra := size - (s.warmupBytes + reserved); extra > 0 {
-			if !s.budget.Replace(0, extra) {
-				return nil, nil, responsesWebSocketRetentionLimitError()
-			}
-			reserved += extra
+		extra := max(0, size-s.warmupBytes)
+		if !s.budget.Replace(0, extra) {
+			return nil, nil, responsesWebSocketRetentionLimitError()
 		}
 		held, err := frame.lease.Retain(s.warmupLease, int64(size))
 		if err != nil {
+			s.budget.Replace(extra, 0)
 			return nil, nil, responsesBodyCapacityError()
 		}
-		s.budget.Replace(s.warmupBytes+reserved, size)
-		reserved = 0
+		s.budget.Replace(s.warmupBytes+extra, size)
 		s.warmupBytes = size
-		s.warmupID = id
+		s.setWarmupID(id)
+		s.warmupAt = time.Now()
 		s.warmupPayload = payload
 		s.warmupLease = held
 
@@ -555,9 +730,17 @@ func (s *responsesWebSocketSession) prepareFrame(rawRequest *http.Request, frame
 		}, nil
 	}
 
+	switch {
+	case mergeWarmup:
+		s.uploadMode = "warmup"
+	case s.previous != "":
+		s.uploadMode = "delta"
+	default:
+		s.uploadMode = "full"
+	}
 	payload["stream"] = json.RawMessage("true")
 
-	body, err := json.Marshal(payload)
+	body, err := responses.MarshalWireJSON(payload)
 	if err != nil {
 		return nil, nil, invalidResponsesWebSocketRequest("failed to encode response.create payload", "")
 	}
@@ -567,6 +750,9 @@ func (s *responsesWebSocketSession) prepareFrame(rawRequest *http.Request, frame
 	request.Header = responseWebSocketRequestHeaders(rawRequest.Header)
 
 	genericRequest, err := httpclient.NewJSONRequest(request, body)
+	if errors.Is(err, httpclient.ErrRequestBodyTooLarge) {
+		return nil, nil, responsesWebSocketRequestError("Request body too large; compact the conversation before retrying.", "input", "request_too_large")
+	}
 	if err != nil {
 		return nil, nil, invalidResponsesWebSocketRequest(fmt.Sprintf("failed to read response.create payload: %v", err), "")
 	}
@@ -581,82 +767,112 @@ func (s *responsesWebSocketSession) prepareFrame(rawRequest *http.Request, frame
 	}
 	if mergeWarmup {
 		s.budget.Replace(s.warmupBytes, 0)
-		s.warmupBytes, reserved = reserved, 0
-		s.warmupID, s.warmupPayload = "", nil
+		s.warmupBytes = 0
+		s.setWarmupID("")
+		s.warmupPayload = nil
+		s.previous = responseWebSocketStringField(payload, "previous_response_id")
 	}
 
 	return genericRequest, nil, nil
 }
 
-func mergeResponsesWebSocketWarmup(
-	base map[string]json.RawMessage,
-	continuation map[string]json.RawMessage,
-) (map[string]json.RawMessage, error) {
-	merged := maps.Clone(base)
+func (s *responsesWebSocketSession) mergeWarmup(continuation map[string]json.RawMessage, lease *httpclient.BodyLease, generate bool) (map[string]json.RawMessage, *httpclient.Error) {
+	merged := maps.Clone(s.warmupPayload)
 	for key, value := range continuation {
-		if key == "input" || key == "previous_response_id" {
-			continue
+		if key != "input" && key != "previous_response_id" {
+			merged[key] = value
 		}
-		merged[key] = value
 	}
-
-	baseInput, baseHasInput := base["input"]
-	continuationInput, continuationHasInput := continuation["input"]
-	switch {
-	case baseHasInput && continuationHasInput:
-		items, err := appendResponsesWebSocketInput(baseInput, continuationInput)
-		if err != nil {
-			return nil, err
+	base, next := merged["input"], continuation["input"]
+	var first, second responsesInputItems
+	join := base != nil && next != nil
+	size := len(base)
+	if join {
+		if !first.parse(base) || !second.parse(next) {
+			return nil, invalidResponsesWebSocketRequest("input must be a string or an array", "input")
 		}
-		merged["input"] = items
-	case continuationHasInput:
-		merged["input"] = continuationInput
+		// Codex commonly consumes a warm-up with input: []. RawMessages are
+		// immutable, so only a genuine append needs a second array buffer.
+		switch {
+		case len(second.raw) == 0 && base[0] == '[':
+			join = false
+		case len(first.raw) == 0 && next[0] == '[':
+			join = false
+			merged["input"], size = next, len(next)
+		default:
+			size = first.size() + second.size() + 2
+			if len(first.raw) > 0 && len(second.raw) > 0 {
+				size++
+			}
+		}
+	} else if next != nil {
+		merged["input"] = next
+		size = len(next)
 	}
-
-	if previous, ok := base["previous_response_id"]; ok {
-		merged["previous_response_id"] = previous
-	} else {
-		delete(merged, "previous_response_id")
+	// Reject before allocating the joined array. Count overridden fields once
+	// and use the two existing body leases as credit. The final wire size is
+	// checked separately after encoding keys, separators and stream metadata.
+	total := responsesWarmupBytes(merged) - len(merged["input"]) + size
+	if total > httpclient.MaxRequestBodySize() {
+		if !generate {
+			return nil, responsesWebSocketRetentionLimitError()
+		}
+		return nil, responsesWebSocketRequestError("Request body too large; compact the conversation before retrying.", "input", "request_too_large")
 	}
-
+	if err := lease.Cover(s.warmupLease, int64(total)); err != nil {
+		return nil, responsesBodyCapacityError()
+	}
+	if !join {
+		return merged, nil
+	}
+	items := make([]byte, 1, size)
+	items[0] = '['
+	items = first.appendTo(items)
+	if len(first.raw) > 0 && len(second.raw) > 0 {
+		items = append(items, ',')
+	}
+	items = second.appendTo(items)
+	merged["input"] = append(items, ']')
 	return merged, nil
 }
 
-func appendResponsesWebSocketInput(first, second json.RawMessage) (json.RawMessage, error) {
-	firstItems, err := responsesWebSocketInputItems(first)
-	if err != nil {
-		return nil, err
-	}
-	secondItems, err := responsesWebSocketInputItems(second)
-	if err != nil {
-		return nil, err
-	}
+const responsesUserInputPrefix = `{"type":"message","role":"user","content":`
 
-	items := append(firstItems, secondItems...)
-	return json.Marshal(items)
+type responsesInputItems struct {
+	raw  []byte
+	text bool
 }
 
-func responsesWebSocketInputItems(input json.RawMessage) ([]json.RawMessage, error) {
-	var items []json.RawMessage
-	if err := json.Unmarshal(input, &items); err == nil {
-		return items, nil
+// The create envelope already validated each RawMessage. Borrow array
+// contents and wrap string inputs only when writing the joined array.
+func (items *responsesInputItems) parse(input json.RawMessage) bool {
+	switch input[0] {
+	case '[':
+		items.raw = bytes.TrimSpace(input[1 : len(input)-1])
+	case '"':
+		items.raw, items.text = input, true
+	case 'n':
+		// null contributes no items.
+	default:
+		return false
 	}
+	return true
+}
 
-	var text string
-	if err := json.Unmarshal(input, &text); err != nil {
-		return nil, fmt.Errorf("input must be a string or an array")
+func (items responsesInputItems) size() int {
+	if items.text {
+		return len(responsesUserInputPrefix) + len(items.raw) + 1
 	}
+	return len(items.raw)
+}
 
-	item, err := json.Marshal(gin.H{
-		"type":    "message",
-		"role":    "user",
-		"content": text,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to encode warmup input: %w", err)
+func (items responsesInputItems) appendTo(dst []byte) []byte {
+	if items.text {
+		dst = append(dst, responsesUserInputPrefix...)
+		dst = append(dst, items.raw...)
+		return append(dst, '}')
 	}
-
-	return []json.RawMessage{item}, nil
+	return append(dst, items.raw...)
 }
 
 func responseWebSocketStringField(payload map[string]json.RawMessage, key string) string {
@@ -715,6 +931,7 @@ func responseWebSocketRequestHeaders(headers http.Header) http.Header {
 		}
 	}
 	result.Del(responses.IndependentRequestsHeader)
+	result.Del("X-Codex-Websocket-Max-Message-Bytes")
 	result.Del(responses.WebSocketProgressHeader)
 	result.Del("Content-Encoding")
 	result.Del("Content-Length")
@@ -738,40 +955,45 @@ func writeResponsesWebSocketResult(
 		terminalSeen := false
 		terminalTracker := orchestrator.NewStreamTerminalTracker(streamExpectedChoices(stream))
 		for stream.Next() {
-			if interrupted, err := control.writeInterruption(ctx, writer, result, transformError); interrupted {
-				return err
-			}
 			if err := ctx.Err(); err != nil {
+				if interrupted, writeErr := control.writeInterruption(ctx, writer, result, transformError); interrupted {
+					return writeErr
+				}
 				if terminalSeen || errors.Is(err, context.Canceled) {
 					return nil
 				}
-				return writeResponsesWebSocketError(writer, transformResponsesWebSocketError(ctx, err, transformError), streamID)
+				return control.writeError(writer, transformResponsesWebSocketError(ctx, err, transformError))
 			}
 			event := stream.Current()
 			if event == nil || len(event.Data) == 0 {
 				continue
 			}
-			data, err := withResponsesWebSocketStreamID(event.Data, streamID)
-			if err != nil {
-				return err
-			}
-			eventType := gjson.GetBytes(event.Data, "type").String()
-			status := gjson.GetBytes(event.Data, "response.status").String()
+			writing := false
 			if err := writeStreamDelivery(ctx, stream, func() (bool, error) {
-				if err := control.write(ctx, writer, data); err != nil {
+				writing = true
+				completed, err := control.write(ctx, writer, event)
+				if err != nil {
 					return false, err
 				}
 				terminal := !terminalSeen && terminalTracker.Observe(event)
 				if terminal {
 					terminalSeen = true
 				}
-				return terminal && (event.Type == "response.completed" || eventType == "response.completed") &&
-					(event.Type == "response.completed" || event.Type == "") &&
-					(eventType == "response.completed" || eventType == "") &&
-					(status == "completed" || status == ""), nil
+				return terminal && completed, nil
 			}); err != nil {
-				if errors.Is(err, biz.ErrRequestInterrupted) {
-					return writeResponsesWebSocketError(writer, transformResponsesWebSocketError(ctx, err, transformError), streamID)
+				// A turn can expire while waiting for delivery admission. Once a
+				// socket write starts, failure may instead mean a partial frame.
+				expired := !writing && errors.Is(err, context.DeadlineExceeded)
+				if expired || errors.Is(err, context.Canceled) {
+					if interrupted, writeErr := control.writeInterruption(ctx, writer, result, transformError); interrupted {
+						return writeErr
+					}
+				}
+				if expired && terminalSeen {
+					return nil
+				}
+				if expired || errors.Is(err, biz.ErrRequestInterrupted) {
+					return control.writeError(writer, transformResponsesWebSocketError(ctx, err, transformError))
 				}
 				return err
 			}
@@ -781,7 +1003,7 @@ func writeResponsesWebSocketResult(
 		}
 
 		if err := stream.Err(); err != nil && !terminalSeen {
-			return writeResponsesWebSocketError(writer, transformResponsesWebSocketError(ctx, err, transformError), streamID)
+			return control.writeError(writer, transformResponsesWebSocketError(ctx, err, transformError))
 		}
 
 		return nil
@@ -790,11 +1012,11 @@ func writeResponsesWebSocketResult(
 	if result.ChatCompletion != nil {
 		var response json.RawMessage
 		if !json.Valid(result.ChatCompletion.Body) {
-			return writeResponsesWebSocketError(writer, invalidResponsesWebSocketRequest("invalid Responses result", ""), streamID)
+			return control.writeError(writer, invalidResponsesWebSocketRequest("invalid Responses result", ""))
 		}
 		response = result.ChatCompletion.Body
 
-		data, err := json.Marshal(gin.H{
+		data, err := responses.MarshalWireJSON(gin.H{
 			"type":            "response.completed",
 			"sequence_number": 0,
 			"response":        response,
@@ -803,14 +1025,14 @@ func writeResponsesWebSocketResult(
 			return err
 		}
 		// 非流式结果也登记响应编号，以确认与完成事件交错到达的中断。
-		if err := control.write(ctx, writer, data); err != nil {
+		if _, err := control.write(ctx, writer, &httpclient.StreamEvent{Data: data}); err != nil {
 			return err
 		}
 		contexts.GetRequestClock(ctx).Wrote(true)
 		return nil
 	}
 
-	return writeResponsesWebSocketError(writer, invalidResponsesWebSocketRequest("Responses request returned no result", ""), streamID)
+	return control.writeError(writer, invalidResponsesWebSocketRequest("Responses request returned no result", ""))
 }
 
 func transformResponsesWebSocketError(ctx context.Context, err error, transformError responsesWebSocketErrorFunc) *httpclient.Error {
@@ -907,6 +1129,9 @@ func responsesWebSocketEvent(streamID string, event gin.H) gin.H {
 }
 
 func writeResponsesWebSocketMessage(writer *responsesWebSocketWriter, messageType int, data []byte) error {
+	if len(data) > responsesWebSocketEventLimit {
+		return errResponsesMessageTooLarge
+	}
 	writer.mu.Lock()
 	defer writer.mu.Unlock()
 
@@ -918,30 +1143,12 @@ func writeResponsesWebSocketMessage(writer *responsesWebSocketWriter, messageTyp
 }
 
 func writeResponsesWebSocketJSON(writer *responsesWebSocketWriter, value any) error {
-	data, err := json.Marshal(value)
+	data, err := responses.MarshalWireJSON(value)
 	if err != nil {
 		return err
 	}
 
 	return writeResponsesWebSocketMessage(writer, websocket.TextMessage, data)
-}
-
-func withResponsesWebSocketStreamID(data []byte, streamID string) ([]byte, error) {
-	if streamID == "" {
-		return data, nil
-	}
-
-	var event map[string]json.RawMessage
-	if err := json.Unmarshal(data, &event); err != nil {
-		return nil, fmt.Errorf("failed to decode Responses WebSocket event: %w", err)
-	}
-	encodedStreamID, err := json.Marshal(streamID)
-	if err != nil {
-		return nil, err
-	}
-	event["stream_id"] = encodedStreamID
-
-	return json.Marshal(event)
 }
 
 func responsesBodyCapacityError() *httpclient.Error {

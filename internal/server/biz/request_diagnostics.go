@@ -46,9 +46,9 @@ func (s *RequestService) SetExecutionSelection(ctx context.Context, id int, sele
 	}).Exec(ctx)
 }
 
-// The existing terminal update also saves the last model observation after the stream drains.
-func attachFinalWebSocketEvidence(update *ent.RequestExecutionUpdate, selection *objects.RequestExecutionSelection) error {
-	selection = selection.FinalWebSocketSelection()
+// The terminal update includes negotiation failures and evidence observed after dispatch.
+func attachFinalExecutionSelection(update *ent.RequestExecutionUpdate, selection *objects.RequestExecutionSelection) error {
+	selection = selection.FinalExecutionSelection()
 	if selection == nil {
 		return nil
 	}

@@ -33,6 +33,18 @@ type ChannelWebSocketEvidence struct {
 	StatusCode int        `json:"status_code,omitempty"`
 }
 
+// ResponsesTransfer measures application payloads, not TLS or WebSocket overhead.
+// A nil count means this phase was not observed, not a zero-byte request.
+type ResponsesTransfer struct {
+	ClientMode      string `json:"client_mode,omitempty"`
+	UpstreamMode    string `json:"upstream_mode,omitempty"`
+	History         string `json:"history,omitempty"`
+	ClientBytes     *int   `json:"client_bytes,omitempty"`
+	RestoredBytes   *int   `json:"restored_bytes,omitempty"`
+	UpstreamBytes   *int   `json:"upstream_bytes,omitempty"`
+	CompressedBytes *int   `json:"compressed_bytes,omitempty"`
+}
+
 // RequestExecutionSelection is an immutable, credential-free snapshot of the
 // selected attempt. A later key remark/channel rename cannot rewrite history.
 type RequestExecutionSelection struct {
@@ -42,6 +54,7 @@ type RequestExecutionSelection struct {
 	ClientTransport         string                    `json:"client_transport,omitempty"`
 	UpstreamTransport       string                    `json:"upstream_transport,omitempty"`
 	TransportFallbackReason string                    `json:"transport_fallback_reason,omitempty"`
+	Transfer                *ResponsesTransfer        `json:"transfer,omitempty"`
 	ChannelName             string                    `json:"channel_name"`
 	Provider                string                    `json:"provider"`
 	KeyHint                 string                    `json:"key_hint,omitempty"`
@@ -61,6 +74,9 @@ type RequestExecutionSelection struct {
 	WebSocketProbe       bool                      `json:"ws_probe,omitempty"`
 	WebSocketEvidence    *ChannelWebSocketEvidence `json:"ws_evidence,omitempty"`
 	webSocketObservation *atomic.Pointer[ChannelWebSocketEvidence]
+	historyObservation   *atomic.Pointer[string]
+	pendingUpload        func(*RequestExecutionSelection) bool
+	selectionDirty       bool
 
 	// An empty dispatch value denotes a legacy row without dispatch tracking.
 	Dispatch string `json:"dispatch,omitempty"`
@@ -75,16 +91,55 @@ func (s *RequestExecutionSelection) ObserveWebSocket() func(*ChannelWebSocketEvi
 	return s.webSocketObservation.Store
 }
 
-func (s *RequestExecutionSelection) FinalWebSocketSelection() *RequestExecutionSelection {
-	if s == nil || s.webSocketObservation == nil {
+// ObserveResponsesHistory binds the cache commit to this execution, not to
+// the lane, which may already be handling the next turn at stream close.
+func (s *RequestExecutionSelection) ObserveResponsesHistory() func(string) {
+	slot := new(atomic.Pointer[string])
+	s.historyObservation = slot
+	return func(reason string) { slot.Store(&reason) }
+}
+
+// DeferUpload rechecks only attempts whose headers preceded the end of the POST.
+func (s *RequestExecutionSelection) DeferUpload(observe func(*RequestExecutionSelection) bool) {
+	s.pendingUpload = observe
+}
+
+// MarkSelectionDirty folds unsaved dispatch evidence into the terminal update.
+func (s *RequestExecutionSelection) MarkSelectionDirty() {
+	s.selectionDirty = true
+}
+
+func (s *RequestExecutionSelection) FinalExecutionSelection() *RequestExecutionSelection {
+	if s == nil {
 		return nil
 	}
-	value := s.webSocketObservation.Load()
-	if value == nil {
+	var evidence *ChannelWebSocketEvidence
+	if s.webSocketObservation != nil {
+		evidence = s.webSocketObservation.Load()
+	}
+	var history *string
+	if s.historyObservation != nil && s.Transfer.History == "" {
+		history = s.historyObservation.Load()
+	}
+	dirty := s.selectionDirty || s.Transfer != nil && s.Dispatch == RequestExecutionDispatchPending
+	if evidence == nil && history == nil && s.pendingUpload == nil {
+		if dirty {
+			return s
+		}
 		return nil
 	}
 	copy := *s
-	copy.WebSocketEvidence = value
+	if s.pendingUpload != nil && !s.pendingUpload(&copy) && !dirty && evidence == nil && history == nil {
+		return nil
+	}
+	if evidence != nil {
+		copy.WebSocketEvidence = evidence
+	}
+	if history != nil && copy.Transfer.History == "" {
+		transfer := *copy.Transfer
+		transfer.History = *history
+		copy.Transfer = &transfer
+	}
 	return &copy
 }
 

@@ -232,6 +232,7 @@ func TestResponsesWebSocketInterruptValidationAndLateCompletion(t *testing.T) {
 		`{"type":"response.interrupt"}`,
 		`{"type":"response.interrupt","response_id":"unknown"}`,
 		`{"type":"response.interrupt","response_id":"unknown","discard_partial_items":"yes"}`,
+		`{"type":"response.interrupt","response_id":"resp_done","mode":"unsupported"}`,
 	} {
 		require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(invalid)))
 		_, event, err := conn.ReadMessage()
@@ -242,7 +243,7 @@ func TestResponsesWebSocketInterruptValidationAndLateCompletion(t *testing.T) {
 	_, _, err := conn.ReadMessage()
 	require.NoError(t, err)
 	for range 2 {
-		require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.interrupt","response_id":"resp_done"}`)))
+		require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.interrupt","response_id":"resp_done","mode":"discard_partial_items"}`)))
 		_, event, err := conn.ReadMessage()
 		require.NoError(t, err)
 		require.Equal(t, "response.interrupt.accepted", gjson.GetBytes(event, "type").String())
@@ -272,8 +273,9 @@ func TestResponsesWebSocketInterruptIsolatesLanesAndDiscardsOnlyPartialItems(t *
 			ctx: ctx, release: release, finishItem: finishItem, canceled: canceled,
 			events: []*httpclient.StreamEvent{
 				{Type: "response.created", Data: []byte(fmt.Sprintf(`{"type":"response.created","response":{"id":"resp_%s","status":"in_progress","output":[]}}`, id))},
-				{Type: "response.output_item.added", Data: []byte(`{"type":"response.output_item.added","output_index":0,"item":{"id":"partial","type":"function_call","arguments":""}}`)},
-				{Type: "response.output_item.done", Data: []byte(`{"type":"response.output_item.done","output_index":0,"item":{"id":"partial","type":"function_call","call_id":"call_b","name":"read","arguments":"{}"}}`)},
+				{Type: "response.output_item.done", Data: []byte(`{"type":"response.output_item.done","output_index":0,"item":{"id":"kept","type":"reasoning","encrypted_content":"<kept>&"}}`)},
+				{Type: "response.output_item.added", Data: []byte(`{"type":"response.output_item.added","output_index":1,"item":{"id":"partial","type":"function_call","arguments":""}}`)},
+				{Type: "response.output_item.done", Data: []byte(`{"type":"response.output_item.done","output_index":1,"item":{"id":"partial","type":"function_call","call_id":"call_b","name":"read","arguments":"{}"}}`)},
 			},
 		}}, nil
 	}
@@ -283,20 +285,23 @@ func TestResponsesWebSocketInterruptIsolatesLanesAndDiscardsOnlyPartialItems(t *
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
 	for _, lane := range []string{"a", "b"} {
 		require.NoError(t, conn.WriteJSON(gin.H{"type": "response.create", "stream_id": lane, "model": "test", "input": lane}))
-		for range 2 {
+		for range 3 {
 			_, _, err := conn.ReadMessage()
 			require.NoError(t, err)
 		}
 	}
-	require.NoError(t, conn.WriteJSON(gin.H{"type": "response.interrupt", "response_id": "resp_a", "discard_partial_items": true}))
-	for index, kind := range []string{"response.interrupt.accepted", "response.completed"} {
+	require.NoError(t, conn.WriteJSON(gin.H{"type": "response.interrupt", "response_id": "resp_a", "mode": "discard_partial_items"}))
+	for index, kind := range []string{"response.interrupt.accepted", "response.incomplete"} {
 		_, event, err := conn.ReadMessage()
 		require.NoError(t, err)
 		require.Equal(t, kind, gjson.GetBytes(event, "type").String())
 		require.Equal(t, "a", gjson.GetBytes(event, "stream_id").String())
-		require.Equal(t, int64(index+2), gjson.GetBytes(event, "sequence_number").Int())
-		if kind == "response.completed" {
-			require.Empty(t, gjson.GetBytes(event, "response.output").Array())
+		require.Equal(t, int64(index+3), gjson.GetBytes(event, "sequence_number").Int())
+		if kind == "response.incomplete" {
+			require.Equal(t, "interrupted", gjson.GetBytes(event, "response.incomplete_details.reason").String())
+			require.Len(t, gjson.GetBytes(event, "response.output").Array(), 1)
+			require.Equal(t, "kept", gjson.GetBytes(event, "response.output.0.id").String())
+			require.Contains(t, string(event), "<kept>&")
 		}
 	}
 	select {
@@ -312,17 +317,192 @@ func TestResponsesWebSocketInterruptIsolatesLanesAndDiscardsOnlyPartialItems(t *
 	require.NoError(t, conn.WriteJSON(gin.H{"type": "response.interrupt", "response_id": "resp_a"}))
 	_, lateAck, err := conn.ReadMessage()
 	require.NoError(t, err)
-	require.Equal(t, int64(4), gjson.GetBytes(lateAck, "sequence_number").Int())
+	require.Equal(t, int64(5), gjson.GetBytes(lateAck, "sequence_number").Int())
 	require.NoError(t, conn.WriteJSON(gin.H{"type": "response.interrupt", "response_id": "resp_b"}))
-	_, _, err = conn.ReadMessage()
+	_, ack, err := conn.ReadMessage()
 	require.NoError(t, err)
+	require.Equal(t, "response.interrupt.accepted", gjson.GetBytes(ack, "type").String())
 	close(finishItem)
 	for _, kind := range []string{"response.output_item.done", "response.completed"} {
 		_, event, err := conn.ReadMessage()
 		require.NoError(t, err)
 		require.Equal(t, kind, gjson.GetBytes(event, "type").String())
 		require.Equal(t, "b", gjson.GetBytes(event, "stream_id").String())
+		if kind == "response.completed" {
+			require.Len(t, gjson.GetBytes(event, "response.output").Array(), 2)
+			require.Equal(t, "kept", gjson.GetBytes(event, "response.output.0.id").String())
+			require.Equal(t, "call_b", gjson.GetBytes(event, "response.output.1.call_id").String())
+		}
 	}
+}
+
+type interruptDeliveryStream struct {
+	*responsesWebSocketDeliveryStream
+	ctx      context.Context
+	phase    string
+	entered  chan struct{}
+	terminal bool
+}
+
+func (s *interruptDeliveryStream) Current() *httpclient.StreamEvent {
+	event := s.Stream.Current()
+	s.terminal = event.Type == "response.completed"
+	if s.terminal && s.phase == "Current" {
+		close(s.entered)
+		<-s.ctx.Done()
+	}
+	return event
+}
+
+func (s *interruptDeliveryStream) Deliver(ctx context.Context, write func() (bool, error)) error {
+	if s.terminal && s.phase == "Deliver" {
+		close(s.entered)
+		<-ctx.Done()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.terminal && s.phase == "Write" {
+		close(s.entered)
+		<-ctx.Done()
+	}
+	terminal, err := write()
+	if err == nil && terminal {
+		s.AcknowledgeDelivery()
+	}
+	return err
+}
+
+func TestResponsesWebSocketInterruptDuringDelivery(t *testing.T) {
+	for _, phase := range []string{"Current", "Deliver", "Write"} {
+		t.Run(phase, func(t *testing.T) {
+			source := newResponsesWebSocketDeliveryStream("response.completed")
+			source.Stream = streams.SliceStream([]*httpclient.StreamEvent{
+				{Type: "response.created", Data: []byte(`{"type":"response.created","response":{"id":"active","status":"in_progress","output":[]}}`)},
+				{Type: "response.completed", Data: []byte(`{"type":"response.completed","response":{"id":"active","status":"completed","output":[{"id":"unwritten"}]}}`)},
+			})
+			entered := make(chan struct{})
+			var retained atomic.Int32
+			process := func(ctx context.Context, request *httpclient.Request) (orchestrator.ChatCompletionResult, error) {
+				if gjson.GetBytes(request.Body, "input").String() == "other" {
+					return orchestrator.ChatCompletionResult{ChatCompletion: &httpclient.Response{Body: []byte(`{"id":"other","status":"completed","output":[]}`)}}, nil
+				}
+				return orchestrator.ChatCompletionResult{
+					ChatCompletionStream:        &interruptDeliveryStream{responsesWebSocketDeliveryStream: source, ctx: ctx, phase: phase, entered: entered},
+					RetainResponsesContinuation: func([]byte) error { retained.Add(1); return nil },
+				}, nil
+			}
+			server := newResponsesWebSocketTestServer(t, process, nil)
+			conn := dialResponsesWebSocket(t, server.URL, nil)
+			defer conn.Close()
+			require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+			require.NoError(t, conn.WriteJSON(gin.H{"type": "response.create", "stream_id": "a", "model": "test", "input": "first"}))
+			_, created, err := conn.ReadMessage()
+			require.NoError(t, err)
+			require.Equal(t, "response.created", gjson.GetBytes(created, "type").String())
+			select {
+			case <-entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("terminal did not reach delivery barrier")
+			}
+			require.NoError(t, conn.WriteJSON(gin.H{"type": "response.interrupt", "response_id": "active", "mode": "discard_partial_items"}))
+			for i, kind := range []string{"response.interrupt.accepted", "response.incomplete"} {
+				_, event, err := conn.ReadMessage()
+				require.NoError(t, err)
+				require.Equal(t, kind, gjson.GetBytes(event, "type").String(), string(event))
+				require.Equal(t, "a", gjson.GetBytes(event, "stream_id").String())
+				require.Equal(t, int64(i+1), gjson.GetBytes(event, "sequence_number").Int())
+				if kind == "response.incomplete" {
+					require.Equal(t, "interrupted", gjson.GetBytes(event, "response.incomplete_details.reason").String())
+					require.Equal(t, "[]", gjson.GetBytes(event, "response.output").Raw)
+				}
+			}
+			select {
+			case <-source.closedC:
+			case <-time.After(time.Second):
+				t.Fatal("interrupted source did not close")
+			}
+			require.False(t, source.DeliveryAcknowledged())
+			require.Equal(t, int32(1), retained.Load())
+			require.NoError(t, conn.WriteJSON(gin.H{"type": "response.create", "stream_id": "b", "model": "test", "input": "other"}))
+			_, next, err := conn.ReadMessage()
+			require.NoError(t, err)
+			require.Equal(t, "b", gjson.GetBytes(next, "stream_id").String())
+			require.Equal(t, "other", gjson.GetBytes(next, "response.id").String())
+		})
+	}
+}
+
+func TestResponsesWebSocketInterruptOutputBudget(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r := &responsesWebSocketResponse{
+		id: "large", response: []byte(`{"id":"large"}`), requested: true, cancel: cancel,
+	}
+	item := []byte(`{"type":"reasoning","encrypted_content":"` + strings.Repeat("x", 1<<20) + `"}`)
+	for i := range responsesWebSocketEventLimit / (1 << 20) {
+		r.recordOutput(i, item)
+	}
+	r.recordOutput(100, []byte(`{"type":"message"}`))
+	require.Empty(t, r.output)
+	var retained bool
+	interrupted, err := r.writeInterruption(ctx, nil, orchestrator.ChatCompletionResult{
+		RetainResponsesContinuation: func([]byte) error { retained = true; return nil },
+	}, nil)
+	require.True(t, interrupted)
+	require.ErrorIs(t, err, errResponsesMessageTooLarge)
+	require.False(t, retained)
+}
+
+func TestResponsesWebSocketInterruptOversizedEnvelopeIsLaneLocal(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	var retained atomic.Bool
+	const count = 64
+	process := func(ctx context.Context, request *httpclient.Request) (orchestrator.ChatCompletionResult, error) {
+		if gjson.GetBytes(request.Body, "input").String() == "other" {
+			return orchestrator.ChatCompletionResult{ChatCompletion: &httpclient.Response{Body: []byte(`{"id":"other","status":"completed","output":[]}`)}}, nil
+		}
+		events := []*httpclient.StreamEvent{{Data: []byte(`{"type":"response.created","response":{"id":"large","status":"in_progress","output":[]}}`)}}
+		// Items plus separators leave 129 bytes: the response fits, the completed envelope does not.
+		const prefix = `{"type":"reasoning","encrypted_content":"`
+		const suffix = `"}`
+		item := prefix + strings.Repeat("x", responsesWebSocketEventLimit/count-3-len(prefix)-len(suffix)) + suffix
+		for i := range count {
+			data := fmt.Appendf(nil, `{"type":"response.output_item.done","output_index":%d,"item":%s}`, i, item)
+			events = append(events, &httpclient.StreamEvent{Data: data})
+		}
+		return orchestrator.ChatCompletionResult{
+			RetainResponsesContinuation: func([]byte) error { retained.Store(true); return nil },
+			ChatCompletionStream:        &interruptTestStream{ctx: ctx, release: release, canceled: make(chan struct{}), events: events},
+		}, nil
+	}
+	server := newResponsesWebSocketTestServer(t, process, nil)
+	conn := dialResponsesWebSocket(t, server.URL, nil)
+	defer conn.Close()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(30*time.Second)))
+	require.NoError(t, conn.WriteJSON(gin.H{"type": "response.create", "stream_id": "a", "model": "test", "input": "large"}))
+	for range count + 1 {
+		_, reader, err := conn.NextReader()
+		require.NoError(t, err)
+		_, err = io.Copy(io.Discard, reader)
+		require.NoError(t, err)
+	}
+	require.NoError(t, conn.WriteJSON(gin.H{"type": "response.interrupt", "response_id": "large"}))
+	_, ack, err := conn.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, "response.interrupt.accepted", gjson.GetBytes(ack, "type").String())
+	_, failure, err := conn.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, "a", gjson.GetBytes(failure, "stream_id").String())
+	require.Equal(t, "response_too_large", gjson.GetBytes(failure, "error.code").String())
+	require.False(t, retained.Load())
+
+	require.NoError(t, conn.WriteJSON(gin.H{"type": "response.create", "stream_id": "b", "model": "test", "input": "other"}))
+	_, other, err := conn.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, "b", gjson.GetBytes(other, "stream_id").String())
+	require.Equal(t, "other", gjson.GetBytes(other, "response.id").String())
 }
 
 type interruptTestStream struct {
@@ -337,7 +517,7 @@ type interruptTestStream struct {
 var _ streams.Stream[*httpclient.StreamEvent] = (*interruptTestStream)(nil)
 
 func (s *interruptTestStream) Next() bool {
-	if s.index == 2 {
+	if s.finishItem != nil && s.index == len(s.events)-1 {
 		select {
 		case <-s.finishItem:
 		case <-s.ctx.Done():

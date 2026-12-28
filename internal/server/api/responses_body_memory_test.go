@@ -113,7 +113,7 @@ func TestResponsesWebSocketReleasesLargeRequestBodies(t *testing.T) {
 	finished := make(chan struct{})
 	router.GET("/v1/responses", func(c *gin.Context) {
 		defer close(finished)
-		serveResponsesWebSocket(c, 10*time.Second, func(ctx context.Context, r *httpclient.Request) (orchestrator.ChatCompletionResult, error) {
+		serveResponsesWebSocket(c, newResponsesWebSocketCache(nil), 10*time.Second, func(ctx context.Context, r *httpclient.Request) (orchestrator.ChatCompletionResult, error) {
 			seen <- refs{weak.Make(&r.Body[0]), weak.Make(&r.JSONBody[0])}
 			return orch.Process(ctx, r)
 		}, nil)
@@ -257,7 +257,7 @@ func TestHTTPAndWebSocketShareInflightBodyBudget(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, w.Code)
 	var active atomic.Int32
 	router.GET("/v1/responses", func(c *gin.Context) {
-		serveResponsesWebSocket(c, 0, func(ctx context.Context, r *httpclient.Request) (orchestrator.ChatCompletionResult, error) {
+		serveResponsesWebSocket(c, newResponsesWebSocketCache(nil), 0, func(ctx context.Context, r *httpclient.Request) (orchestrator.ChatCompletionResult, error) {
 			active.Add(1)
 			return orchestrator.ChatCompletionResult{}, nil
 		}, nil)

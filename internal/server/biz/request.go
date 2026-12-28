@@ -933,9 +933,6 @@ func (s *RequestService) UpdateRequestExecutionFinalized(
 	if evidence := execution.ReasoningEvidence; evidence != nil && evidence.Reported != "" {
 		upd.SetReasoningEvidence(evidence)
 	}
-	if err := attachFinalWebSocketEvidence(upd, execution.Selection); err != nil {
-		return err
-	}
 	if metrics != nil {
 		upd.SetNillableContentBatches(metrics.ContentBatches).SetNillableContentBatchSpanMs(metrics.ContentBatchSpanMs)
 		upd.SetNillableMetricsFirstByteLatencyMs(metrics.FirstByteLatencyMs).SetMetricsFirstByteRecorded(true)
@@ -973,6 +970,9 @@ func (s *RequestService) UpdateRequestExecutionFinalized(
 		upd.SetResponseChunks(stored)
 	}
 
+	if err := attachFinalExecutionSelection(upd, execution.Selection); err != nil {
+		return err
+	}
 	err := s.saveRequestExecutionUpdate(ctx, execution.ID, upd)
 	if err != nil {
 		log.Error(ctx, "Failed to update finalized request execution", log.Cause(err), log.Any("status", status))
@@ -1041,9 +1041,6 @@ func (s *RequestService) UpdateRequestExecutionStatusWithMetrics(
 	if evidence := execution.ReasoningEvidence; evidence != nil && evidence.Reported != "" {
 		upd.SetReasoningEvidence(evidence)
 	}
-	if err := attachFinalWebSocketEvidence(upd, execution.Selection); err != nil {
-		return err
-	}
 	if metrics != nil {
 		upd.SetNillableContentBatches(metrics.ContentBatches).SetNillableContentBatchSpanMs(metrics.ContentBatchSpanMs)
 		upd.SetNillableMetricsFirstByteLatencyMs(metrics.FirstByteLatencyMs).SetMetricsFirstByteRecorded(true)
@@ -1108,6 +1105,9 @@ func (s *RequestService) UpdateRequestExecutionStatusWithMetrics(
 		upd.SetResponseChunks(stored)
 	}
 
+	if err := attachFinalExecutionSelection(upd, execution.Selection); err != nil {
+		return err
+	}
 	// Uploads may exhaust the incoming persistence deadline. Give the terminal
 	// database write its own bounded budget after payload preparation finishes.
 	saveCtx, cancel := xcontext.DetachWithTimeout(ctx, 10*time.Second)

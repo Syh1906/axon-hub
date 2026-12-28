@@ -35,13 +35,15 @@ func TestResponsesDeltaClockRequiresActualWebSocketWrite(t *testing.T) {
 		written = len(data)
 		return nil
 	}}}
-	delta := []byte(`{"type":"response.output_text.delta","delta":"x"}`)
+	delta := &httpclient.StreamEvent{Data: []byte(`{"type":"response.output_text.delta","delta":"x"}`)}
 	control.requested = true
-	require.NoError(t, control.write(ctx, writer, delta))
+	_, err := control.write(ctx, writer, delta)
+	require.ErrorIs(t, err, context.Canceled)
 	require.Zero(t, written)
 	require.Nil(t, clock.Snapshot().FirstWriteDelta)
 	control.requested = false
-	require.NoError(t, control.write(ctx, writer, delta))
+	_, err = control.write(ctx, writer, delta)
+	require.NoError(t, err)
 	got := clock.Snapshot().FirstWriteDelta
 	require.NotNil(t, got)
 	require.Equal(t, written, got.Bytes)
@@ -113,6 +115,19 @@ func TestStreamDeliveryWebSocketWriter(t *testing.T) {
 	}
 }
 
+func TestStreamDeliveryWebSocketDeadlineDuringWriteIsTransportFailure(t *testing.T) {
+	stream := newResponsesWebSocketDeliveryStream("response.completed")
+	writes := 0
+	transport := &responsesWebSocketDeliveryWriter{write: func([]byte) error {
+		writes++
+		return context.DeadlineExceeded
+	}}
+	err := writeResponsesWebSocketResult(t.Context(), &responsesWebSocketWriter{conn: transport}, orchestrator.ChatCompletionResult{ChatCompletionStream: stream}, nil, "a", newDeliveryWebSocketControl("a"))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Equal(t, 1, writes, "a partial frame cannot be followed by a lane error")
+	require.False(t, stream.DeliveryAcknowledged())
+}
+
 func TestStreamDeliveryWebSocketHeldWrite(t *testing.T) {
 	// Given: a message write held after the terminal is consumed from the stream.
 	ctx, cancel := context.WithCancel(t.Context())
@@ -155,5 +170,5 @@ func TestStreamDeliveryWebSocketHeldWrite(t *testing.T) {
 }
 
 func newDeliveryWebSocketControl(streamID string) *responsesWebSocketResponse {
-	return &responsesWebSocketResponse{streamID: streamID, cancel: func() {}, dispatcher: &responsesWebSocketDispatcher{responses: make(map[string]*responsesWebSocketResponse), lastResponse: make(map[string]string)}}
+	return &responsesWebSocketResponse{streamID: streamID, lane: &responsesWebSocketLane{}, cancel: func() {}, dispatcher: &responsesWebSocketDispatcher{responses: make(map[string]*responsesWebSocketResponse), lastResponse: make(map[string]string)}}
 }

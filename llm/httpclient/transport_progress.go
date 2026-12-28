@@ -33,6 +33,7 @@ const (
 type TransportTrace struct {
 	peerReasoning      atomic.Pointer[time.Time]
 	expectRemaining    atomic.Pointer[atomic.Int64]
+	httpBodyBytes      atomic.Int64
 	streamStart        *streamStartTrace
 	mu                 sync.Mutex
 	times              map[TransportPhase]time.Time
@@ -244,12 +245,36 @@ func (t *TransportTrace) WebSocketFrameWritten() {
 // With Expect: 100-continue, net/http may report WroteRequest(nil) after
 // a final response to the headers alone, without reading the body.
 func (t *TransportTrace) UploadedBody() bool {
-	uploaded, _ := t.ResponseTimes()
-	if uploaded == nil {
-		return false
+	_, _, _, sent := t.UploadedPayload()
+	return sent
+}
+
+// UploadedPayload distinguishes a successful business write from a prepared
+// request, including a failed WS handshake followed by an HTTP POST.
+func (t *TransportTrace) UploadedPayload() (size, compressed int, wsMode string, sent bool) {
+	if t == nil {
+		return
 	}
-	remaining := t.expectRemaining.Load()
-	return remaining == nil || remaining.Load() == 0
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.times[TransportUploaded].IsZero() {
+		return
+	}
+	if remaining := t.expectRemaining.Load(); remaining != nil && remaining.Load() != 0 {
+		return
+	}
+	if ws := t.webSocket; ws != nil && ws.FrameBytes > 0 {
+		return ws.FrameBytes, 0, ws.Payload, true
+	}
+	size = int(t.httpBodyBytes.Load())
+	// Both encoders keep the original POST when encoding would not shrink
+	// it. An inherited Content-Encoding header alone is not a measurement.
+	if t.zstdEncoded && t.wireBytes > 0 && t.wireBytes < int64(size) {
+		compressed = int(t.wireBytes)
+	} else if t.wireBytes > 0 {
+		size = int(t.wireBytes)
+	}
+	return size, compressed, "", true
 }
 
 type expectContinueBody struct {
@@ -334,6 +359,8 @@ func traceHTTPRequest(request *Request, raw *http.Request) *http.Request {
 	if request.TransportTrace == nil {
 		request.TransportTrace = new(TransportTrace)
 	}
+	// The HTTP adapter may have rewritten the body after WS negotiation.
+	request.TransportTrace.httpBodyBytes.Store(raw.ContentLength)
 	request.TransportTrace.trackExpectBody(raw)
 	request.ReportHTTPProgress(TransportStarted, time.Now())
 	trace := &httptrace.ClientTrace{

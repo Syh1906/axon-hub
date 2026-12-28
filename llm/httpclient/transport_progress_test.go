@@ -40,6 +40,22 @@ func TestExpectContinueConfirmsOnlyTransmittedBodies(t *testing.T) {
 			require.Equal(t, path == "/reject", err != nil)
 			require.Equal(t, encoded, r.TransportTrace.Snapshot().ZstdEncoded)
 			require.Equal(t, path == "/accept", r.TransportTrace.UploadedBody(), "path=%s encoded=%v", path, encoded)
+			size, compressed, wsMode, sent := r.TransportTrace.UploadedPayload()
+			require.Empty(t, wsMode)
+			if path == "/reject" {
+				require.False(t, sent)
+				require.Zero(t, size)
+				require.Zero(t, compressed)
+				continue
+			}
+			require.True(t, sent)
+			require.Equal(t, len(r.Body), size)
+			if encoded {
+				require.Positive(t, compressed)
+				require.Less(t, compressed, size)
+			} else {
+				require.Zero(t, compressed)
+			}
 		}
 	}
 }

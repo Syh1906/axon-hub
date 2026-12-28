@@ -20,6 +20,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/ent/usagelog"
 	"github.com/looplj/axonhub/internal/objects"
+	"github.com/looplj/axonhub/internal/pkg/xcache"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm/httpclient"
 )
@@ -357,6 +358,52 @@ func TestBackupService_Backup_SystemConfigs(t *testing.T) {
 	restored, err := service.systemService.UpstreamTransportSettings(ctx)
 	require.NoError(t, err)
 	require.Equal(t, biz.UpstreamTransportSettings{Protocol: httpclient.ProtocolPreferHTTP2, AutomaticCompression: false}, restored)
+}
+
+func TestBackupService_ResponsesWebSocketSettings(t *testing.T) {
+	client, service, ctx := setupBackupTest(t)
+	defer client.Close()
+	service.systemService.Cache = xcache.NewFromConfig[ent.System](xcache.Config{Mode: xcache.ModeMemory})
+
+	settings := biz.ResponsesWebSocketSettings{CacheEnabled: false, IdleMinutes: 0, CacheMiB: 4096, PingSeconds: 150}
+	require.NoError(t, service.systemService.UpdateResponsesWebSocketSettings(ctx, biz.UpdateResponsesWebSocketSettingsInput{
+		CacheEnabled: new(false), IdleMinutes: new(0), CacheMiB: new(4096), PingSeconds: new(150),
+	}))
+	data, err := service.Backup(ctx, BackupOptions{IncludeSystemConfigs: true})
+	require.NoError(t, err)
+
+	require.NoError(t, service.systemService.UpdateResponsesWebSocketSettings(ctx, biz.UpdateResponsesWebSocketSettingsInput{CacheEnabled: new(true)}))
+	current, err := service.systemService.ResponsesWebSocketSettings(ctx)
+	require.NoError(t, err)
+	require.True(t, current.CacheEnabled)
+	stale, err := json.Marshal(current)
+	require.NoError(t, err)
+
+	opts := RestoreOptions{IncludeSystemConfigs: true}
+	revision := service.systemService.ResponsesWebSocketRevision()
+	require.NoError(t, service.Restore(ctx, bytes.NewReader(data), opts))
+	require.Greater(t, service.systemService.ResponsesWebSocketRevision(), revision)
+	require.NoError(t, service.systemService.Cache.Set(ctx, "system:"+biz.SystemKeyResponsesWebSocketSettings, ent.System{
+		Key: biz.SystemKeyResponsesWebSocketSettings, Value: string(stale),
+	}))
+	restored, err := service.systemService.ResponsesWebSocketSettings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, settings, restored)
+
+	bad, err := json.Marshal(BackupData{
+		Version: BackupVersion,
+		SystemConfigs: []*BackupSystemConfig{{
+			Key:   biz.SystemKeyResponsesWebSocketSettings,
+			Value: `{"cacheMiB":512,"pingSeconds":30}`,
+		}},
+	})
+	require.NoError(t, err)
+	revision = service.systemService.ResponsesWebSocketRevision()
+	require.ErrorContains(t, service.Restore(ctx, bytes.NewReader(bad), opts), "cacheEnabled")
+	require.Equal(t, revision, service.systemService.ResponsesWebSocketRevision())
+	restored, err = service.systemService.ResponsesWebSocketSettings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, settings, restored)
 }
 
 func TestBackupService_Backup_WithUsageStats(t *testing.T) {

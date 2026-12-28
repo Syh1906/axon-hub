@@ -1,0 +1,119 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+
+	"github.com/looplj/axonhub/internal/objects"
+	"github.com/looplj/axonhub/llm/httpclient"
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
+	"github.com/looplj/axonhub/llm/transformer/shared"
+)
+
+var errResponsesHistoryRejected = errors.New("restored Responses history failed validation")
+
+func (c *responsesContinuation) transfer() *objects.ResponsesTransfer {
+	t := &objects.ResponsesTransfer{ClientMode: c.clientMode}
+	if c.clientBytes > 0 {
+		t.ClientBytes = new(c.clientBytes)
+	}
+	if n := c.capture.restoredBytes; n > 0 {
+		t.RestoredBytes, t.History = new(n), "restored"
+	} else if c.lane != nil && !c.retain && !c.lane.CacheEnabled() {
+		t.History = "disabled"
+	}
+	return t
+}
+
+func recordResponsesUpload(selection *objects.RequestExecutionSelection, size, compressed int, wsMode string) {
+	t := *selection.Transfer
+	t.UpstreamBytes = new(size)
+	if compressed > 0 {
+		t.CompressedBytes = new(compressed)
+	}
+	if wsMode != "" {
+		// Socket checkout can turn an HTTP full input into a prefix-matched
+		// delta, or replace a stale native delta with a restored full frame.
+		selection.UpstreamTransport, t.UpstreamMode = responses.TransportWebSocket, wsMode
+	} else {
+		selection.UpstreamTransport, t.UpstreamMode = responses.TransportHTTP, "full"
+		if t.ClientMode == "delta" && t.RestoredBytes == nil {
+			t.UpstreamMode = "delta"
+		}
+	}
+	if t.UpstreamMode == "delta" && t.RestoredBytes == nil && t.History != "upstream_missing" {
+		t.History = "native"
+	}
+	selection.Transfer = &t
+}
+
+func observeResponsesUpload(selection *objects.RequestExecutionSelection, trace *httpclient.TransportTrace, trackTier bool) {
+	size, compressed, wsMode, sent := trace.UploadedPayload()
+	if trackTier {
+		selection.OutboundTierSent = new(sent)
+	}
+	if selection.Transfer == nil {
+		return
+	}
+	if sent {
+		if size > 0 {
+			recordResponsesUpload(selection, size, compressed, wsMode)
+		}
+		return
+	}
+	_, headers := trace.ResponseTimes()
+	if headers == nil {
+		return
+	}
+	// HTTP/2 can deliver response headers while the body is still being
+	// uploaded. Keep only this attempt's trace, never the request or body.
+	selection.UpstreamTransport = responses.TransportHTTP
+	selection.DeferUpload(func(final *objects.RequestExecutionSelection) bool {
+		n, encoded, mode, completed := trace.UploadedPayload()
+		if !completed || n <= 0 {
+			return false
+		}
+		recordResponsesUpload(final, n, encoded, mode)
+		if trackTier {
+			final.OutboundTierSent = new(true)
+		}
+		return true
+	})
+}
+
+func upstreamHistoryRejected(err error) bool {
+	if errors.Is(err, shared.ErrResponsesContinuationUnavailable) {
+		// A peer error frame is wrapped by the WS reader after the write.
+		// A local checkout error carries the same code but no such marker.
+		return errors.Is(err, httpclient.ErrRequestMayHaveExecuted)
+	}
+	return shared.IsResponsesRecoveryError(err)
+}
+
+func responsesHistoryReason(ctx context.Context) string {
+	if lane := shared.GetResponsesLane(ctx); lane != nil {
+		id, _ := ctx.Value(responsesPreviousIDContextKey{}).(string)
+		if reason := lane.HistoryReason(id); reason != "" {
+			return reason
+		}
+	}
+	return "missing"
+}
+
+func responsesHistoryFailure(ctx context.Context) string {
+	const retry = " Resend the full input without previous_response_id."
+	switch responsesHistoryReason(ctx) {
+	case "capacity":
+		return "The previous turn exceeded the available history cache capacity and was not saved." + retry
+	case "expired":
+		return "The cached conversation history expired after inactivity." + retry
+	case "evicted":
+		return "The conversation history was evicted from the cache to free memory." + retry
+	case "disabled":
+		return "Conversation history caching is disabled." + retry
+	case "incomplete":
+		return "The previous turn did not leave a complete conversation history." + retry
+	default:
+		return "No usable history was found for this previous_response_id." + retry
+	}
+}

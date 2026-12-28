@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/transformer/shared"
@@ -60,9 +61,72 @@ func TestResponsesMergedWarmupSharesBodyBudget(t *testing.T) {
 	available.Release()
 }
 
+func TestResponsesMergedWarmupRejectsOversizedInput(t *testing.T) {
+	input := json.RawMessage(`"` + strings.Repeat("x", 40<<20) + `"`)
+	s := responsesWebSocketSession{warmupPayload: map[string]json.RawMessage{"input": input}}
+	for _, generate := range []bool{false, true} {
+		merged, failure := s.mergeWarmup(map[string]json.RawMessage{"input": input}, nil, generate)
+		require.Nil(t, merged)
+		require.NotNil(t, failure)
+		code := "websocket_context_limit_reached"
+		if generate {
+			code = "request_too_large"
+		}
+		require.Equal(t, code, gjson.GetBytes(failure.Body, "error.code").Str)
+	}
+	s.warmupPayload = map[string]json.RawMessage{"input": json.RawMessage(`["keep"]`), "tools": input}
+	merged, failure := s.mergeWarmup(map[string]json.RawMessage{"input": input, "tools": json.RawMessage(`[]`)}, nil, true)
+	require.Nil(t, failure)
+	require.Equal(t, "keep", gjson.GetBytes(merged["input"], "0").Str)
+	require.Equal(t, "user", gjson.GetBytes(merged["input"], "1.role").Str)
+}
+
+func TestResponsesMergedWarmupEmptyInput(t *testing.T) {
+	for _, tc := range []struct{ first, next, want string }{
+		{`[]`, `[{"role":"user","content":"next"}]`, `[{"role":"user","content":"next"}]`},
+		{`null`, `[1]`, `[1]`},
+		{`[1]`, `null`, `[1]`},
+		{`[]`, `"next"`, `[{"type":"message","role":"user","content":"next"}]`},
+		{`"first"`, `[]`, `[{"type":"message","role":"user","content":"first"}]`},
+	} {
+		session := responsesWebSocketSession{warmupPayload: map[string]json.RawMessage{"input": json.RawMessage(tc.first)}}
+		next := json.RawMessage(tc.next)
+		merged, failure := session.mergeWarmup(map[string]json.RawMessage{"input": next}, nil, true)
+		require.Nil(t, failure)
+		require.JSONEq(t, tc.want, string(merged["input"]))
+		if tc.want == tc.next {
+			require.Same(t, &next[0], &merged["input"][0])
+		}
+	}
+}
+
+func TestResponsesMergedWarmupTransfersLargeReservation(t *testing.T) {
+	c := newResponsesWebSocketCache(nil)
+	l := cacheTestLane(c)
+	defer c.detach(l)
+	raw := httptest.NewRequest(http.MethodGet, "/responses", nil)
+	input := strings.Repeat("<&>", 11<<20)
+	frame := responsesFrame{raw: []byte(`{"type":"response.create","model":"m","generate":false,"input":[{"role":"user","content":"` + input + `"}]}`)}
+	_, warm, failure := l.session.prepareFrame(raw, frame)
+	require.Nil(t, failure)
+	require.Greater(t, c.used.Load(), int64(32<<20))
+	base := l.session.warmupPayload["input"]
+	merged, failure := l.session.mergeWarmup(map[string]json.RawMessage{"input": json.RawMessage(`[ ]`)}, nil, true)
+	require.Nil(t, failure)
+	require.Same(t, &base[0], &merged["input"][0], "an empty delta should reuse the immutable array")
+	turn := responsesFrame{raw: []byte(`{"type":"response.create","previous_response_id":"` + warm.ID + `","input":[ ]}`)}
+	req, _, failure := l.session.prepareFrame(raw, turn)
+	require.Nil(t, failure)
+	require.Less(t, len(req.Body), len(input)+256)
+	require.Equal(t, input, gjson.GetBytes(req.Body, "input.0.content").String())
+	require.Zero(t, c.used.Load(), "the consumed warm-up must not compete with this turn's snapshot")
+	l.session.releaseConsumedWarmup()
+	require.Zero(t, c.used.Load())
+}
+
 func TestResponsesAdapterBudgetsQueue128MiB(t *testing.T) {
 	// Given
-	d := newResponsesWebSocketDispatcher(context.Background(), func() {}, nil, nil, nil, 0, nil, nil)
+	d := newResponsesWebSocketDispatcher(context.Background(), func() {}, nil, nil, nil, 0, nil, nil, newResponsesWebSocketCache(nil))
 	// When
 	accepted := d.reserve(128 << 20)
 	// Then

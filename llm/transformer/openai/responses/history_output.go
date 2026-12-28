@@ -47,7 +47,7 @@ func NormalizeHistoryItem(item json.RawMessage) (json.RawMessage, bool) {
 		return item, false
 	}
 	delete(fields, "status")
-	normalized, err := json.Marshal(fields)
+	normalized, err := MarshalWireJSON(fields)
 	if err != nil {
 		return item, false
 	}
@@ -426,7 +426,7 @@ func (item historyItem) completeMessage(final json.RawMessage) (json.RawMessage,
 		return nil, false
 	}
 	text := item.input.String()
-	raw, err := sjson.SetBytes(item.added, "content", []Item{{Type: "output_text", Text: &text}})
+	raw, err := setOutputField(item.added, "content", []Item{{Type: "output_text", Text: &text}})
 	if err != nil {
 		return nil, false
 	}
@@ -490,7 +490,7 @@ func (h *HistoryOutput) Complete(body []byte) ([]byte, bool) {
 						path = "input"
 					}
 					var err error
-					raw, err = sjson.SetBytes(raw, path, observed.input.String())
+					raw, err = setOutputField(raw, path, observed.input.String())
 					if err != nil {
 						return nil, false
 					}
@@ -533,7 +533,7 @@ func (h *HistoryOutput) Complete(body []byte) ([]byte, bool) {
 			return nil, false
 		}
 	}
-	raw, err := json.Marshal(repaired)
+	raw, err := MarshalWireJSON(repaired)
 	if err != nil {
 		return nil, false
 	}

@@ -273,7 +273,7 @@ func (agg *StreamAggregation) Result() ([]byte, llm.ResponseMeta, error) {
 		}
 	}
 	resp.Output = output
-	body, err := json.Marshal(resp)
+	body, err := MarshalWireJSON(resp)
 	return body, meta, err
 }
 

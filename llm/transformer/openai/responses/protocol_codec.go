@@ -23,9 +23,23 @@ func checkResponsesFormats(source, target llm.APIFormat) error {
 }
 
 type protocolResponseBody struct {
-	ID     string            `json:"id"`
-	Status string            `json:"status"`
-	Output []json.RawMessage `json:"output"`
+	ID     string  `json:"id"`
+	Status *string `json:"status"`
+	// encoding/json discards excess array elements. Validate array or null
+	// without copying large items that remain intact in the returned bytes.
+	Output [0]struct{} `json:"output"`
+}
+
+// MarshalWireJSON encodes Responses wire data, never embedded HTML. Use it
+// for nested request fragments too: RawMessage preserves existing escapes.
+func MarshalWireJSON(value any) ([]byte, error) {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	return buf.Bytes()[:buf.Len()-1], nil // Encode appends a newline.
 }
 
 // AdaptRequestBody preserves Responses fields without a generic-model roundtrip.
@@ -66,7 +80,7 @@ func AdaptRequestBody(body []byte, source, target llm.APIFormat) ([]byte, error)
 			fields["generate"] = json.RawMessage("false")
 		}
 	}
-	encoded, err := json.Marshal(fields)
+	encoded, err := MarshalWireJSON(fields)
 	if err != nil {
 		return nil, fmt.Errorf("%w: encode Responses object: %w", transformer.ErrInvalidRequest, err)
 	}
@@ -90,10 +104,26 @@ func AdaptResponseBody(body []byte, source, target llm.APIFormat) ([]byte, error
 	return bytes.Clone(body), nil
 }
 
-// AdaptStreamEvent adapts decoded SSE/WS events without rebuilding provider items.
-// The executor/handler remains responsible for SSE framing and WS lane envelopes.
+// AdaptStreamEvent validates an isolated event, so completion must carry its own ID.
 func AdaptStreamEvent(event *httpclient.StreamEvent, source, target llm.APIFormat) (*httpclient.StreamEvent, error) {
-	if err := checkResponsesFormats(source, target); err != nil {
+	adapter := NewStreamEventAdapter(source, target)
+	return adapter.Adapt(event)
+}
+
+// StreamEventAdapter belongs to one upstream attempt, not a reusable connection.
+type StreamEventAdapter struct {
+	source, target llm.APIFormat
+	sawResponseID  bool
+}
+
+func NewStreamEventAdapter(source, target llm.APIFormat) StreamEventAdapter {
+	return StreamEventAdapter{source: source, target: target}
+}
+
+// Adapt leaves provider data untouched. Only the WS writer may repeat a
+// previously delivered ID; history still requires a self-contained terminal.
+func (a *StreamEventAdapter) Adapt(event *httpclient.StreamEvent) (*httpclient.StreamEvent, error) {
+	if err := checkResponsesFormats(a.source, a.target); err != nil {
 		return nil, err
 	}
 	if event == nil {
@@ -109,10 +139,15 @@ func AdaptStreamEvent(event *httpclient.StreamEvent, source, target llm.APIForma
 	if envelope.Type == "" || (event.Type != "" && event.Type != envelope.Type) {
 		return nil, fmt.Errorf("%w: event type is missing or inconsistent", transformer.ErrInvalidResponse)
 	}
-	if envelope.Type == "response.completed" {
-		if envelope.Response == nil || envelope.Response.ID == "" || envelope.Response.Status != "completed" {
+	response := envelope.Response
+	if envelope.Type == "response.completed" || envelope.Type == "response.done" {
+		explicitSuccess := response != nil && response.Status != nil && *response.Status == "completed"
+		canRepeatID := a.sawResponseID && envelope.Type == "response.completed" && explicitSuccess
+		if response == nil || response.ID == "" && !canRepeatID || response.Status != nil && !explicitSuccess {
 			return nil, fmt.Errorf("%w: completed event requires a completed provider response", transformer.ErrInvalidResponse)
 		}
+	} else if response != nil && response.ID != "" && a.source == llm.APIFormatOpenAIResponse && a.target == llm.APIFormatOpenAIResponseWebSocket {
+		a.sawResponseID = true
 	}
 	cloned := *event
 	cloned.Type = envelope.Type

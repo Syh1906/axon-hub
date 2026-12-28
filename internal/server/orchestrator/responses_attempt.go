@@ -21,6 +21,8 @@ import (
 type responsesContinuation struct {
 	store                *responsesSessionStore
 	original             []byte
+	clientBytes          int
+	clientMode           string
 	effective            []byte
 	snapshotBody         []byte
 	pageAdapted          bool
@@ -61,6 +63,9 @@ func prepareResponsesAttemptBodyWithRequest(ctx context.Context, p *PersistentOu
 	c := p.state.ResponsesContinuation
 	c.releaseCapture()
 	c.capture = &responsesCompletion{}
+	if c.previous == "" && (c.clientMode == "delta" || c.clientMode == "warmup") {
+		c.capture.restoredBytes = len(c.original)
+	}
 	c.releaseRetention()
 	c.snapshotBody = nil
 	c.pageAdapted = false
@@ -68,7 +73,6 @@ func prepareResponsesAttemptBodyWithRequest(ctx context.Context, p *PersistentOu
 	c.replaceInputAtCommit = false
 	c.lane = shared.GetResponsesLane(ctx)
 	body := c.original
-	inputBytes := len(gjson.GetBytes(body, "input").Raw)
 	c.complete = c.previous == ""
 	if c.previous != "" {
 		if _, ok := shared.GetSessionScope(ctx); !ok {
@@ -100,15 +104,19 @@ func prepareResponsesAttemptBodyWithRequest(ctx context.Context, p *PersistentOu
 			if err != nil {
 				return nil, err
 			}
-			inputBytes = len(gjson.GetBytes(body, "input").Raw)
+			c.capture.restoredBytes = len(body)
 			c.complete = true
 		} else {
 			switch {
+			case shared.IsResponsesWebSocket(ctx):
+				// The same HTTP endpoint is not proof that it retained this
+				// lane's history. Only a live socket can consume its bare ID.
+				return nil, shared.ResponsesRecoveryError()
 			case c.owner != nil:
 				if !originMatches(c.owner.Origin, target.origin) || !target.forwardsID {
 					return nil, shared.ResponsesRecoveryError()
 				}
-			case shared.IsResponsesWebSocket(ctx), target.origin.Format != string(llm.APIFormatOpenAIResponse), !target.forwardsID:
+			case target.origin.Format != string(llm.APIFormatOpenAIResponse), !target.forwardsID:
 				return nil, shared.ResponsesRecoveryError()
 			default:
 				if c.store != nil && c.store.known != nil {
@@ -131,27 +139,21 @@ func prepareResponsesAttemptBodyWithRequest(ctx context.Context, p *PersistentOu
 	c.input = nil
 	// Only Responses carries lossless input/output items for this recovery
 	// contract. Converted providers must not certify missing native input.
-	c.retain = responses.IsResponsesFormat(llm.APIFormat(target.origin.Format)) &&
-		(c.complete || c.parent != nil) && inputBytes <= 64<<20
+	c.retain = c.lane != nil && c.lane.CacheEnabled() && (c.complete || c.parent != nil) &&
+		responses.IsResponsesFormat(llm.APIFormat(target.origin.Format))
 	if c.retain {
-		if lane := shared.GetResponsesLane(ctx); lane != nil {
-			c.lane = lane
-			c.retentionBytes = inputBytes
-			if c.complete && c.parent != nil {
-				// The lane already owns the old prefix. Recheck it after all rewrites.
-				c.retentionBytes = len(gjson.GetBytes(c.original, "input").Raw)
-			}
-			if !lane.Budget().Replace(0, c.retentionBytes) {
-				c.retentionBytes, c.retain = 0, false
-			}
+		// The lane already owns any expanded prefix. Reserve only the submitted
+		// turn here; captureAttemptBody checks the actual rewritten input.
+		size := len(responsesRawField(c.original, "input"))
+		if size > 64<<20 || !c.lane.Budget().Replace(0, size) {
+			c.retain = false
+			c.capture.reason = "capacity"
+		} else {
+			c.retentionBytes = size
+			c.capture.budget = c.lane.Budget()
 		}
 	}
-	if lane := shared.GetResponsesLane(ctx); lane != nil {
-		c.capture.metadataOnly = !c.retain
-		if !c.capture.metadataOnly {
-			c.capture.budget = lane.Budget()
-		}
-	}
+	c.capture.metadataOnly = c.lane != nil && !c.retain
 	return body, nil
 }
 
@@ -294,8 +296,11 @@ func prepareResponsesAttempt(ctx context.Context, p *PersistentOutboundTransform
 				return nil, shared.ResponsesRecoveryError()
 			}
 		}
-		if c.previous != "" && c.owner == nil || c.owner != nil && (c.owner.Origin.ChannelID != origin.ChannelID || c.owner.Origin.Model != origin.Model) {
+		if c.previous != "" && c.owner == nil {
 			return nil, shared.ResponsesRecoveryError()
+		}
+		if c.owner != nil && (c.owner.Origin.ChannelID != origin.ChannelID || c.owner.Origin.Model != origin.Model) {
+			return nil, c.mediaOriginError()
 		}
 		if !c.complete && c.owner != nil && c.owner.Snapshot == nil && request.ResponsesMedia.VideoExecution == "client" {
 			if err := c.loadHTTPSnapshot(ctx); err != nil {
@@ -403,6 +408,7 @@ func verifyResponsesAttempt(p *PersistentOutboundTransformer) pipeline.Middlewar
 					return nil, err
 				}
 				request.Body = body
+				c.capture.restoredBytes = len(body)
 				c.complete, c.parent = true, c.owner.Snapshot
 				c.effective = body
 				if c.lane != nil {
@@ -439,29 +445,33 @@ func (c *responsesContinuation) captureAttemptBody(body []byte) {
 	c.effective = body
 	if c.retain && c.lane != nil {
 		c.replaceInputAtCommit = false
-		input := gjson.GetBytes(body, "input")
-		retainedBytes := len(input.Raw)
+		input := responsesRawField(body, "input")
+		retainedBytes := len(input)
 		var items []json.RawMessage
-		if c.complete && c.owner != nil && c.owner.Snapshot != nil {
+		if len(input) <= 64<<20 && c.complete && c.owner != nil && c.owner.Snapshot != nil {
 			c.parent = nil
-			if suffix, ok := retainedResponsesSuffix(input, c.owner.Snapshot); ok {
+			if suffix, ok := retainedResponsesSuffix(gjson.ParseBytes(input), c.owner.Snapshot); ok {
 				c.parent, items = c.owner.Snapshot, suffix
 				retainedBytes = rawResponseSessionValuesSize(suffix)
 			}
 		}
-		if !c.lane.Budget().Replace(c.retentionBytes, retainedBytes) {
+		if len(input) > 64<<20 || !c.lane.Budget().Replace(c.retentionBytes, retainedBytes) {
 			c.releaseRetention()
 			c.input = nil
 			// A rewritten full input still exists in the outgoing request. Do
 			// not allocate a second retained copy before the turn succeeds.
 			c.replaceInputAtCommit = c.complete && c.owner != nil && c.owner.Snapshot != nil && c.parent == nil && retainedBytes <= 64<<20
 			c.retain = c.replaceInputAtCommit
+			if !c.retain {
+				c.capture.reason = "capacity"
+				c.capture.metadataOnly = true
+			}
 		} else {
 			c.retentionBytes = retainedBytes
 			if c.complete && c.parent != nil {
 				c.input = items
 			} else {
-				c.input = responseSessionInputItems([]byte(input.Raw))
+				c.input = responseSessionInputItems(input)
 			}
 		}
 	}
@@ -501,6 +511,7 @@ func (p *PersistentOutboundTransformer) restoreNativeContinuation(ctx context.Co
 	if err != nil {
 		return err
 	}
+	restoredBytes := len(body)
 	body, err = p.prepareResponsesReasoning(body)
 	if err != nil {
 		return err
@@ -515,11 +526,11 @@ func (p *PersistentOutboundTransformer) restoreNativeContinuation(ctx context.Co
 	restored := *raw
 	restored.Body, restored.JSONBody = body, body
 	if err := p.restoreMedia(delta, body, record.Snapshot); err != nil {
-		return err
+		return errors.Join(errResponsesHistoryRejected, err)
 	}
 	if p.media.Feature() != "" {
 		if err := p.validateNativeMedia(&restored); err != nil {
-			return err
+			return errors.Join(errResponsesHistoryRejected, err)
 		}
 	}
 	if !s.budgetUnreserved && s.APIKey != nil {
@@ -545,6 +556,11 @@ func (p *PersistentOutboundTransformer) restoreNativeContinuation(ctx context.Co
 	s.CurrentCandidate.continuationStrict = p.media.Feature() != ""
 	s.ExecutionTransport.mu.Lock()
 	s.ExecutionTransport.bytes = len(body)
+	if transfer := s.RequestExec.Selection.Transfer; transfer != nil {
+		updated := *transfer
+		updated.RestoredBytes, updated.History = new(restoredBytes), "restored"
+		s.RequestExec.Selection.Transfer = &updated
+	}
 	s.ExecutionTransport.mu.Unlock()
 	return nil
 }

@@ -84,6 +84,34 @@ func TestResponsesSparseTerminalKeepsCompletedToolInHistory(t *testing.T) {
 	require.JSONEq(t, item, string(history.Output[0]))
 }
 
+func TestResponsesSparseHistoryKeepsLiteralCodeWithinBudget(t *testing.T) {
+	code := strings.Repeat("<>&", 1024)
+	lane := shared.NewResponsesLane("sparse-code", shared.NewResponsesBudget(16<<10))
+	t.Cleanup(lane.Close)
+	c := newResponsesContinuation(nil, []byte(`{"input":"first"}`))
+	c.lane, c.retain, c.complete = lane, true, true
+	c.capture.budget = lane.Budget()
+	for _, event := range []string{
+		`{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"m","role":"assistant","content":[]}}`,
+		`{"type":"response.output_text.delta","output_index":0,"delta":"` + code + `"}`,
+		`{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"f","call_id":"call","name":"run","arguments":""}}`,
+		`{"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\"html\":\"` + code + `\"}"}`,
+		`{"type":"response.output_item.done","output_index":1,"item":{"id":"f","type":"function_call"}}`,
+		`{"type":"response.output_item.added","output_index":2,"item":{"type":"custom_tool_call","id":"t","call_id":"edit","name":"apply"}}`,
+		`{"type":"response.custom_tool_call_input.delta","output_index":2,"delta":"line\n` + code + `"}`,
+		`{"type":"response.completed","response":{"id":"parent","status":"completed","output":[{"id":"m","type":"message"},{"id":"f","type":"function_call"},{"id":"t","type":"custom_tool_call"}]}}`,
+	} {
+		c.capture.observe(&httpclient.StreamEvent{Data: []byte(event)})
+	}
+	c.accept(shared.WithResponsesLane(t.Context(), lane))
+	snapshot := lane.Record().Snapshot
+	require.NotNil(t, snapshot)
+	body, err := expandResponsesSnapshot([]byte(`{"previous_response_id":"parent","input":"next"}`), snapshot)
+	require.NoError(t, err)
+	require.Equal(t, 3, strings.Count(string(body), code))
+	require.JSONEq(t, `{"input":[{"type":"message","id":"m","role":"assistant","content":[{"type":"output_text","text":"`+code+`"}]},{"type":"function_call","id":"f","call_id":"call","name":"run","arguments":"{\"html\":\"`+code+`\"}"},{"type":"custom_tool_call","id":"t","call_id":"edit","name":"apply","input":"line\n`+code+`"},{"type":"message","role":"user","content":"next"}]}`, string(body))
+}
+
 func TestResponsesCaptureCommitsActualProviderIdentity(t *testing.T) {
 	// Given
 	lane := shared.NewResponsesLane("lane", shared.NewResponsesBudget(64<<20))

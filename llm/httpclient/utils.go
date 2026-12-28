@@ -20,6 +20,9 @@ import (
 
 var maxRequestBodySize = 64 * 1024 * 1024
 
+// MaxRequestBodySize is also the limit on a normalized WebSocket create request.
+func MaxRequestBodySize() int { return maxRequestBodySize }
+
 var ErrRequestBodyTooLarge = errors.New("request body too large")
 
 func ReadHTTPRequest(rawReq *http.Request) (*Request, error) {

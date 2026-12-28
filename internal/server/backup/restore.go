@@ -169,6 +169,11 @@ func (svc *BackupService) restoreSystemConfigs(ctx context.Context, db *ent.Clie
 		if config == nil || !lo.Contains(systemConfigBackupKeys, config.Key) {
 			continue
 		}
+		if config.Key == biz.SystemKeyResponsesWebSocketSettings {
+			if _, err := biz.ParseResponsesWebSocketSettings(config.Value); err != nil {
+				return fmt.Errorf("failed to restore system configuration %q: %w", config.Key, err)
+			}
+		}
 
 		if err := db.System.Create().
 			SetKey(config.Key).

@@ -113,8 +113,18 @@ func mergeOutputItem(earlier, later json.RawMessage, provisional bool) (json.Raw
 	if !changed {
 		return later, consistent
 	}
-	merged, err := json.Marshal(current)
+	merged, err := MarshalWireJSON(current)
 	return merged, consistent && err == nil
+}
+
+// sjson marshals composite values and strings containing quotes or newlines
+// with HTML escaping. A later RawMessage encode cannot undo those escapes.
+func setOutputField(raw []byte, field string, value any) ([]byte, error) {
+	encoded, err := MarshalWireJSON(value)
+	if err != nil {
+		return nil, err
+	}
+	return sjson.SetRawBytes(raw, field, encoded)
 }
 
 // 参数完成事件可能首次提供函数身份。保留这些字段供后续精简的条目和终态使用。
@@ -133,7 +143,7 @@ func completeCallIdentity(raw json.RawMessage, name, namespace, callID string) (
 			continue
 		}
 		var err error
-		raw, err = sjson.SetBytes(raw, key, value)
+		raw, err = setOutputField(raw, key, value)
 		if err != nil {
 			return nil, false
 		}
@@ -158,7 +168,7 @@ func completeOutputItem(kind string, added, done json.RawMessage, input *strings
 	if input.Len() == 0 && (kind == "function_call" || !gjson.GetBytes(added, field).Exists()) {
 		return merged, true
 	}
-	raw, err := sjson.SetBytes(merged, field, input.String())
+	raw, err := setOutputField(merged, field, input.String())
 	return raw, err == nil
 }
 
@@ -294,7 +304,7 @@ func (a *StreamAggregation) resolveOutput(output []Item) ([]Item, error) {
 				if a.status == "completed" && rebuilt.Type == observed.Type {
 					rebuilt.Status = lo.ToPtr("completed")
 				}
-				fields, err := json.Marshal(rebuilt)
+				fields, err := MarshalWireJSON(rebuilt)
 				if err != nil {
 					return nil, err
 				}
@@ -315,7 +325,7 @@ func (a *StreamAggregation) resolveOutput(output []Item) ([]Item, error) {
 			current = rebuilt
 		} else if observed.Type == "message" && (current.Content == nil || current.Role == "" || current.Phase == "" && rebuilt.Phase != "") {
 			// 终态显式返回的空内容或 null 仍有效，只补齐同一条消息省略的字段。
-			fields, err := json.Marshal(rebuilt)
+			fields, err := MarshalWireJSON(rebuilt)
 			if err != nil {
 				return nil, err
 			}

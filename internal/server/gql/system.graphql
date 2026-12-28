@@ -375,6 +375,20 @@ type UpstreamTransportSettings {
   automaticCompression: Boolean!
 }
 
+type ResponsesWebSocketSettings {
+  cacheEnabled: Boolean!
+  idleMinutes: Int!
+  cacheMiB: Int!
+  pingSeconds: Int!
+}
+
+input UpdateResponsesWebSocketSettingsInput {
+  cacheEnabled: Boolean
+  idleMinutes: Int
+  cacheMiB: Int
+  pingSeconds: Int
+}
+
 input UpdateUserAgentPassThroughSettingsInput {
   enabled: Boolean!
 }
@@ -497,6 +511,7 @@ extend type Mutation {
   saveProxyPreset(input: SaveProxyPresetInput!): Boolean!
   deleteProxyPreset(url: String!): Boolean!
   updateUserAgentPassThroughSettings(input: UpdateUserAgentPassThroughSettingsInput!): Boolean!
+  updateResponsesWebSocketSettings(input: UpdateResponsesWebSocketSettingsInput!): Boolean!
   setUpstreamHTTPProtocol(protocol: UpstreamHTTPProtocol!): Boolean!
   setUpstreamAutomaticCompression(enabled: Boolean!): Boolean!
   updatePassThroughSettings(input: UpdatePassThroughSettingsInput!): Boolean!
@@ -571,6 +586,7 @@ extend type Query {
   proxyPresets: [ProxyPreset!]!
   userAgentPassThroughSettings: UserAgentPassThroughSettings!
   upstreamTransportSettings: UpstreamTransportSettings!
+  responsesWebSocketSettings: ResponsesWebSocketSettings!
   passThroughSettings: PassThroughSettings!
   usageCostInjectionSettings: UsageCostInjectionSettings!
   getCacheDiagnostics(input: GetCacheDiagnosticsInput): GetCacheDiagnosticsPayload!

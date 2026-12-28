@@ -998,7 +998,7 @@ func TestWebSocketExecutorSeparatesPoolByOrganizationHeaders(t *testing.T) {
 }
 
 func TestWebSocketExecutorEvictsPooledConnectionOnFailedOrCancelled(t *testing.T) {
-	for _, terminalType := range []string{"response.failed", "response.cancelled", "response.incomplete"} {
+	for _, terminalType := range []string{"response.failed", "response.cancelled", "response.canceled", "response.incomplete"} {
 		t.Run(terminalType, func(t *testing.T) {
 			upgrader := websocket.Upgrader{}
 			var upgrades atomic.Int32
@@ -1787,6 +1787,11 @@ func TestWebSocketIndependentRequests(t *testing.T) {
 					mode = "delta"
 				}
 				require.Equal(t, mode, got.Payload)
+				size, compressed, wsMode, sent := req.TransportTrace.UploadedPayload()
+				require.True(t, sent)
+				require.Equal(t, mode, wsMode)
+				require.Equal(t, len(frame), size)
+				require.Zero(t, compressed)
 				t.Logf("input %d bytes, message %d bytes, %s, %s", len(input), got.FrameBytes, got.Connection, got.Reason)
 			}
 			first := `[{"role":"user","content":"old"}]`

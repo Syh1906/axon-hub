@@ -194,6 +194,8 @@ func (processor *ChatCompletionOrchestrator) raceTitle(
 			branch.ResponsesContinuation = newResponsesContinuation(processor.responsesSessions, raw.Body)
 			if seed.ResponsesContinuation != nil {
 				branch.ResponsesContinuation.historyItems = seed.ResponsesContinuation.historyItems
+				branch.ResponsesContinuation.clientBytes = seed.ResponsesContinuation.clientBytes
+				branch.ResponsesContinuation.clientMode = seed.ResponsesContinuation.clientMode
 			}
 			branchRaw := raw
 			branchRaw.Body = bytes.Clone(raw.Body)

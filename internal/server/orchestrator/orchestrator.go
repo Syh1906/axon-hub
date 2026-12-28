@@ -365,6 +365,13 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 	}()
 	if shared.IsResponsesAPI(ctx) && request != nil {
 		var historyItems int
+		clientBytes, clientMode := len(request.Body), "full"
+		if previousID != "" {
+			clientMode = "delta"
+		}
+		if lane := shared.GetResponsesLane(ctx); lane != nil {
+			clientBytes, clientMode = lane.Upload()
+		}
 		if processor.responsesSessions != nil && !shared.IsResponsesWebSocket(ctx) {
 			var sessionID string
 			var restoreErr error
@@ -388,6 +395,7 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 		}
 		continuation = responsesContinuationWithID(processor.responsesSessions, request.Body, previousID)
 		continuation.historyItems = historyItems
+		continuation.clientBytes, continuation.clientMode = clientBytes, clientMode
 		state.ResponsesContinuation = continuation
 	}
 
@@ -509,20 +517,25 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 	if route.Model == "" && state.RequestExec != nil {
 		route.Model = state.RequestExec.ModelID
 	}
-	if processor.responsesSessions != nil && continuation != nil && shared.IsResponsesWebSocket(ctx) {
+	webSocketTurn := continuation != nil && shared.IsResponsesWebSocket(ctx)
+	if processor.responsesSessions != nil && webSocketTurn {
 		preparedResponsesBody = continuation.snapshotBody
 	}
 	retainedContinuation := continuation
-	if continuation != nil && preparedResponsesBody != nil && !shared.IsResponsesWebSocket(ctx) {
+	if continuation != nil && preparedResponsesBody != nil && !webSocketTurn {
 		continuation.holdHTTPHistory = true
 		if !result.Stream {
 			defer continuation.flushHTTPHistory(ctx)
 		}
 	}
 	if result.Stream && continuation != nil {
-		source := result.EventStream
-		accepted := &responsesAcceptedStream{Stream: source, ctx: ctx, continuation: continuation}
-		result.EventStream = httpclient.WithResponseHeaders(preserveDeliveryCapabilities(source, accepted), httpclient.GetResponseHeaders(source))
+		if !webSocketTurn {
+			// HTTP retains the provider result before final reply rules. WS
+			// publishes only after the final client-visible terminal is written.
+			source := result.EventStream
+			accepted := &responsesAcceptedStream{Stream: source, ctx: ctx, continuation: continuation}
+			result.EventStream = httpclient.WithResponseHeaders(preserveDeliveryCapabilities(source, accepted), httpclient.GetResponseHeaders(source))
+		}
 		continuation = nil
 	} else if continuation != nil && result.Response != nil {
 		continuation.accept(ctx)
@@ -535,7 +548,10 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 	completion, processErr = processor.prepareResponseDelivery(ctx, state, request, preparedResponsesBody, result, retainedContinuation)
 	if result.Stream && completion.ChatCompletionStream != nil {
 		state.rememberAcceptedAddress(ctx)
-		completion.ChatCompletionStream = httpclient.WithResponseHeaders(preserveDeliveryCapabilities(source, completion.ChatCompletionStream), httpclient.GetResponseHeaders(source))
+		if !webSocketTurn {
+			completion.ChatCompletionStream = preserveDeliveryCapabilities(source, completion.ChatCompletionStream)
+		}
+		completion.ChatCompletionStream = httpclient.WithResponseHeaders(completion.ChatCompletionStream, httpclient.GetResponseHeaders(source))
 	} else {
 		lifecycleOwner.Close()
 	}

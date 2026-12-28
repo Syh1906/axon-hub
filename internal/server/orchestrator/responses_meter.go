@@ -195,7 +195,7 @@ func sub2APIFinalUsage(event *httpclient.StreamEvent) (*llm.Usage, bool) {
 		return nil, true
 	}
 	kind := event.Type
-	if kind != "" && kind != "message" && kind != "response.canceled" && !isResponsesTerminalEvent(kind) {
+	if kind != "" && kind != "message" && !isResponsesTerminalEvent(kind) {
 		return nil, false
 	}
 	if declared := gjson.GetBytes(event.Data, "type").String(); declared != "" {
@@ -204,7 +204,7 @@ func sub2APIFinalUsage(event *httpclient.StreamEvent) (*llm.Usage, bool) {
 		}
 		kind = declared
 	}
-	if kind != "response.canceled" && !isResponsesTerminalEvent(kind) {
+	if !isResponsesTerminalEvent(kind) {
 		return nil, false
 	}
 	if !gjson.ValidBytes(event.Data) {

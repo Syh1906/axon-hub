@@ -68,6 +68,14 @@ func TestPeerDictionaryRoundTripAndRecovery(t *testing.T) {
 		}
 		require.Empty(t, res.Headers.Get(PeerAck))
 		require.True(t, r.TransportTrace.UploadedBody())
+		size, compressed, _, sent := r.TransportTrace.UploadedPayload()
+		require.True(t, sent)
+		require.Equal(t, len(body), size)
+		if encodings[len(encodings)-1] == PeerEncoding {
+			require.EqualValues(t, wires[len(wires)-1], compressed)
+		} else {
+			require.Zero(t, compressed, "the rejected dictionary upload must not label the plain retry")
+		}
 		return body, res.StatusCode
 	}
 	body, code := request("one", 1)

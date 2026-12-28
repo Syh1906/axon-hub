@@ -112,6 +112,8 @@ func responseWebSocketStatus(eventType string) string {
 		return "incomplete"
 	case "response.cancelled":
 		return "cancelled"
+	case "response.canceled":
+		return "canceled"
 	default:
 		return "completed"
 	}
@@ -145,7 +147,7 @@ func TestStreamDeliveryWebSocketAcknowledgesSuccessfulTerminalWrite(t *testing.T
 
 func TestStreamDeliveryWebSocketDoesNotAcknowledgeUnsuccessfulTerminal(t *testing.T) {
 	// Given: a real loopback WebSocket and an unsuccessful terminal event.
-	for _, terminal := range []string{"response.failed", "response.incomplete", "response.cancelled", "error"} {
+	for _, terminal := range []string{"response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error"} {
 		t.Run(terminal, func(t *testing.T) {
 			stream := newResponsesWebSocketDeliveryStream(terminal)
 			process := func(context.Context, *httpclient.Request) (orchestrator.ChatCompletionResult, error) {
@@ -158,8 +160,14 @@ func TestStreamDeliveryWebSocketDoesNotAcknowledgeUnsuccessfulTerminal(t *testin
 			// When: the failed terminal event is written to the socket.
 			require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
 			require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-test","input":"hello"}`)))
-			_, _, err := conn.ReadMessage()
+			_, data, err := conn.ReadMessage()
 			require.NoError(t, err)
+			want := terminal
+			if terminal == "response.cancelled" || terminal == "response.canceled" {
+				want = "response.failed"
+			}
+			require.Equal(t, want, gjson.GetBytes(data, "type").Str)
+			require.Equal(t, responseWebSocketStatus(terminal), gjson.GetBytes(data, "response.status").Str)
 
 			// Then: provider failure never becomes successful delivery acknowledgement.
 			select {

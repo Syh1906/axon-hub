@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"sync"
@@ -29,7 +30,7 @@ func (c *responsesContinuation) recordDelivered(ctx context.Context, store *resp
 		}
 		prepared = pending.input
 	}
-	store.record(ctx, prepared, delivered)
+	store.recordCompletion(ctx, prepared, delivered, false, c)
 }
 
 type responsesHTTPHistory struct{ input, output []byte }
@@ -47,7 +48,7 @@ func (c *responsesContinuation) takeHTTPHistory() *responsesHTTPHistory {
 
 func (c *responsesContinuation) flushHTTPHistory(ctx context.Context) {
 	if pending := c.takeHTTPHistory(); pending != nil {
-		c.store.continuationRecorder(ctx, pending.input)(pending.output)
+		c.store.recordDetached(ctx, pending.input, pending.output, nil)
 	}
 }
 
@@ -120,12 +121,11 @@ func (s *responsesOriginStream) Next() bool {
 			s.err = s.record(body)
 		}
 	case "response.completed", "response.done", "response.incomplete":
-		response := gjson.GetBytes(event.Data, "response")
-		if response.IsObject() {
-			body := []byte(response.Raw)
+		if body := responsesRawField(event.Data, "response"); len(body) > 0 && body[0] == '{' {
 			s.err = s.record(body)
 			if kind != "response.incomplete" {
-				s.completed = body
+				// Affinity runs after stream close, beyond the event's lifetime.
+				s.completed = bytes.Clone(body)
 			}
 		}
 	}
@@ -173,13 +173,17 @@ func (processor *ChatCompletionOrchestrator) prepareResponseDelivery(ctx context
 			result.EventStream = &responsesOriginStream{Stream: result.EventStream, record: recordOrigin, affinity: recordAffinity}
 		}
 		var retainContinuation func([]byte) error
-		if preparedResponsesBody != nil {
-			// HTTP/restart history retains its existing persistence contract.
+		webSocketTurn := continuation != nil && shared.IsResponsesWebSocket(ctx)
+		if webSocketTurn || preparedResponsesBody != nil {
+			// Native deltas still need the delivery boundary even without an
+			// HTTP history store or a fully expanded input.
 			result.EventStream = processor.responsesSessions.wrapStream(ctx, preparedResponsesBody, result.EventStream, continuation)
 		}
-		if shared.IsResponsesWebSocket(ctx) && continuation != nil {
+		if webSocketTurn {
 			retainContinuation = func(body []byte) error {
-				continuation.acceptInterrupted(ctx, body)
+				if !continuation.acceptInterrupted(ctx, body) {
+					return nil
+				}
 				if recordOrigin != nil {
 					if err := recordOrigin(body); err != nil {
 						return err
@@ -188,7 +192,7 @@ func (processor *ChatCompletionOrchestrator) prepareResponseDelivery(ctx context
 				// Persist the actual turn without flattening native history. The
 				// connection-local snapshot is independent of payload storage.
 				if processor.responsesSessions != nil {
-					processor.responsesSessions.continuationRecorder(ctx, continuation.effective)(body)
+					processor.responsesSessions.recordDetached(ctx, continuation.effective, body, continuation)
 				}
 				return nil
 			}

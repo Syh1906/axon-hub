@@ -382,10 +382,10 @@ func (i *Input) UnmarshalJSON(data []byte) error {
 
 func (i Input) MarshalJSON() ([]byte, error) {
 	if i.Text != nil {
-		return json.Marshal(i.Text)
+		return MarshalWireJSON(i.Text)
 	}
 
-	return json.Marshal(i.Items)
+	return MarshalWireJSON(i.Items)
 }
 
 type Annotation struct {
@@ -735,7 +735,7 @@ func (item Item) MarshalJSON() ([]byte, error) {
 			}
 		}
 		fields["output"] = item.Output
-		return json.Marshal(fields)
+		return MarshalWireJSON(fields)
 	}
 
 	if item.Type == "function_call" {
@@ -745,7 +745,7 @@ func (item Item) MarshalJSON() ([]byte, error) {
 			Arguments string `json:"arguments"`
 		}
 
-		return json.Marshal(functionCallItem{
+		return MarshalWireJSON(functionCallItem{
 			itemAlias: itemAlias(item),
 			Arguments: item.Arguments,
 		})
@@ -763,7 +763,7 @@ func (item Item) MarshalJSON() ([]byte, error) {
 			inputStr = *item.Input
 		}
 
-		return json.Marshal(customToolCallItem{
+		return MarshalWireJSON(customToolCallItem{
 			itemAlias: itemAlias(item),
 			InputStr:  inputStr,
 		})
@@ -789,7 +789,7 @@ func (item Item) MarshalJSON() ([]byte, error) {
 
 	if item.Type != "reasoning" {
 		item.Summary = nil
-		return json.Marshal(itemAlias(item))
+		return MarshalWireJSON(itemAlias(item))
 	}
 
 	// Ensure reasoning items always include summary, even if empty.
@@ -804,7 +804,7 @@ func (item Item) MarshalJSON() ([]byte, error) {
 		summary = []ReasoningSummary{}
 	}
 
-	return json.Marshal(reasoningItem{
+	return MarshalWireJSON(reasoningItem{
 		itemAlias: itemAlias(item),
 		Summary:   summary,
 	})

@@ -46,9 +46,8 @@ func TestResponsesSessionStoreRestoresInterruptedResponseAfterCancellation(t *te
 		require.Equal(t, "api-key:1", scope)
 		saved = true
 	}
-	retain := store.continuationRecorder(ctx, []byte(`{"model":"old","input":"first"}`))
 	cancel()
-	retain([]byte(`{"id":"resp_interrupted","status":"incomplete","incomplete_details":{"reason":"interrupted"},"output":[{"id":"rs_1","type":"reasoning","encrypted_content":"complete-item"}]}`))
+	store.recordDetached(ctx, []byte(`{"model":"old","input":"first"}`), []byte(`{"id":"resp_interrupted","status":"incomplete","incomplete_details":{"reason":"interrupted"},"output":[{"id":"rs_1","type":"reasoning","encrypted_content":"complete-item"}]}`), nil)
 	require.True(t, saved)
 	prepared, _, err := store.prepare(context.WithoutCancel(ctx), []byte(`{"model":"new","previous_response_id":"resp_interrupted","input":"next"}`))
 	require.NoError(t, err)

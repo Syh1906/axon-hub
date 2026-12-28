@@ -71,6 +71,102 @@ func TestResponsesTransportConversionPreservesItemsEvents(t *testing.T) {
 	}
 }
 
+func TestResponsesTransportCompletionAliases(t *testing.T) {
+	for _, kind := range []string{"response.completed", "response.done"} {
+		for _, tc := range []struct {
+			response string
+			valid    bool
+		}{
+			{`{"id":"provider","output":[]}`, true},
+			{`{"id":"provider","status":"completed","output":[]}`, true},
+			{`{"id":"provider","status":"failed"}`, false},
+			{`{"id":"provider","status":"incomplete"}`, false},
+			{`{"id":"provider","status":""}`, false},
+			{`{"output":[]}`, false},
+			{`null`, false},
+		} {
+			data := fmt.Sprintf(`{"type":%q,"response":%s}`, kind, tc.response)
+			event := &httpclient.StreamEvent{Type: kind, Data: []byte(data)}
+			converted, err := responses.AdaptStreamEvent(event, llm.APIFormatOpenAIResponse, llm.APIFormatOpenAIResponseWebSocket)
+			if !tc.valid {
+				require.ErrorIs(t, err, transformer.ErrInvalidResponse, data)
+				require.Nil(t, converted)
+				continue
+			}
+			require.NoError(t, err)
+			require.Equal(t, data, string(converted.Data))
+			require.Equal(t, kind, converted.Type)
+		}
+	}
+}
+
+func TestResponsesStreamEventAdapterRequiresSameStreamID(t *testing.T) {
+	const created = `{"type":"response.created","response":{"id":"provider"}}`
+	const completed = `{"type":"response.completed","response":{"status":"completed","output":[{"id":"item"}]}}`
+	httpFormat, wsFormat := llm.APIFormatOpenAIResponse, llm.APIFormatOpenAIResponseWebSocket
+	for _, tc := range []struct {
+		name, first, terminal string
+		source, target        llm.APIFormat
+		valid                 bool
+	}{
+		{"explicit success", created, completed, httpFormat, wsFormat, true},
+		{"own ID wins", created, `{"type":"response.completed","response":{"id":"other"}}`, httpFormat, wsFormat, true},
+		{"item ID only", `{"type":"response.output_item.added","item":{"id":"item"}}`, completed, httpFormat, wsFormat, false},
+		{"blank prior ID", `{"type":"response.created","response":{"id":""}}`, completed, httpFormat, wsFormat, false},
+		{"no status", created, `{"type":"response.completed","response":{}}`, httpFormat, wsFormat, false},
+		{"failure", created, `{"type":"response.completed","response":{"status":"failed"}}`, httpFormat, wsFormat, false},
+		{"done alias", created, `{"type":"response.done","response":{"status":"completed"}}`, httpFormat, wsFormat, false},
+		{"reverse direction", created, completed, wsFormat, httpFormat, false},
+		{"same transport", created, completed, wsFormat, wsFormat, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter := responses.NewStreamEventAdapter(tc.source, tc.target)
+			_, err := adapter.Adapt(&httpclient.StreamEvent{Data: []byte(tc.first)})
+			require.NoError(t, err)
+			event := &httpclient.StreamEvent{Data: []byte(tc.terminal)}
+			converted, err := adapter.Adapt(event)
+			if !tc.valid {
+				require.ErrorIs(t, err, transformer.ErrInvalidResponse)
+				require.Nil(t, converted)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.terminal, string(converted.Data))
+			require.Equal(t, tc.terminal, string(event.Data))
+		})
+	}
+	_, err := responses.AdaptStreamEvent(&httpclient.StreamEvent{Data: []byte(completed)}, httpFormat, wsFormat)
+	require.ErrorIs(t, err, transformer.ErrInvalidResponse)
+}
+
+func TestResponsesTransportOutputShape(t *testing.T) {
+	for _, tc := range []struct {
+		output string
+		valid  bool
+	}{
+		{`null`, true},
+		{`[]`, true},
+		{`[{"future":true},null,"opaque",123]`, true},
+		{`{"type":"message"}`, false},
+		{`"not an array"`, false},
+		{`[{"type":}]`, false},
+	} {
+		body := []byte(`{"id":"r","status":"completed","output":` + tc.output + `}`)
+		event := &httpclient.StreamEvent{Data: []byte(`{"type":"response.completed","response":` + string(body) + `}`)}
+		response, bodyErr := responses.AdaptResponseBody(body, llm.APIFormatOpenAIResponse, llm.APIFormatOpenAIResponseWebSocket)
+		converted, eventErr := responses.AdaptStreamEvent(event, llm.APIFormatOpenAIResponse, llm.APIFormatOpenAIResponseWebSocket)
+		if !tc.valid {
+			require.ErrorIs(t, bodyErr, transformer.ErrInvalidResponse, tc.output)
+			require.ErrorIs(t, eventErr, transformer.ErrInvalidResponse, tc.output)
+			continue
+		}
+		require.NoError(t, bodyErr)
+		require.NoError(t, eventErr)
+		require.Equal(t, body, response)
+		require.Equal(t, event.Data, converted.Data)
+	}
+}
+
 func TestResponsesTransportConversionPreservesItemsRejectsMalformed(t *testing.T) {
 	for _, body := range []string{`{`, `null`, `[]`, `{}`, `{"model":2}`, `{"model":"synthetic","type":"response.cancel"}`} {
 		t.Run(body, func(t *testing.T) {

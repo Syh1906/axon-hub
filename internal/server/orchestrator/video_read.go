@@ -166,6 +166,15 @@ func (p *PersistentOutboundTransformer) restoreMedia(delta, body []byte, snapsho
 	return nil
 }
 
+func (c *responsesContinuation) mediaOriginError() error {
+	if c.capture.restoredBytes > 0 {
+		// The pipeline normalizes recovery errors before any execution exists.
+		// The capture belongs to this attempt and is replaced on retry.
+		c.capture.reason = "rejected"
+	}
+	return shared.ResponsesRecoveryError()
+}
+
 func (p *PersistentOutboundTransformer) validateNativeMedia(r *httpclient.Request) error {
 	if llm.CodexModelFamily(gjson.GetBytes(r.Body, "model").Str) != "gpt-6.3-astra" {
 		return fmt.Errorf("%w: unsupported model for %s", transformer.ErrInvalidRequest, p.media.Feature())
@@ -173,8 +182,11 @@ func (p *PersistentOutboundTransformer) validateNativeMedia(r *httpclient.Reques
 	ch := p.GetCurrentChannel()
 	c := p.state.ResponsesContinuation
 	if c != nil && (c.previous != "" || c.owner != nil) {
-		if c.owner == nil || c.owner.Origin.ChannelID != ch.ID || c.owner.Origin.Model != p.GetCurrentModelID() || c.owner.Origin.Auth != "" && c.owner.Origin.Auth != responses.ContinuationAuthIdentity(r) {
+		if c.owner == nil {
 			return shared.ResponsesRecoveryError()
+		}
+		if c.owner.Origin.ChannelID != ch.ID || c.owner.Origin.Model != p.GetCurrentModelID() || c.owner.Origin.Auth != "" && c.owner.Origin.Auth != responses.ContinuationAuthIdentity(r) {
+			return c.mediaOriginError()
 		}
 	}
 	if p.media.LocalVideo {
@@ -191,7 +203,7 @@ func (p *PersistentOutboundTransformer) validateNativeMedia(r *httpclient.Reques
 	if c != nil && c.owner != nil {
 		req := &llm.Request{Model: p.GetCurrentModelID(), APIFormat: llm.APIFormatOpenAIResponse, ResponsesMedia: p.media}
 		if channelProtocolRejection(ch, req, llm.APIFormat(r.APIFormat)) != "" || c.owner.Origin.Endpoint != "" && biz.ResponsesUpstreamRef(c.owner.Origin.Endpoint, r.Headers) != biz.ResponsesUpstreamRef(r.URL, r.Headers) {
-			return shared.ResponsesRecoveryError()
+			return c.mediaOriginError()
 		}
 	}
 	if !responses.MatchesMedia(r.Body, p.media) {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -697,6 +698,8 @@ type SystemService struct {
 
 	missing    missingSystemValues
 	replyRules sync.Map
+
+	responsesWebSocketRevision atomic.Uint64
 }
 
 func (s *SystemService) IsInitialized(ctx context.Context) (bool, error) {
@@ -1599,8 +1602,13 @@ func applySystemChannelSettingsPatch(setting *SystemChannelSettings, input Updat
 // Writers only delete entries, so concurrent writes, repeated writes to one key and rollbacks can
 // never leave an outdated value behind.
 func (s *SystemService) invalidateSystemValueCache(ctx context.Context, key string) {
-	s.dropSystemValueCache(ctx, key)
+	if key == SystemKeyResponsesWebSocketSettings {
+		// Only the gateway caches this setting; it reloads directly from the database.
+		runAfterCommit(ctx, func(context.Context) { s.responsesWebSocketRevision.Add(1) })
+		return
+	}
 
+	s.dropSystemValueCache(ctx, key)
 	if ent.TxFromContext(ctx) != nil {
 		runAfterCommit(ctx, func(ctx context.Context) {
 			s.dropSystemValueCache(ctx, key)

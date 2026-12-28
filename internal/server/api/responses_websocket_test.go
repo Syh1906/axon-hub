@@ -688,7 +688,7 @@ func TestResponsesWebSocketRejectsOversizedMessages(t *testing.T) {
 func TestResponsesWebSocketRequiresUpgrade(t *testing.T) {
 	router := gin.New()
 	router.GET("/v1/responses", func(c *gin.Context) {
-		serveResponsesWebSocket(c, 0, nil, nil)
+		serveResponsesWebSocket(c, newResponsesWebSocketCache(nil), 0, nil, nil)
 	})
 
 	request := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
@@ -714,7 +714,7 @@ func newResponsesWebSocketTestServer(
 
 	router := gin.New()
 	router.GET("/v1/responses", func(c *gin.Context) {
-		serveResponsesWebSocket(c, timeout, process, transformError)
+		serveResponsesWebSocket(c, newResponsesWebSocketCache(nil), timeout, process, transformError)
 	})
 
 	server := httptest.NewServer(router)

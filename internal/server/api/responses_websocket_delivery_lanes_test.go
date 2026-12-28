@@ -19,7 +19,8 @@ func TestStreamDeliveryWebSocketDisconnectReleasesEveryLane(t *testing.T) {
 	// Given: real loopback sockets with active, same-lane queued, and slot-waiting turns.
 	started := make(chan struct{}, responsesWebSocketMaxActive)
 	finished := make(chan *responsesWebSocketDispatcher, 1)
-	reserved := make(chan struct{}, responsesWebSocketMaxActive+2)
+	queued := []string{"lane-a", "lane-a", "lane-a", "waiting-for-slot"}
+	reserved := make(chan struct{}, responsesWebSocketMaxActive+len(queued))
 	process := func(ctx context.Context, _ *httpclient.Request) (orchestrator.ChatCompletionResult, error) {
 		started <- struct{}{}
 		<-ctx.Done()
@@ -34,7 +35,7 @@ func TestStreamDeliveryWebSocketDisconnectReleasesEveryLane(t *testing.T) {
 		defer conn.Close()
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
-		d := newResponsesWebSocketDispatcher(ctx, cancel, conn, &responsesWebSocketWriter{conn: conn}, r, 0, process, nil)
+		d := newResponsesWebSocketDispatcher(ctx, cancel, conn, &responsesWebSocketWriter{conn: conn}, r, 0, process, nil, newResponsesWebSocketCache(nil))
 		for {
 			_, message, err := conn.ReadMessage()
 			if err != nil {
@@ -70,10 +71,10 @@ func TestStreamDeliveryWebSocketDisconnectReleasesEveryLane(t *testing.T) {
 			t.Fatal("active turn did not start")
 		}
 	}
-	for _, lane := range []string{"lane-a", "waiting-for-slot"} {
+	for _, lane := range queued {
 		require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","stream_id":"`+lane+`","model":"gpt-test"}`)))
 	}
-	for range responsesWebSocketMaxActive + 2 {
+	for range responsesWebSocketMaxActive + len(queued) {
 		select {
 		case <-reserved:
 		case <-time.After(5 * time.Second):
@@ -94,10 +95,43 @@ func TestStreamDeliveryWebSocketDisconnectReleasesEveryLane(t *testing.T) {
 				t.Errorf("lane %s was not released", id)
 			}
 		}
-		t.Logf("released %d lane tails and %d queued/active turns", len(d.lanes), responsesWebSocketMaxActive+2)
+		require.Empty(t, started, "canceled queued turns must not reach the processor")
+		t.Logf("released %d lane tails and %d queued/active turns", len(d.lanes), responsesWebSocketMaxActive+len(queued))
 	case <-time.After(5 * time.Second):
 		t.Fatal("dispatcher did not quiesce")
 	}
+}
+
+type expiringDeliveryStream struct {
+	*responsesWebSocketDeliveryStream
+}
+
+func (s *expiringDeliveryStream) Deliver(ctx context.Context, _ func() (bool, error)) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestStreamDeliveryWebSocketTimeoutBeforeWriteIsLaneLocal(t *testing.T) {
+	expiring := &expiringDeliveryStream{newResponsesWebSocketDeliveryStream("response.completed")}
+	server := newResponsesWebSocketTestServer(t, func(_ context.Context, req *httpclient.Request) (orchestrator.ChatCompletionResult, error) {
+		if gjson.GetBytes(req.Body, "input").Str == "slow" {
+			return orchestrator.ChatCompletionResult{ChatCompletionStream: expiring}, nil
+		}
+		return orchestrator.ChatCompletionResult{ChatCompletion: &httpclient.Response{Body: []byte(`{"id":"next","status":"completed","output":[]}`)}}, nil
+	}, func(_ context.Context, err error) *httpclient.Error {
+		if err != context.DeadlineExceeded {
+			t.Errorf("wrong timeout reason: %v", err)
+		}
+		return &httpclient.Error{StatusCode: http.StatusGatewayTimeout}
+	}, 100*time.Millisecond)
+	conn := dialResponsesWebSocket(t, server.URL, nil)
+	defer conn.Close()
+	timeout := responsesIntegrationTurn(t, conn, `{"type":"response.create","stream_id":"a","input":"slow"}`)
+	require.EqualValues(t, http.StatusGatewayTimeout, gjson.GetBytes(timeout, "status").Int())
+	require.Equal(t, "a", gjson.GetBytes(timeout, "stream_id").Str)
+	require.False(t, expiring.DeliveryAcknowledged())
+	next := responsesIntegrationTurn(t, conn, `{"type":"response.create","stream_id":"b","input":"next"}`)
+	require.Equal(t, "next", gjson.GetBytes(next, "response.id").Str)
 }
 
 func TestStreamDeliveryWebSocketTurnContextsAreIndependent(t *testing.T) {

@@ -14,7 +14,9 @@ import (
 	"github.com/looplj/axonhub/internal/server/biz"
 
 	"github.com/looplj/axonhub/llm"
+	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
+	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
 var errStreamDeliveryUnconfirmed = errors.New("stream terminal delivery was not confirmed")
@@ -24,7 +26,11 @@ var errStreamDeliveryUnconfirmed = errors.New("stream terminal delivery was not 
 func (ts *InboundPersistentStream) persistStreamFailure(ctx context.Context, cause error) error {
 	if !errors.Is(cause, errStreamDeliveryUnconfirmed) &&
 		(ts.outcome.deliveryErr == nil || !errors.Is(cause, ts.outcome.deliveryErr)) {
-		return ts.requestService.UpdateRequestStatusFromError(ctx, ts.request, cause, nil, ts.responseChunks...)
+		var failure *objects.RequestFailure
+		if errors.Is(cause, shared.ErrResponsesContinuationUnavailable) && errors.Is(cause, httpclient.ErrRequestMayHaveExecuted) {
+			failure = upstreamMissingHistoryFailure()
+		}
+		return ts.requestService.UpdateRequestStatusFromError(ctx, ts.request, cause, failure, ts.responseChunks...)
 	}
 	failure := &objects.RequestFailure{
 		Stage: "delivery", Type: "gateway_error", Code: "stream_delivery_failed",
@@ -63,6 +69,24 @@ func persistRequestFailure(ctx context.Context, state *PersistenceState, err err
 			failure.Stage = "continuation"
 		}
 	}
+	if errors.Is(err, shared.ErrResponsesContinuationUnavailable) || errors.Is(err, httpclient.ErrContinuationUnavailable) ||
+		failure.Code == "previous_response_not_found" {
+		failure.Stage, failure.Code, failure.Type = "continuation", "previous_response_not_found", "invalid_request_error"
+		var history string
+		if exec := state.RequestExec; exec != nil && exec.Selection != nil && exec.Selection.Transfer != nil {
+			history = exec.Selection.Transfer.History
+		} else if c := state.ResponsesContinuation; c != nil {
+			history = c.capture.reason
+		}
+		switch {
+		case errors.Is(err, errResponsesHistoryRejected) || history == "rejected":
+			failure.Message = "The restored conversation failed validation before it could be sent upstream."
+		case history == "upstream_missing" || errors.Is(err, httpclient.ErrRequestMayHaveExecuted):
+			failure = upstreamMissingHistoryFailure()
+		default:
+			failure.Message = responsesHistoryFailure(ctx)
+		}
+	}
 	persistCtx, cancel := xcontext.DetachWithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if requestWasInterrupted(ctx) || errors.Is(err, biz.ErrRequestInterrupted) {
@@ -70,6 +94,13 @@ func persistRequestFailure(ctx context.Context, state *PersistenceState, err err
 	}
 	if updateErr := state.RequestService.UpdateRequestStatusFromError(persistCtx, state.Request, err, failure); updateErr != nil {
 		log.Warn(persistCtx, "Failed to persist request failure", log.Cause(updateErr))
+	}
+}
+
+func upstreamMissingHistoryFailure() *objects.RequestFailure {
+	return &objects.RequestFailure{
+		Stage: "execution", Code: "previous_response_not_found", Type: "invalid_request_error",
+		Message: "The upstream rejected previous_response_id after receiving the request.",
 	}
 }
 

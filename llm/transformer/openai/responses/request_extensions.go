@@ -339,10 +339,10 @@ func marshalRequestPayload(payload Request, llmReq *llm.Request) ([]byte, error)
 			payload.ToolChoice = nil
 		}
 
-		return json.Marshal(payload)
+		return MarshalWireJSON(payload)
 	}
 
-	body, err := json.Marshal(payload)
+	body, err := MarshalWireJSON(payload)
 	if err != nil {
 		return nil, err
 	}
@@ -354,7 +354,7 @@ func marshalRequestPayload(payload Request, llmReq *llm.Request) ([]byte, error)
 	mergeRawRequestFields(obj, requestExt)
 
 	if tools, ok := mergeRawOnlyTools(obj["tools"], requestExt); ok {
-		toolsRaw, err := json.Marshal(tools)
+		toolsRaw, err := MarshalWireJSON(tools)
 		if err != nil {
 			return nil, err
 		}
@@ -382,7 +382,7 @@ func marshalRequestPayload(payload Request, llmReq *llm.Request) ([]byte, error)
 				}
 			}
 		}
-		inputRaw, err := json.Marshal(input)
+		inputRaw, err := MarshalWireJSON(input)
 		if err != nil {
 			return nil, err
 		}
@@ -391,7 +391,7 @@ func marshalRequestPayload(payload Request, llmReq *llm.Request) ([]byte, error)
 		return nil, fmt.Errorf("%w: cannot replay reasoning history", transformer.ErrInvalidRequest)
 	}
 
-	body, err = json.Marshal(obj)
+	body, err = MarshalWireJSON(obj)
 	if err != nil {
 		return nil, err
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/samber/lo"
+	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
@@ -148,6 +149,9 @@ func (ts *OutboundPersistentStream) consumeTailEvent(event *httpclient.StreamEve
 	if ts.terminalState == streamTerminalNone && ts.terminalTracker.Observe(event) {
 		ts.terminalState = ts.terminalTracker.TerminalState()
 		ts.state.OutboundStreamTerminal = ts.terminalState
+		if ts.terminalState != streamTerminalCompleted && isResponsesFormat(ts.apiFormat) && responsesEventRejectedHistory(event, streamTerminalError(event)) {
+			recordRejectedHistory(ts.requestExec)
+		}
 		ts.outcome.observeTerminalEvent(ts.terminalState, event)
 	}
 	return nil
@@ -220,6 +224,9 @@ func (ts *OutboundPersistentStream) Current() *httpclient.StreamEvent {
 				ts.state.OutboundStreamTerminal = ts.terminalState
 				if ts.terminalState != streamTerminalCompleted {
 					ts.terminalError = streamTerminalErrorMessage(event, ts.terminalState)
+					if isResponsesFormat(ts.apiFormat) && responsesEventRejectedHistory(event, ts.state.StreamTerminalError) {
+						recordRejectedHistory(ts.requestExec)
+					}
 				}
 				ts.outcome.observeTerminalEvent(ts.terminalState, event)
 				ts.markPerformanceTerminal(ts.terminalState, ts.terminalError)
@@ -295,6 +302,25 @@ func (ts *OutboundPersistentStream) closeSource() error {
 	return ts.sourceCloseErr
 }
 
+func responsesEventRejectedHistory(event *httpclient.StreamEvent, terminalErr error) bool {
+	if upstreamHistoryRejected(terminalErr) {
+		return true
+	}
+	// SSE may omit the event line; the Responses type then lives only in data.
+	if event.Type != "error" && gjson.GetBytes(event.Data, "type").Str != "error" {
+		return false
+	}
+	return gjson.GetBytes(event.Data, "error.code").Str == "previous_response_not_found" ||
+		gjson.GetBytes(event.Data, "code").Str == "previous_response_not_found"
+}
+
+func recordRejectedHistory(execution *ent.RequestExecution) {
+	if execution != nil && execution.Selection != nil && execution.Selection.Transfer != nil {
+		execution.Selection.Transfer.History = "upstream_missing"
+		execution.Selection.MarkSelectionDirty()
+	}
+}
+
 func (ts *OutboundPersistentStream) finalizeClose() error {
 	ctx := ts.ctx
 	defer func() { ts.transport.record(ctx, ts.terminalState != streamTerminalCompleted) }()
@@ -302,6 +328,9 @@ func (ts *OutboundPersistentStream) finalizeClose() error {
 	log.Debug(ctx, "Closing persistent stream", log.Int("chunk_count", ts.count), log.Bool("execution_completed", ts.terminalState == streamTerminalCompleted))
 
 	streamErr := ts.Err()
+	if streamErr != nil && isResponsesFormat(ts.apiFormat) && upstreamHistoryRejected(streamErr) {
+		recordRejectedHistory(ts.requestExec)
+	}
 	ctxErr := ctx.Err()
 	ts.outcome.observeTransportError(streamErr)
 	ts.outcome.observeContextError(ctxErr)
@@ -1422,8 +1451,11 @@ func (p *PersistentOutboundTransformer) CustomizeExecutor(executor pipeline.Exec
 
 	if execution := p.state.RequestExec; execution != nil && execution.Selection != nil {
 		customizedExecutor = dispatchRecordingExecutor{
-			Executor: customizedExecutor, service: p.state.RequestService, execution: execution,
-			clock: p.state.attemptClock, correlated: p.state.hasBillingTransaction(),
+			Executor:      customizedExecutor,
+			service:       p.state.RequestService,
+			execution:     execution,
+			clock:         p.state.attemptClock,
+			preventReplay: p.state.hasBillingTransaction() || p.state.Request != nil && p.state.Request.Format == string(llm.APIFormatOpenAIResponseWebSocket),
 		}
 	}
 	return p.budgetExecutor(customizedExecutor)

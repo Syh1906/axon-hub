@@ -125,6 +125,31 @@ func TestResponsesContextIndependentOfDebugAndScopedAcrossRestart(t *testing.T) 
 	}
 }
 
+func TestResponsesContextPreservesLiteralCodeAcrossRestart(t *testing.T) {
+	client := enttest.NewEntClient(t, "sqlite3", "file:literal_context?mode=memory&_fk=0")
+	t.Cleanup(func() { client.Close() })
+	ctx := authz.WithTestBypass(ent.NewContext(t.Context(), client))
+	ctx = contexts.WithAPIKey(contexts.WithProjectID(ctx, 1), &ent.APIKey{ID: 2})
+	svc := newResponsesSessionRequestService(t, client)
+	config := RequestPayloadConfig{Directory: t.TempDir()}
+	svc.PayloadService = NewRequestPayloadService(config)
+	require.NoError(t, svc.SystemService.SetStoragePolicy(ctx, &StoragePolicy{StoreRequestBody: true, StoreResponseBody: true}))
+	code := strings.Repeat("<>&", 4096)
+	input := []byte(`{"input":"` + code + `"}`)
+	output := []byte(`{"id":"literal","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"` + code + `"}]}]}`)
+	svc.SaveResponsesContext(ctx, input, output)
+
+	svc.PayloadService = NewRequestPayloadService(config)
+	requestBody, responseBody, found, err := svc.LoadCompletedResponsesSession(ctx, "literal")
+	require.NoError(t, err)
+	require.True(t, found)
+	// The cache limits uncompressed bytes, not just the decoded JSON values.
+	require.Len(t, requestBody, len(input))
+	require.Len(t, responseBody, len(output))
+	require.JSONEq(t, string(input), string(requestBody))
+	require.JSONEq(t, string(output), string(responseBody))
+}
+
 func TestResponsesInterruptedContextSurvivesRestartWithoutRetainingFailures(t *testing.T) {
 	client := enttest.NewEntClient(t, "sqlite3", "file:interrupted_context?mode=memory&_fk=0")
 	t.Cleanup(func() { client.Close() })

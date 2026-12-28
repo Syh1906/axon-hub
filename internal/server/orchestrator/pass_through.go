@@ -599,9 +599,8 @@ func applyPassThroughStream(outbound *PersistentOutboundTransformer) pipeline.Mi
 		}
 		if adaptResponses {
 			rawStream = &responsesTransportStream{
-				stream: rawStream,
-				source: llm.APIFormat(outbound.state.RawProviderRequest.APIFormat),
-				target: outbound.state.LlmRequest.APIFormat,
+				stream:  rawStream,
+				adapter: responsestransformer.NewStreamEventAdapter(llm.APIFormat(outbound.state.RawProviderRequest.APIFormat), outbound.state.LlmRequest.APIFormat),
 			}
 		}
 		if adaptResponses || preserveResponses {
@@ -723,8 +722,7 @@ func (s *passThroughDeliveryStream) WaitForFinalization() {
 
 type responsesTransportStream struct {
 	stream  streams.Stream[*httpclient.StreamEvent]
-	source  llm.APIFormat
-	target  llm.APIFormat
+	adapter responsestransformer.StreamEventAdapter
 	current *httpclient.StreamEvent
 	err     error
 }
@@ -767,7 +765,7 @@ func (s *responsesTransportStream) Next() bool {
 		return false
 	}
 
-	event, err := responsestransformer.AdaptStreamEvent(s.stream.Current(), s.source, s.target)
+	event, err := s.adapter.Adapt(s.stream.Current())
 	if err != nil {
 		s.err = err
 		return false

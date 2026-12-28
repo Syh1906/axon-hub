@@ -19,12 +19,17 @@ import (
 	"github.com/looplj/axonhub/internal/ent/budgetcharge"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/pkg/budget"
+	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/lifecycle"
 	"github.com/looplj/axonhub/internal/server/orchestrator"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
 	"github.com/looplj/axonhub/llm/transformer/shared"
 )
+
+func TestResponsesProtocolRecoveryDisabledStillUsesNativeID(t *testing.T) {
+	testResponsesProtocolRecovery(t, "cache_disabled")
+}
 
 func TestResponsesProtocolRecoveryKeepsPluginInputAndWireRecord(t *testing.T) {
 	testResponsesProtocolRecovery(t, "before")
@@ -155,6 +160,9 @@ func testResponsesProtocolRecovery(t *testing.T, recoveryMode string) {
 	require.Equal(t, "resp-1", gjson.GetBytes(first, "response.id").String(), string(first))
 	<-frames
 	lane := <-hook.lanes
+	if recoveryMode == "cache_disabled" {
+		require.NoError(t, processor.SystemService.UpdateResponsesWebSocketSettings(authz.WithTestBypass(ent.NewContext(t.Context(), client)), biz.UpdateResponsesWebSocketSettingsInput{CacheEnabled: new(false)}))
+	}
 	second := responsesIntegrationTurn(t, conn, `{"type":"response.create","model":"synthetic-model","store":false,"previous_response_id":"resp-1","input":"delta"}`)
 	require.Equal(t, "resp-2", gjson.GetBytes(second, "response.id").String(), string(second))
 	sent := <-frames
@@ -162,6 +170,13 @@ func testResponsesProtocolRecovery(t *testing.T, recoveryMode string) {
 	require.Equal(t, "resp-1", gjson.GetBytes(sent, "previous_response_id").String())
 	require.NotContains(t, string(sent), "plugin-1")
 	require.Contains(t, string(sent), "plugin-2")
+	if recoveryMode == "cache_disabled" {
+		require.EqualValues(t, 1, connections.Load())
+		require.Nil(t, lane.Record().Snapshot)
+		require.Equal(t, "disabled", lane.HistoryReason("resp-2"))
+		require.Zero(t, handlers.responsesCache.used.Load())
+		return
+	}
 	// When the gateway knows the owning connection was evicted before the next send.
 	if recoveryMode == "before" {
 		lane.RetireLeases()
@@ -180,6 +195,10 @@ func testResponsesProtocolRecovery(t *testing.T, recoveryMode string) {
 		ctx := authz.WithTestBypass(ent.NewContext(t.Context(), client))
 		exec := client.RequestExecution.Query().Order(ent.Desc("id")).FirstX(ctx)
 		require.Equal(t, objects.RequestExecutionDispatchPending, exec.Selection.Dispatch)
+		require.NotNil(t, exec.Selection.Transfer)
+		require.Empty(t, exec.Selection.Transfer.UpstreamMode)
+		require.Nil(t, exec.Selection.Transfer.UpstreamBytes)
+		require.Nil(t, exec.Selection.Transfer.CompressedBytes)
 		charge := client.BudgetCharge.Query().Where(budgetcharge.ExecutionIDEQ(exec.ID)).OnlyX(ctx)
 		require.Equal(t, budgetcharge.StatusReleased, charge.Status)
 		require.Nil(t, charge.Actual)
@@ -200,6 +219,13 @@ func testResponsesProtocolRecovery(t *testing.T, recoveryMode string) {
 	ctx := authz.WithTestBypass(ent.NewContext(t.Context(), client))
 	require.Equal(t, 3, client.RequestExecution.Query().CountX(ctx))
 	execution := client.RequestExecution.Query().Order(ent.Desc("id")).FirstX(ctx)
+	transfer := execution.Selection.Transfer
+	require.NotNil(t, transfer)
+	require.Equal(t, "delta", transfer.ClientMode)
+	require.Equal(t, "restored", transfer.History)
+	require.NotNil(t, transfer.RestoredBytes)
+	require.Equal(t, "full", transfer.UpstreamMode)
+	require.Equal(t, new(len(recovered)), transfer.UpstreamBytes)
 	if recoveryMode == "budget" {
 		require.Equal(t, 3, client.BudgetCharge.Query().CountX(ctx))
 	}
@@ -211,6 +237,11 @@ func testResponsesProtocolRecovery(t *testing.T, recoveryMode string) {
 	other := responsesIntegrationDial(t, gateway)
 	denied := responsesIntegrationTurn(t, other, `{"type":"response.create","model":"synthetic-model","previous_response_id":"resp-3","input":"foreign"}`)
 	require.Equal(t, "previous_response_not_found", gjson.GetBytes(denied, "error.code").String())
+	failure := client.Request.Query().Order(ent.Desc("id")).FirstX(ctx).Failure
+	require.NotNil(t, failure)
+	require.Equal(t, "previous_response_not_found", failure.Code)
+	require.Contains(t, failure.Message, "No usable history")
+	require.Equal(t, 3, client.RequestExecution.Query().CountX(ctx))
 	denied = responsesIntegrationTurn(t, conn, `{"type":"response.create","stream_id":"other","model":"synthetic-model","previous_response_id":"resp-3","input":"foreign"}`)
 	require.Equal(t, "previous_response_not_found", gjson.GetBytes(denied, "error.code").String())
 	require.Equal(t, int32(3), calls.Load())

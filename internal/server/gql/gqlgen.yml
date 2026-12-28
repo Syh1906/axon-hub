@@ -154,6 +154,8 @@ models:
     model: github.com/looplj/axonhub/internal/objects.ChannelTodayModelUsage
   SelfUsageImageOutput:
     model: github.com/looplj/axonhub/internal/objects.ImageOutput
+  ResponsesTransfer:
+    model: github.com/looplj/axonhub/internal/objects.ResponsesTransfer
   RequestExecutionSelection:
     model: github.com/looplj/axonhub/internal/objects.RequestExecutionSelection
   RequestRoutingCandidate:
@@ -227,6 +229,10 @@ models:
     model: github.com/looplj/axonhub/internal/server/biz.ClaudeCodeSafeguardsConfig
   CodexCompatibilitySettings:
     model: github.com/looplj/axonhub/internal/server/biz.CodexCompatibilitySettings
+  ResponsesWebSocketSettings:
+    model: github.com/looplj/axonhub/internal/server/biz.ResponsesWebSocketSettings
+  UpdateResponsesWebSocketSettingsInput:
+    model: github.com/looplj/axonhub/internal/server/biz.UpdateResponsesWebSocketSettingsInput
   UpstreamTransportSettings:
     model: github.com/looplj/axonhub/internal/server/biz.UpstreamTransportSettings
   UpstreamHTTPProtocol:

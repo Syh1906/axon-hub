@@ -140,6 +140,7 @@ var systemConfigBackupKeys = []string{
 	biz.SystemKeyPassThrough,
 	biz.SystemKeyUpstreamProtocol,
 	biz.SystemKeyUpstreamCompression,
+	biz.SystemKeyResponsesWebSocketSettings,
 	biz.SystemKeyInjectUsageCost,
 	biz.SystemKeyQuotaEnforcementSettings,
 	biz.SystemKeyQuotaRoutingSettings,

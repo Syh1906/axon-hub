@@ -7,6 +7,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
@@ -47,11 +48,11 @@ func expandResponsesSnapshot(body []byte, snapshot *shared.ResponsesSnapshot) ([
 	}
 	items := snapshot.Items()
 	items = append(items, responseSessionInputItems(payload["input"])...)
-	input, err := json.Marshal(items)
+	input, err := responses.MarshalWireJSON(items)
 	if err != nil {
 		return nil, fmt.Errorf("encode complete Responses input: %w", err)
 	}
 	payload["input"] = input
 	delete(payload, "previous_response_id")
-	return json.Marshal(payload)
+	return responses.MarshalWireJSON(payload)
 }

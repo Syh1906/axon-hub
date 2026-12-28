@@ -184,13 +184,17 @@ func TestResponsesTwoGatewaysWebSocketToHTTP(t *testing.T) {
 		var encoded bytes.Buffer
 		require.NoError(t, jpeg.Encode(&encoded, img, &jpeg.Options{Quality: 90}))
 		imageURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(encoded.Bytes())
-		first := responsesIntegrationTurn(t, conn, `{"type":"response.create","model":"synthetic-model","input":[{"role":"user","content":[{"type":"input_text","text":"first-question"},{"type":"input_image","image_url":"`+imageURL+`"}]}]}`)
+		code := strings.Repeat("<&>", 64<<10)
+		create := `{"type":"response.create","model":"synthetic-model","input":[{"role":"user","content":[{"type":"input_text","text":"first-question` + code + `"},{"type":"input_image","image_url":"` + imageURL + `"}]}]}`
+		first := responsesIntegrationTurn(t, conn, create)
 		require.Equal(t, "r-2", gjson.GetBytes(first, "response.id").String(), string(first))
 		firstRequest := <-receivedRequests
 		require.True(t, bytes.Contains(firstRequest.body, []byte(imageURL)), "first HTTP turn retains the complete image")
+		require.True(t, bytes.Contains(firstRequest.body, []byte(code)), "the converted HTTP turn keeps literal code")
 		require.Equalf(t, "zstd", firstRequest.encoding, "first logical body %d bytes, wire %d bytes", len(firstRequest.body), firstRequest.wireBytes)
 		require.Less(t, firstRequest.wireBytes, int64(len(firstRequest.body)))
-		second := responsesIntegrationTurn(t, conn, `{"type":"response.create","model":"synthetic-model","previous_response_id":"r-2","input":[{"type":"function_call_output","call_id":"tool-1","output":"lookup-result"}]}`)
+		const delta = `{"type":"response.create","model":"synthetic-model","previous_response_id":"r-2","input":[{"type":"function_call_output","call_id":"tool-1","output":"lookup-result"}]}`
+		second := responsesIntegrationTurn(t, conn, delta)
 		require.Equal(t, "r-3", gjson.GetBytes(second, "response.id").String(), string(second))
 		secondRequest := <-receivedRequests
 		body, wire := secondRequest.body, secondRequest.wireBytes
@@ -198,21 +202,48 @@ func TestResponsesTwoGatewaysWebSocketToHTTP(t *testing.T) {
 		require.Less(t, wire, int64(len(body)))
 		require.True(t, bytes.Contains(body, []byte(imageURL)), "the HTTP continuation restores the complete image")
 		require.Contains(t, string(body), "first-question")
+		require.True(t, bytes.Contains(body, []byte(code)), "recovery must not expand HTML in the retained prefix")
 		require.Contains(t, string(body), "lookup-result")
 		require.Contains(t, string(body), `"type":"function_call"`)
 		require.False(t, gjson.GetBytes(body, "previous_response_id").Exists())
 		require.EqualValues(t, 3, posts.Load())
-		outerRows := db.RequestExecution.Query().AllX(ctx)
+		outerRows := db.RequestExecution.Query().Order(ent.Asc("id")).AllX(ctx)
 		require.Len(t, outerRows, 3)
 		for _, row := range outerRows {
 			require.Equal(t, "websocket", row.Selection.UpstreamTransport)
 		}
-		innerRows := innerDB.RequestExecution.Query().AllX(ctx)
+		innerRows := innerDB.RequestExecution.Query().Order(ent.Asc("id")).AllX(ctx)
 		require.Len(t, innerRows, 3)
 		for _, row := range innerRows {
 			require.Equal(t, "websocket", row.Selection.ClientTransport)
 			require.Equal(t, "http", row.Selection.UpstreamTransport)
 		}
+		firstUpload := outerRows[1].Selection.Transfer
+		require.NotNil(t, firstUpload.UpstreamBytes)
+		require.Equal(t, new(len(create)), firstUpload.ClientBytes)
+		require.Equal(t, firstUpload.UpstreamBytes, innerRows[1].Selection.Transfer.ClientBytes)
+		// Allow transport metadata, but not six bytes per ASCII code character.
+		require.Less(t, *firstUpload.UpstreamBytes, len(create)+4096)
+		outerTransfer := outerRows[2].Selection.Transfer
+		require.NotNil(t, outerTransfer)
+		require.Equal(t, "delta", outerTransfer.ClientMode)
+		require.Equal(t, new(len(delta)), outerTransfer.ClientBytes)
+		require.Equal(t, "delta", outerTransfer.UpstreamMode)
+		require.Equal(t, "native", outerTransfer.History)
+		require.Nil(t, outerTransfer.RestoredBytes)
+		require.Nil(t, outerTransfer.CompressedBytes)
+		innerTransfer := innerRows[2].Selection.Transfer
+		require.NotNil(t, innerTransfer)
+		require.Equal(t, "delta", innerTransfer.ClientMode)
+		require.NotNil(t, innerTransfer.ClientBytes)
+		require.Less(t, *innerTransfer.ClientBytes, 4096)
+		require.Equal(t, outerTransfer.UpstreamBytes, innerTransfer.ClientBytes)
+		require.Equal(t, "restored", innerTransfer.History)
+		require.NotNil(t, innerTransfer.RestoredBytes)
+		require.Greater(t, *innerTransfer.RestoredBytes, len(imageURL))
+		require.Equal(t, "full", innerTransfer.UpstreamMode)
+		require.Equal(t, new(len(body)), innerTransfer.UpstreamBytes)
+		require.Equal(t, new(int(wire)), innerTransfer.CompressedBytes)
 		innerTurns := innerDB.Request.Query().Order(request.ByID()).AllX(ctx)
 		require.Len(t, innerTurns, 3)
 		secondBytes := gjson.GetBytes(innerTurns[2].RequestBody, "_axon_payload.size").Int()
@@ -352,6 +383,19 @@ func TestHTTPClientsRewriteHistoryAcrossTwoGateways(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, "turn-2", gjson.GetBytes(received, "previous_response_id").String(), "inner gateway must receive a delta")
 				require.Len(t, gjson.GetBytes(received, "input").Array(), 1)
+				outerCtx := authz.WithTestBypass(ent.NewContext(t.Context(), db))
+				outer := db.RequestExecution.Query().Order(ent.Desc("id")).FirstX(outerCtx).Selection.Transfer
+				inner := innerDB.RequestExecution.Query().Order(ent.Desc("id")).FirstX(ctx).Selection.Transfer
+				require.NotNil(t, outer)
+				require.NotNil(t, inner)
+				require.Equal(t, "full", outer.ClientMode)
+				require.Equal(t, new(len(body)), outer.ClientBytes)
+				require.Equal(t, "delta", outer.UpstreamMode)
+				require.Equal(t, "native", outer.History)
+				require.Nil(t, outer.RestoredBytes)
+				require.NotNil(t, outer.UpstreamBytes)
+				require.Equal(t, inner.ClientBytes, outer.UpstreamBytes)
+				require.Equal(t, "restored", inner.History)
 			}
 			require.Equal(t, input, items[len(items)-1].Get("content.0.text").String())
 			previousItem, previousAnswer = item, gjson.GetBytes(data, "output.0").Raw

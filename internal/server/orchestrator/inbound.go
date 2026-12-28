@@ -138,8 +138,13 @@ func IsTerminalStreamEvent(event *httpclient.StreamEvent) bool {
 }
 
 func isResponsesTerminalEvent(eventType string) bool {
+	return eventType == "error" || isResponsesFinalEnvelope(eventType)
+}
+
+// A standalone error ends the stream but has no response object for billing.
+func isResponsesFinalEnvelope(eventType string) bool {
 	switch eventType {
-	case "response.done", "response.completed", "response.failed", "response.incomplete", "response.cancelled", "error":
+	case "response.done", "response.completed", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
 		return true
 	default:
 		return false
@@ -166,6 +171,7 @@ func classifyAcceptedTerminalEvent(event *httpclient.StreamEvent) streamTerminal
 	}
 
 	if eventType == "response.cancelled" || jsonEventType == "response.cancelled" ||
+		eventType == "response.canceled" || jsonEventType == "response.canceled" ||
 		responseStatus == responseStatusCanceledBritish || responseStatus == "canceled" {
 		return streamTerminalCanceled
 	}

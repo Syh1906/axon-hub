@@ -342,6 +342,15 @@ func (r *mutationResolver) UpdateUserAgentPassThroughSettings(ctx context.Contex
 	return true, nil
 }
 
+// UpdateResponsesWebSocketSettings is the resolver for the updateResponsesWebSocketSettings field.
+func (r *mutationResolver) UpdateResponsesWebSocketSettings(ctx context.Context, input biz.UpdateResponsesWebSocketSettingsInput) (bool, error) {
+	if err := biz.RequireResponsesWebSocketScope(ctx, scopes.ScopeWriteSettings); err != nil {
+		return false, err
+	}
+	err := r.systemService.UpdateResponsesWebSocketSettings(ctx, input)
+	return err == nil, err
+}
+
 // SetUpstreamHTTPProtocol is the resolver for the setUpstreamHTTPProtocol field.
 func (r *mutationResolver) SetUpstreamHTTPProtocol(ctx context.Context, protocol httpclient.ProtocolPreference) (bool, error) {
 	if err := authz.RequireScope(ctx, scopes.ScopeWriteSettings); err != nil {
@@ -803,6 +812,18 @@ func (r *queryResolver) UpstreamTransportSettings(ctx context.Context) (*biz.Ups
 		return nil, err
 	}
 	settings, err := r.systemService.UpstreamTransportSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &settings, nil
+}
+
+// ResponsesWebSocketSettings is the resolver for the responsesWebSocketSettings field.
+func (r *queryResolver) ResponsesWebSocketSettings(ctx context.Context) (*biz.ResponsesWebSocketSettings, error) {
+	if err := biz.RequireResponsesWebSocketScope(ctx, scopes.ScopeReadSettings); err != nil {
+		return nil, err
+	}
+	settings, err := r.systemService.ResponsesWebSocketSettings(ctx)
 	if err != nil {
 		return nil, err
 	}

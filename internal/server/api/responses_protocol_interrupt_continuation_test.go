@@ -122,12 +122,19 @@ func TestResponsesProtocolInterruptedIDContinuation(t *testing.T) {
 					require.NotContains(t, string(interruptedFrame), "root-canary")
 				}
 				// When the client explicitly discards the partial item and continues from that ID.
-				require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.interrupt","response_id":"interrupted","discard_partial_items":true}`)))
-				for _, kind := range []string{"response.interrupt.accepted", "response.completed"} {
+				interrupt := `{"type":"response.interrupt","response_id":"interrupted","mode":"discard_partial_items"}`
+				terminal := "response.incomplete"
+				if afterTool {
+					interrupt = `{"type":"response.interrupt","response_id":"interrupted","discard_partial_items":true}`
+					terminal = "response.completed"
+				}
+				require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(interrupt)))
+				for _, kind := range []string{"response.interrupt.accepted", terminal} {
 					_, event, err := conn.ReadMessage()
 					require.NoError(t, err)
 					require.Equal(t, kind, gjson.GetBytes(event, "type").String(), string(event))
-					if kind == "response.completed" {
+					if kind == terminal {
+						require.Equal(t, "incomplete", gjson.GetBytes(event, "response.status").String())
 						require.Equal(t, "interrupted", gjson.GetBytes(event, "response.incomplete_details.reason").String())
 						require.Empty(t, gjson.GetBytes(event, "response.output").Array())
 					}

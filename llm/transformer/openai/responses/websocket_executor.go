@@ -1231,7 +1231,7 @@ func prepareWebSocketPayloadForLease(payload webSocketCreatePayload, lease *webS
 		case suffixStartsWithResponseOutput(suffix):
 			reason = "suffix_starts_with_output"
 		default:
-			input, err := json.Marshal(suffix)
+			input, err := MarshalWireJSON(suffix)
 			if err != nil {
 				return "", err
 			}
@@ -1568,13 +1568,16 @@ func (s *webSocketStream) finish(evict bool) {
 
 func responseIDFromWebSocketEvent(raw []byte) string {
 	var payload struct {
+		Type     string `json:"type"`
 		Response struct {
-			ID     string `json:"id"`
-			Status string `json:"status"`
+			ID     string  `json:"id"`
+			Status *string `json:"status"`
 		} `json:"response"`
 	}
-	_ = json.Unmarshal(raw, &payload)
-	if payload.Response.Status != "completed" {
+	if json.Unmarshal(raw, &payload) != nil || (payload.Type != "response.completed" && payload.Type != "response.done") {
+		return ""
+	}
+	if status := payload.Response.Status; status != nil && *status != "completed" {
 		return ""
 	}
 	return payload.Response.ID
@@ -1600,7 +1603,7 @@ func streamEventType(raw []byte) string {
 
 func isTerminalWebSocketEvent(eventType string) bool {
 	switch eventType {
-	case "response.completed", "response.done", "response.failed", "response.cancelled", "response.incomplete", "error":
+	case "response.completed", "response.done", "response.failed", "response.cancelled", "response.canceled", "response.incomplete", "error":
 		return true
 	default:
 		return false
@@ -1609,7 +1612,7 @@ func isTerminalWebSocketEvent(eventType string) bool {
 
 func terminalWebSocketEventEvicts(eventType string) bool {
 	switch eventType {
-	case "response.failed", "response.cancelled", "response.incomplete", "error":
+	case "response.failed", "response.cancelled", "response.canceled", "response.incomplete", "error":
 		return true
 	default:
 		return false

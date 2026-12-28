@@ -17,6 +17,7 @@ import (
 	"github.com/looplj/axonhub/internal/pkg/xjson"
 	"github.com/looplj/axonhub/internal/server/scheduler"
 	"github.com/looplj/axonhub/llm/httpclient"
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
@@ -344,7 +345,7 @@ func (s *RequestService) SaveResponsesContext(ctx context.Context, requestBody, 
 	if !ok {
 		return
 	}
-	data, err := json.Marshal(struct {
+	data, err := responses.MarshalWireJSON(struct {
 		Request  any `json:"request"`
 		Response any `json:"response"`
 	}{input, output})

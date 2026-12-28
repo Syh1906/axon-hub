@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -56,6 +57,8 @@ type OpenAIHandlersParams struct {
 }
 
 type OpenAIHandlers struct {
+	responsesCacheOnce         sync.Once
+	responsesCache             *responsesWebSocketCache
 	videoFiles                 *videoread.Store
 	ChannelService             *biz.ChannelService
 	ModelService               *biz.ModelService
@@ -396,9 +399,13 @@ func (handlers *OpenAIHandlers) CreateResponse(c *gin.Context) {
 
 func (handlers *OpenAIHandlers) CreateResponseWebSocket(requestTimeout time.Duration) gin.HandlerFunc {
 	orch := handlers.ResponseCompletionHandlers.ChatCompletionOrchestrator
+	// Both the Codex and the OpenAI route must charge the same instance.
+	handlers.responsesCacheOnce.Do(func() {
+		handlers.responsesCache = newResponsesWebSocketCache(orch.SystemService)
+	})
 	return func(c *gin.Context) {
 		serveResponsesWebSocket(
-			c,
+			c, handlers.responsesCache,
 			requestTimeout,
 			orch.Process,
 			func(ctx context.Context, err error) *httpclient.Error {

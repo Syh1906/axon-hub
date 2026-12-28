@@ -1,11 +1,13 @@
 package orchestrator
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"sync"
 
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
@@ -15,15 +17,20 @@ import (
 )
 
 type responsesCompletion struct {
-	output       responses.HistoryOutput
-	mu           sync.Mutex
-	body         []byte
-	bytes        int
-	overflow     bool
-	budget       *shared.ResponsesBudget
-	retained     int
-	metadataOnly bool
-	pendingVideo bool
+	restoredBytes  int
+	observeHistory func(string)
+	output         responses.HistoryOutput
+	mu             sync.Mutex
+	body           []byte
+	bytes          int
+	overflow       bool
+	reason         string
+	sharedOutput   []json.RawMessage
+	wsCommitted    bool
+	budget         *shared.ResponsesBudget
+	retained       int
+	metadataOnly   bool
+	pendingVideo   bool
 }
 
 func (s *responsesCompletion) observe(event *httpclient.StreamEvent) {
@@ -33,11 +40,17 @@ func (s *responsesCompletion) observe(event *httpclient.StreamEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.bytes += len(event.Data)
-	if s.bytes > responsesSessionMaxResponse {
+	if !s.overflow && s.bytes > responsesSessionMaxResponse {
 		s.overflow = true
+		if !s.metadataOnly {
+			s.reason = "capacity"
+		}
 		s.output = responses.HistoryOutput{}
 	}
 	kind := gjson.GetBytes(event.Data, "type").String()
+	if kind == "" {
+		kind = event.Type
+	}
 	if kind == "response.output_item.done" || kind == "response.completed" || kind == "response.done" {
 		s.pendingVideo = s.pendingVideo || responses.PendingClientVideo(event.Data)
 	}
@@ -45,20 +58,25 @@ func (s *responsesCompletion) observe(event *httpclient.StreamEvent) {
 		s.output.Observe(kind, event.Data, func(size int) bool {
 			if s.budget != nil {
 				if !s.budget.Replace(s.retained, s.retained+size) {
+					s.reason = "capacity"
+					s.overflow = true
 					return false
 				}
 				s.retained += size
 			}
 			return true
 		})
+		if s.overflow {
+			s.output = responses.HistoryOutput{}
+		}
 	}
 	if kind == "response.completed" || kind == "response.done" {
-		body := gjson.GetBytes(event.Data, "response")
-		if body.Get("status").String() == "completed" && body.Get("id").String() != "" {
+		body := responsesRawField(event.Data, "response")
+		if id, status := completedResponsesID(body); id != "" {
 			var completed []byte
 			if !s.overflow && !s.metadataOnly {
 				var ok bool
-				completed, ok = s.output.Complete([]byte(body.Raw))
+				completed, ok = completeResponsesHistory(&s.output, body, status)
 				if !ok {
 					s.metadataOnly = true
 				}
@@ -69,18 +87,42 @@ func (s *responsesCompletion) observe(event *httpclient.StreamEvent) {
 					s.retained = len(completed)
 				} else {
 					s.overflow = true
+					s.reason = "capacity"
 				}
 			}
 			if s.overflow || s.metadataOnly {
 				s.body, _ = json.Marshal(struct {
 					ID     string `json:"id"`
 					Status string `json:"status"`
-				}{body.Get("id").String(), "completed"})
+				}{id, "completed"})
+			} else if &completed[0] == &body[0] {
+				// Downstream hooks may rewrite the event before acceptance.
+				s.body = bytes.Clone(completed)
 			} else {
 				s.body = completed
 			}
 		}
 	}
+}
+
+// A response.completed or response.done event supplies the success evidence
+// when a compatible relay omits status. A bare response still needs its status.
+func completedResponsesID(body []byte) (string, string) {
+	status := gjson.GetBytes(body, "status")
+	if status.Type != gjson.Null && status.String() != "completed" {
+		return "", ""
+	}
+	return gjson.GetBytes(body, "id").Str, status.Str
+}
+
+func completeResponsesHistory(output *responses.HistoryOutput, body []byte, status string) ([]byte, bool) {
+	completed, ok := output.Complete(body)
+	if !ok || status == "completed" {
+		return completed, ok
+	}
+	// Persist explicit success without changing the relayed event.
+	completed, err := sjson.SetBytes(completed, "status", "completed")
+	return completed, err == nil
 }
 
 type responsesProviderStream struct {
@@ -122,11 +164,12 @@ func (m *responsesProviderCapture) OnOutboundRawResponse(ctx context.Context, re
 		}
 		c.capture.body = response.Body
 		c.capture.overflow = len(response.Body) > responsesSessionMaxResponse
-		if !c.capture.overflow && c.capture.budget != nil {
-			if c.capture.budget.Replace(0, len(response.Body)) {
+		if c.capture.budget != nil && !c.capture.metadataOnly {
+			if !c.capture.overflow && c.capture.budget.Replace(0, len(response.Body)) {
 				c.capture.retained = len(response.Body)
 			} else {
 				c.capture.overflow = true
+				c.capture.reason = "capacity"
 			}
 		}
 		c.capture.mu.Unlock()
@@ -141,14 +184,22 @@ func (m *responsesProviderCapture) OnOutboundRawStream(ctx context.Context, stre
 	return stream, nil
 }
 
-func (c *responsesContinuation) accept(ctx context.Context) {
+// The lane uses the provider's identity; the independent HTTP history can
+// still use a delivered response when no provider snapshot was available.
+func (c *responsesContinuation) accept(ctx context.Context) bool {
 	c.capture.mu.Lock()
 	defer c.capture.mu.Unlock()
-	body := c.capture.body
-	if gjson.GetBytes(body, "status").String() != "completed" {
-		return
+	if shared.IsResponsesWebSocket(ctx) {
+		if c.capture.wsCommitted {
+			return false
+		}
+		c.capture.wsCommitted = true
 	}
-	c.remember(ctx, body)
+	body := c.capture.body
+	if gjson.GetBytes(body, "status").String() == "completed" {
+		c.remember(ctx, body)
+	}
+	return true
 }
 
 // remember is called with capture.mu held and only with a completed response or
@@ -179,15 +230,19 @@ func (c *responsesContinuation) remember(ctx context.Context, body []byte) {
 			}
 			if retained && json.Unmarshal(body, &response) == nil && responses.ValidHistoryTools(response.Output) {
 				if c.replaceInputAtCommit {
-					c.input = responseSessionInputItems([]byte(gjson.GetBytes(c.effective, "input").Raw))
+					c.input = responseSessionInputItems(responsesRawField(c.effective, "input"))
 				}
 				record.Snapshot = shared.NewResponsesSnapshot(c.parent, c.input, response.Output)
+				c.capture.sharedOutput = response.Output
 			}
 		}
 		reserved := c.retentionBytes + c.capture.retained
 		c.retentionBytes, c.capture.retained = 0, 0
-		lane.RememberReserved(record, reserved)
-	} else if c.store != nil {
+		reason := lane.RememberReserved(record, reserved, c.capture.reason)
+		if observe := c.capture.observeHistory; observe != nil && reason != "" {
+			observe(reason)
+		}
+	} else if c.store != nil && !shared.IsResponsesWebSocket(ctx) {
 		requestBody := c.effective
 		if c.complete {
 			requestBody = c.snapshotBody
@@ -198,7 +253,7 @@ func (c *responsesContinuation) remember(ctx context.Context, body []byte) {
 		if c.holdHTTPHistory && !c.capture.overflow && !c.capture.metadataOnly {
 			c.pendingHTTPHistory = &responsesHTTPHistory{input: requestBody, output: body}
 		} else {
-			c.store.recordCompletion(ctx, requestBody, body, c.capture.pendingVideo)
+			c.store.recordCompletion(ctx, requestBody, body, c.capture.pendingVideo, nil)
 		}
 		if c.capture.budget != nil {
 			c.capture.budget.Replace(c.capture.retained, 0)
@@ -209,12 +264,13 @@ func (c *responsesContinuation) remember(ctx context.Context, body []byte) {
 	c.capture.output = responses.HistoryOutput{}
 }
 
-func (c *responsesContinuation) acceptInterrupted(ctx context.Context, body []byte) {
+func (c *responsesContinuation) acceptInterrupted(ctx context.Context, body []byte) bool {
 	c.capture.mu.Lock()
 	defer c.capture.mu.Unlock()
-	if gjson.GetBytes(body, "incomplete_details.reason").String() != "interrupted" {
-		return
+	if c.capture.wsCommitted || gjson.GetBytes(body, "incomplete_details.reason").String() != "interrupted" {
+		return false
 	}
+	c.capture.wsCommitted = true
 	// The synthetic response is built from completed downstream items, not from
 	// an unfinished provider terminal. Do not reuse its closed upstream ID.
 	if attempt := shared.GetResponsesAttempt(ctx); attempt != nil {
@@ -222,12 +278,28 @@ func (c *responsesContinuation) acceptInterrupted(ctx context.Context, body []by
 		origin.Generation = 0
 		attempt.SetOrigin(origin)
 	}
+	// The delivery boundary saves the interrupted turn under a detached
+	// context. Without a lane there is no second history owner to update.
+	if shared.GetResponsesLane(ctx) == nil {
+		return true
+	}
 	if c.capture.budget != nil {
 		c.capture.budget.Replace(c.capture.retained, 0)
 		c.capture.retained = 0
 	}
 	c.capture.overflow = len(body) > responsesSessionMaxResponse
+	c.capture.pendingVideo = false
+	c.capture.metadataOnly = !c.retain
+	if c.retain {
+		// Only the completed downstream items count against the interrupted
+		// turn, even when discarded provider deltas exceeded the budget.
+		c.capture.reason = ""
+		if c.capture.overflow {
+			c.capture.reason = "capacity"
+		}
+	}
 	c.remember(ctx, body)
+	return true
 }
 
 func (c *responsesContinuation) releaseCapture() {
@@ -241,6 +313,8 @@ func (c *responsesContinuation) releaseCapture() {
 	c.capture.output = responses.HistoryOutput{}
 }
 
+// HTTP ingress keeps the provider result even if final reply rules replace
+// its terminal. WebSocket ingress instead commits through responsesSessionStream.
 type responsesAcceptedStream struct {
 	streams.Stream[*httpclient.StreamEvent]
 

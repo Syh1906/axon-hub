@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -86,7 +85,7 @@ func normalizeCodexPageContext(body []byte) ([]byte, error) {
 			Type: "message", Role: "user",
 			Content: []map[string]any{{"type": "input_text", "text": codexPageContextNotice + item.Raw}},
 		}
-		raw, err := json.Marshal(message)
+		raw, err := responses.MarshalWireJSON(message)
 		if err != nil {
 			return nil, err
 		}

@@ -1920,6 +1920,7 @@ type ComplexityRoot struct {
 		UpdatePromptStatus                    func(childComplexity int, id objects.GUID, status prompt.Status) int
 		UpdateProviderQuotaCollectionSettings func(childComplexity int, input UpdateProviderQuotaCollectionSettingsInput) int
 		UpdateQuotaRoutingSettings            func(childComplexity int, input UpdateQuotaRoutingSettingsInput) int
+		UpdateResponsesWebSocketSettings      func(childComplexity int, input biz.UpdateResponsesWebSocketSettingsInput) int
 		UpdateRetryPolicy                     func(childComplexity int, input biz.RetryPolicy) int
 		UpdateRole                            func(childComplexity int, id objects.GUID, input ent.UpdateRoleInput) int
 		UpdateSecuritySettings                func(childComplexity int, input UpdateSecuritySettingsInput) int
@@ -2557,6 +2558,7 @@ type ComplexityRoot struct {
 		RequestStatsByChannel           func(childComplexity int, timeWindow *string) int
 		RequestStatsByModel             func(childComplexity int, timeWindow *string) int
 		Requests                        func(childComplexity int, after *entgql.Cursor[int], first *int, before *entgql.Cursor[int], last *int, orderBy *ent.RequestOrder, where *ent.RequestWhereInput) int
+		ResponsesWebSocketSettings      func(childComplexity int) int
 		RetryPolicy                     func(childComplexity int) int
 		Roles                           func(childComplexity int, after *entgql.Cursor[int], first *int, before *entgql.Cursor[int], last *int, orderBy *ent.RoleOrder, where *ent.RoleWhereInput) int
 		SecuritySettings                func(childComplexity int) int
@@ -2762,6 +2764,7 @@ type ComplexityRoot struct {
 		ReplyRules              func(childComplexity int) int
 		SessionState            func(childComplexity int) int
 		Strategy                func(childComplexity int) int
+		Transfer                func(childComplexity int) int
 		TransportFallbackReason func(childComplexity int) int
 		UpstreamTransport       func(childComplexity int) int
 	}
@@ -2901,6 +2904,23 @@ type ComplexityRoot struct {
 		AllowDowngrade func(childComplexity int) int
 		Fast           func(childComplexity int) int
 		Ultrafast      func(childComplexity int) int
+	}
+
+	ResponsesTransfer struct {
+		ClientBytes     func(childComplexity int) int
+		ClientMode      func(childComplexity int) int
+		CompressedBytes func(childComplexity int) int
+		History         func(childComplexity int) int
+		RestoredBytes   func(childComplexity int) int
+		UpstreamBytes   func(childComplexity int) int
+		UpstreamMode    func(childComplexity int) int
+	}
+
+	ResponsesWebSocketSettings struct {
+		CacheEnabled func(childComplexity int) int
+		CacheMiB     func(childComplexity int) int
+		IdleMinutes  func(childComplexity int) int
+		PingSeconds  func(childComplexity int) int
 	}
 
 	RestorePayload struct {
@@ -3972,6 +3992,7 @@ type MutationResolver interface {
 	SaveProxyPreset(ctx context.Context, input biz.ProxyPreset) (bool, error)
 	DeleteProxyPreset(ctx context.Context, url string) (bool, error)
 	UpdateUserAgentPassThroughSettings(ctx context.Context, input UpdateUserAgentPassThroughSettingsInput) (bool, error)
+	UpdateResponsesWebSocketSettings(ctx context.Context, input biz.UpdateResponsesWebSocketSettingsInput) (bool, error)
 	SetUpstreamHTTPProtocol(ctx context.Context, protocol httpclient.ProtocolPreference) (bool, error)
 	SetUpstreamAutomaticCompression(ctx context.Context, enabled bool) (bool, error)
 	UpdatePassThroughSettings(ctx context.Context, input UpdatePassThroughSettingsInput) (bool, error)
@@ -4155,6 +4176,7 @@ type QueryResolver interface {
 	ProxyPresets(ctx context.Context) ([]*biz.ProxyPreset, error)
 	UserAgentPassThroughSettings(ctx context.Context) (*UserAgentPassThroughSettings, error)
 	UpstreamTransportSettings(ctx context.Context) (*biz.UpstreamTransportSettings, error)
+	ResponsesWebSocketSettings(ctx context.Context) (*biz.ResponsesWebSocketSettings, error)
 	PassThroughSettings(ctx context.Context) (*PassThroughSettings, error)
 	UsageCostInjectionSettings(ctx context.Context) (*UsageCostInjectionSettings, error)
 	GetCacheDiagnostics(ctx context.Context, input *GetCacheDiagnosticsInput) (*GetCacheDiagnosticsPayload, error)
@@ -12712,6 +12734,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Mutation.UpdateQuotaRoutingSettings(childComplexity, args["input"].(UpdateQuotaRoutingSettingsInput)), true
+	case "Mutation.updateResponsesWebSocketSettings":
+		if e.complexity.Mutation.UpdateResponsesWebSocketSettings == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_updateResponsesWebSocketSettings_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.complexity.Mutation.UpdateResponsesWebSocketSettings(childComplexity, args["input"].(biz.UpdateResponsesWebSocketSettingsInput)), true
 	case "Mutation.updateRetryPolicy":
 		if e.complexity.Mutation.UpdateRetryPolicy == nil {
 			break
@@ -15878,6 +15911,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Query.Requests(childComplexity, args["after"].(*entgql.Cursor[int]), args["first"].(*int), args["before"].(*entgql.Cursor[int]), args["last"].(*int), args["orderBy"].(*ent.RequestOrder), args["where"].(*ent.RequestWhereInput)), true
+	case "Query.responsesWebSocketSettings":
+		if e.complexity.Query.ResponsesWebSocketSettings == nil {
+			break
+		}
+
+		return e.complexity.Query.ResponsesWebSocketSettings(childComplexity), true
 	case "Query.retryPolicy":
 		if e.complexity.Query.RetryPolicy == nil {
 			break
@@ -16955,6 +16994,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.RequestExecutionSelection.Strategy(childComplexity), true
+	case "RequestExecutionSelection.transfer":
+		if e.complexity.RequestExecutionSelection.Transfer == nil {
+			break
+		}
+
+		return e.complexity.RequestExecutionSelection.Transfer(childComplexity), true
 	case "RequestExecutionSelection.transportFallbackReason":
 		if e.complexity.RequestExecutionSelection.TransportFallbackReason == nil {
 			break
@@ -17500,6 +17545,74 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.ResponsesTierSupport.Ultrafast(childComplexity), true
+
+	case "ResponsesTransfer.clientBytes":
+		if e.complexity.ResponsesTransfer.ClientBytes == nil {
+			break
+		}
+
+		return e.complexity.ResponsesTransfer.ClientBytes(childComplexity), true
+	case "ResponsesTransfer.clientMode":
+		if e.complexity.ResponsesTransfer.ClientMode == nil {
+			break
+		}
+
+		return e.complexity.ResponsesTransfer.ClientMode(childComplexity), true
+	case "ResponsesTransfer.compressedBytes":
+		if e.complexity.ResponsesTransfer.CompressedBytes == nil {
+			break
+		}
+
+		return e.complexity.ResponsesTransfer.CompressedBytes(childComplexity), true
+	case "ResponsesTransfer.history":
+		if e.complexity.ResponsesTransfer.History == nil {
+			break
+		}
+
+		return e.complexity.ResponsesTransfer.History(childComplexity), true
+	case "ResponsesTransfer.restoredBytes":
+		if e.complexity.ResponsesTransfer.RestoredBytes == nil {
+			break
+		}
+
+		return e.complexity.ResponsesTransfer.RestoredBytes(childComplexity), true
+	case "ResponsesTransfer.upstreamBytes":
+		if e.complexity.ResponsesTransfer.UpstreamBytes == nil {
+			break
+		}
+
+		return e.complexity.ResponsesTransfer.UpstreamBytes(childComplexity), true
+	case "ResponsesTransfer.upstreamMode":
+		if e.complexity.ResponsesTransfer.UpstreamMode == nil {
+			break
+		}
+
+		return e.complexity.ResponsesTransfer.UpstreamMode(childComplexity), true
+
+	case "ResponsesWebSocketSettings.cacheEnabled":
+		if e.complexity.ResponsesWebSocketSettings.CacheEnabled == nil {
+			break
+		}
+
+		return e.complexity.ResponsesWebSocketSettings.CacheEnabled(childComplexity), true
+	case "ResponsesWebSocketSettings.cacheMiB":
+		if e.complexity.ResponsesWebSocketSettings.CacheMiB == nil {
+			break
+		}
+
+		return e.complexity.ResponsesWebSocketSettings.CacheMiB(childComplexity), true
+	case "ResponsesWebSocketSettings.idleMinutes":
+		if e.complexity.ResponsesWebSocketSettings.IdleMinutes == nil {
+			break
+		}
+
+		return e.complexity.ResponsesWebSocketSettings.IdleMinutes(childComplexity), true
+	case "ResponsesWebSocketSettings.pingSeconds":
+		if e.complexity.ResponsesWebSocketSettings.PingSeconds == nil {
+			break
+		}
+
+		return e.complexity.ResponsesWebSocketSettings.PingSeconds(childComplexity), true
 
 	case "RestorePayload.message":
 		if e.complexity.RestorePayload.Message == nil {
@@ -21365,6 +21478,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputUpdateProviderQuotaCollectionSettingsInput,
 		ec.unmarshalInputUpdateQuotaRoutingSettingsInput,
 		ec.unmarshalInputUpdateRequestInput,
+		ec.unmarshalInputUpdateResponsesWebSocketSettingsInput,
 		ec.unmarshalInputUpdateRetryPolicyInput,
 		ec.unmarshalInputUpdateRoleInput,
 		ec.unmarshalInputUpdateSecuritySettingsInput,
@@ -23917,6 +24031,17 @@ func (ec *executionContext) field_Mutation_updateQuotaRoutingSettings_args(ctx c
 	var err error
 	args := map[string]any{}
 	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "input", ec.unmarshalNUpdateQuotaRoutingSettingsInput2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋgqlᚐUpdateQuotaRoutingSettingsInput)
+	if err != nil {
+		return nil, err
+	}
+	args["input"] = arg0
+	return args, nil
+}
+
+func (ec *executionContext) field_Mutation_updateResponsesWebSocketSettings_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "input", ec.unmarshalNUpdateResponsesWebSocketSettingsInput2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐUpdateResponsesWebSocketSettingsInput)
 	if err != nil {
 		return nil, err
 	}
@@ -66751,6 +66876,47 @@ func (ec *executionContext) fieldContext_Mutation_updateUserAgentPassThroughSett
 	return fc, nil
 }
 
+func (ec *executionContext) _Mutation_updateResponsesWebSocketSettings(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Mutation_updateResponsesWebSocketSettings,
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.resolvers.Mutation().UpdateResponsesWebSocketSettings(ctx, fc.Args["input"].(biz.UpdateResponsesWebSocketSettingsInput))
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Mutation_updateResponsesWebSocketSettings(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Mutation",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_updateResponsesWebSocketSettings_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Mutation_setUpstreamHTTPProtocol(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -84072,6 +84238,45 @@ func (ec *executionContext) fieldContext_Query_upstreamTransportSettings(_ conte
 	return fc, nil
 }
 
+func (ec *executionContext) _Query_responsesWebSocketSettings(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Query_responsesWebSocketSettings,
+		func(ctx context.Context) (any, error) {
+			return ec.resolvers.Query().ResponsesWebSocketSettings(ctx)
+		},
+		nil,
+		ec.marshalNResponsesWebSocketSettings2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐResponsesWebSocketSettings,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Query_responsesWebSocketSettings(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Query",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "cacheEnabled":
+				return ec.fieldContext_ResponsesWebSocketSettings_cacheEnabled(ctx, field)
+			case "idleMinutes":
+				return ec.fieldContext_ResponsesWebSocketSettings_idleMinutes(ctx, field)
+			case "cacheMiB":
+				return ec.fieldContext_ResponsesWebSocketSettings_cacheMiB(ctx, field)
+			case "pingSeconds":
+				return ec.fieldContext_ResponsesWebSocketSettings_pingSeconds(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type ResponsesWebSocketSettings", field.Name)
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Query_passThroughSettings(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -90808,6 +91013,8 @@ func (ec *executionContext) fieldContext_RequestExecution_selection(_ context.Co
 				return ec.fieldContext_RequestExecutionSelection_upstreamTransport(ctx, field)
 			case "transportFallbackReason":
 				return ec.fieldContext_RequestExecutionSelection_transportFallbackReason(ctx, field)
+			case "transfer":
+				return ec.fieldContext_RequestExecutionSelection_transfer(ctx, field)
 			case "channelName":
 				return ec.fieldContext_RequestExecutionSelection_channelName(ctx, field)
 			case "provider":
@@ -91940,6 +92147,51 @@ func (ec *executionContext) fieldContext_RequestExecutionSelection_transportFall
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _RequestExecutionSelection_transfer(ctx context.Context, field graphql.CollectedField, obj *objects.RequestExecutionSelection) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_RequestExecutionSelection_transfer,
+		func(ctx context.Context) (any, error) {
+			return obj.Transfer, nil
+		},
+		nil,
+		ec.marshalOResponsesTransfer2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐResponsesTransfer,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_RequestExecutionSelection_transfer(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "RequestExecutionSelection",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "clientMode":
+				return ec.fieldContext_ResponsesTransfer_clientMode(ctx, field)
+			case "upstreamMode":
+				return ec.fieldContext_ResponsesTransfer_upstreamMode(ctx, field)
+			case "history":
+				return ec.fieldContext_ResponsesTransfer_history(ctx, field)
+			case "clientBytes":
+				return ec.fieldContext_ResponsesTransfer_clientBytes(ctx, field)
+			case "restoredBytes":
+				return ec.fieldContext_ResponsesTransfer_restoredBytes(ctx, field)
+			case "upstreamBytes":
+				return ec.fieldContext_ResponsesTransfer_upstreamBytes(ctx, field)
+			case "compressedBytes":
+				return ec.fieldContext_ResponsesTransfer_compressedBytes(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type ResponsesTransfer", field.Name)
 		},
 	}
 	return fc, nil
@@ -93408,6 +93660,8 @@ func (ec *executionContext) fieldContext_RequestSessionExecution_selection(_ con
 				return ec.fieldContext_RequestExecutionSelection_upstreamTransport(ctx, field)
 			case "transportFallbackReason":
 				return ec.fieldContext_RequestExecutionSelection_transportFallbackReason(ctx, field)
+			case "transfer":
+				return ec.fieldContext_RequestExecutionSelection_transfer(ctx, field)
 			case "channelName":
 				return ec.fieldContext_RequestExecutionSelection_channelName(ctx, field)
 			case "provider":
@@ -94856,6 +95110,325 @@ func (ec *executionContext) fieldContext_ResponsesTierSupport_allowDowngrade(_ c
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ResponsesTransfer_clientMode(ctx context.Context, field graphql.CollectedField, obj *objects.ResponsesTransfer) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ResponsesTransfer_clientMode,
+		func(ctx context.Context) (any, error) {
+			return obj.ClientMode, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ResponsesTransfer_clientMode(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ResponsesTransfer",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ResponsesTransfer_upstreamMode(ctx context.Context, field graphql.CollectedField, obj *objects.ResponsesTransfer) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ResponsesTransfer_upstreamMode,
+		func(ctx context.Context) (any, error) {
+			return obj.UpstreamMode, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ResponsesTransfer_upstreamMode(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ResponsesTransfer",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ResponsesTransfer_history(ctx context.Context, field graphql.CollectedField, obj *objects.ResponsesTransfer) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ResponsesTransfer_history,
+		func(ctx context.Context) (any, error) {
+			return obj.History, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ResponsesTransfer_history(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ResponsesTransfer",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ResponsesTransfer_clientBytes(ctx context.Context, field graphql.CollectedField, obj *objects.ResponsesTransfer) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ResponsesTransfer_clientBytes,
+		func(ctx context.Context) (any, error) {
+			return obj.ClientBytes, nil
+		},
+		nil,
+		ec.marshalOInt2ᚖint,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ResponsesTransfer_clientBytes(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ResponsesTransfer",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ResponsesTransfer_restoredBytes(ctx context.Context, field graphql.CollectedField, obj *objects.ResponsesTransfer) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ResponsesTransfer_restoredBytes,
+		func(ctx context.Context) (any, error) {
+			return obj.RestoredBytes, nil
+		},
+		nil,
+		ec.marshalOInt2ᚖint,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ResponsesTransfer_restoredBytes(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ResponsesTransfer",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ResponsesTransfer_upstreamBytes(ctx context.Context, field graphql.CollectedField, obj *objects.ResponsesTransfer) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ResponsesTransfer_upstreamBytes,
+		func(ctx context.Context) (any, error) {
+			return obj.UpstreamBytes, nil
+		},
+		nil,
+		ec.marshalOInt2ᚖint,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ResponsesTransfer_upstreamBytes(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ResponsesTransfer",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ResponsesTransfer_compressedBytes(ctx context.Context, field graphql.CollectedField, obj *objects.ResponsesTransfer) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ResponsesTransfer_compressedBytes,
+		func(ctx context.Context) (any, error) {
+			return obj.CompressedBytes, nil
+		},
+		nil,
+		ec.marshalOInt2ᚖint,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ResponsesTransfer_compressedBytes(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ResponsesTransfer",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ResponsesWebSocketSettings_cacheEnabled(ctx context.Context, field graphql.CollectedField, obj *biz.ResponsesWebSocketSettings) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ResponsesWebSocketSettings_cacheEnabled,
+		func(ctx context.Context) (any, error) {
+			return obj.CacheEnabled, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ResponsesWebSocketSettings_cacheEnabled(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ResponsesWebSocketSettings",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ResponsesWebSocketSettings_idleMinutes(ctx context.Context, field graphql.CollectedField, obj *biz.ResponsesWebSocketSettings) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ResponsesWebSocketSettings_idleMinutes,
+		func(ctx context.Context) (any, error) {
+			return obj.IdleMinutes, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ResponsesWebSocketSettings_idleMinutes(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ResponsesWebSocketSettings",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ResponsesWebSocketSettings_cacheMiB(ctx context.Context, field graphql.CollectedField, obj *biz.ResponsesWebSocketSettings) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ResponsesWebSocketSettings_cacheMiB,
+		func(ctx context.Context) (any, error) {
+			return obj.CacheMiB, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ResponsesWebSocketSettings_cacheMiB(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ResponsesWebSocketSettings",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ResponsesWebSocketSettings_pingSeconds(ctx context.Context, field graphql.CollectedField, obj *biz.ResponsesWebSocketSettings) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ResponsesWebSocketSettings_pingSeconds,
+		func(ctx context.Context) (any, error) {
+			return obj.PingSeconds, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ResponsesWebSocketSettings_pingSeconds(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ResponsesWebSocketSettings",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
 		},
 	}
 	return fc, nil
@@ -141634,6 +142207,54 @@ func (ec *executionContext) unmarshalInputUpdateRequestInput(ctx context.Context
 	return it, nil
 }
 
+func (ec *executionContext) unmarshalInputUpdateResponsesWebSocketSettingsInput(ctx context.Context, obj any) (biz.UpdateResponsesWebSocketSettingsInput, error) {
+	var it biz.UpdateResponsesWebSocketSettingsInput
+	asMap := map[string]any{}
+	for k, v := range obj.(map[string]any) {
+		asMap[k] = v
+	}
+
+	fieldsInOrder := [...]string{"cacheEnabled", "idleMinutes", "cacheMiB", "pingSeconds"}
+	for _, k := range fieldsInOrder {
+		v, ok := asMap[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "cacheEnabled":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("cacheEnabled"))
+			data, err := ec.unmarshalOBoolean2ᚖbool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.CacheEnabled = data
+		case "idleMinutes":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("idleMinutes"))
+			data, err := ec.unmarshalOInt2ᚖint(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.IdleMinutes = data
+		case "cacheMiB":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("cacheMiB"))
+			data, err := ec.unmarshalOInt2ᚖint(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.CacheMiB = data
+		case "pingSeconds":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("pingSeconds"))
+			data, err := ec.unmarshalOInt2ᚖint(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.PingSeconds = data
+		}
+	}
+
+	return it, nil
+}
+
 func (ec *executionContext) unmarshalInputUpdateRetryPolicyInput(ctx context.Context, obj any) (biz.RetryPolicy, error) {
 	var it biz.RetryPolicy
 	asMap := map[string]any{}
@@ -160088,6 +160709,13 @@ func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "updateResponsesWebSocketSettings":
+			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
+				return ec._Mutation_updateResponsesWebSocketSettings(ctx, field)
+			})
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "setUpstreamHTTPProtocol":
 			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
 				return ec._Mutation_setUpstreamHTTPProtocol(ctx, field)
@@ -166673,6 +167301,28 @@ func (ec *executionContext) _Query(ctx context.Context, sel ast.SelectionSet) gr
 			}
 
 			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return rrm(innerCtx) })
+		case "responsesWebSocketSettings":
+			field := field
+
+			innerFunc := func(ctx context.Context, fs *graphql.FieldSet) (res graphql.Marshaler) {
+				defer func() {
+					if r := recover(); r != nil {
+						ec.Error(ctx, ec.Recover(ctx, r))
+					}
+				}()
+				res = ec._Query_responsesWebSocketSettings(ctx, field)
+				if res == graphql.Null {
+					atomic.AddUint32(&fs.Invalids, 1)
+				}
+				return res
+			}
+
+			rrm := func(ctx context.Context) graphql.Marshaler {
+				return ec.OperationContext.RootResolverMiddleware(ctx,
+					func(ctx context.Context) graphql.Marshaler { return innerFunc(ctx, out) })
+			}
+
+			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return rrm(innerCtx) })
 		case "passThroughSettings":
 			field := field
 
@@ -170193,6 +170843,8 @@ func (ec *executionContext) _RequestExecutionSelection(ctx context.Context, sel 
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "transfer":
+			out.Values[i] = ec._RequestExecutionSelection_transfer(ctx, field, obj)
 		case "channelName":
 			out.Values[i] = ec._RequestExecutionSelection_channelName(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -171139,6 +171791,117 @@ func (ec *executionContext) _ResponsesTierSupport(ctx context.Context, sel ast.S
 			}
 		case "allowDowngrade":
 			out.Values[i] = ec._ResponsesTierSupport_allowDowngrade(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
+var responsesTransferImplementors = []string{"ResponsesTransfer"}
+
+func (ec *executionContext) _ResponsesTransfer(ctx context.Context, sel ast.SelectionSet, obj *objects.ResponsesTransfer) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, responsesTransferImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("ResponsesTransfer")
+		case "clientMode":
+			out.Values[i] = ec._ResponsesTransfer_clientMode(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "upstreamMode":
+			out.Values[i] = ec._ResponsesTransfer_upstreamMode(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "history":
+			out.Values[i] = ec._ResponsesTransfer_history(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "clientBytes":
+			out.Values[i] = ec._ResponsesTransfer_clientBytes(ctx, field, obj)
+		case "restoredBytes":
+			out.Values[i] = ec._ResponsesTransfer_restoredBytes(ctx, field, obj)
+		case "upstreamBytes":
+			out.Values[i] = ec._ResponsesTransfer_upstreamBytes(ctx, field, obj)
+		case "compressedBytes":
+			out.Values[i] = ec._ResponsesTransfer_compressedBytes(ctx, field, obj)
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
+var responsesWebSocketSettingsImplementors = []string{"ResponsesWebSocketSettings"}
+
+func (ec *executionContext) _ResponsesWebSocketSettings(ctx context.Context, sel ast.SelectionSet, obj *biz.ResponsesWebSocketSettings) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, responsesWebSocketSettingsImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("ResponsesWebSocketSettings")
+		case "cacheEnabled":
+			out.Values[i] = ec._ResponsesWebSocketSettings_cacheEnabled(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "idleMinutes":
+			out.Values[i] = ec._ResponsesWebSocketSettings_idleMinutes(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "cacheMiB":
+			out.Values[i] = ec._ResponsesWebSocketSettings_cacheMiB(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "pingSeconds":
+			out.Values[i] = ec._ResponsesWebSocketSettings_pingSeconds(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
@@ -187775,6 +188538,20 @@ func (ec *executionContext) marshalNResponsesTransportMode2githubᚗcomᚋlooplj
 	return v
 }
 
+func (ec *executionContext) marshalNResponsesWebSocketSettings2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐResponsesWebSocketSettings(ctx context.Context, sel ast.SelectionSet, v biz.ResponsesWebSocketSettings) graphql.Marshaler {
+	return ec._ResponsesWebSocketSettings(ctx, sel, &v)
+}
+
+func (ec *executionContext) marshalNResponsesWebSocketSettings2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐResponsesWebSocketSettings(ctx context.Context, sel ast.SelectionSet, v *biz.ResponsesWebSocketSettings) graphql.Marshaler {
+	if v == nil {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
+		}
+		return graphql.Null
+	}
+	return ec._ResponsesWebSocketSettings(ctx, sel, v)
+}
+
 func (ec *executionContext) unmarshalNRestoreOptionsInput2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbackupᚐRestoreOptions(ctx context.Context, v any) (backup.RestoreOptions, error) {
 	res, err := ec.unmarshalInputRestoreOptionsInput(ctx, v)
 	return res, graphql.ErrorOnPath(ctx, err)
@@ -189397,6 +190174,11 @@ func (ec *executionContext) unmarshalNUpdateProviderQuotaCollectionSettingsInput
 
 func (ec *executionContext) unmarshalNUpdateQuotaRoutingSettingsInput2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋgqlᚐUpdateQuotaRoutingSettingsInput(ctx context.Context, v any) (UpdateQuotaRoutingSettingsInput, error) {
 	res, err := ec.unmarshalInputUpdateQuotaRoutingSettingsInput(ctx, v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) unmarshalNUpdateResponsesWebSocketSettingsInput2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐUpdateResponsesWebSocketSettingsInput(ctx context.Context, v any) (biz.UpdateResponsesWebSocketSettingsInput, error) {
+	res, err := ec.unmarshalInputUpdateResponsesWebSocketSettingsInput(ctx, v)
 	return res, graphql.ErrorOnPath(ctx, err)
 }
 
@@ -196538,6 +197320,13 @@ func (ec *executionContext) unmarshalOResponsesTierSupportInput2ᚖgithubᚗcom�
 	}
 	res, err := ec.unmarshalInputResponsesTierSupportInput(ctx, v)
 	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalOResponsesTransfer2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐResponsesTransfer(ctx context.Context, sel ast.SelectionSet, v *objects.ResponsesTransfer) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return ec._ResponsesTransfer(ctx, sel, v)
 }
 
 func (ec *executionContext) unmarshalOResponsesTransportMode2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐResponsesTransportMode(ctx context.Context, v any) (objects.ResponsesTransportMode, error) {

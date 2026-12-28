@@ -120,17 +120,21 @@ func TestPeerBillingTierTailKeepsProviderEvidence(t *testing.T) {
 
 func TestServiceTierCancelledResponseUsesUpstreamAndInvalidFallsBack(t *testing.T) {
 	for _, format := range []llm.APIFormat{llm.APIFormatOpenAIResponse, llm.APIFormatOpenAIResponseWebSocket} {
-		for _, raw := range []string{`"default"`, `42`, `{}`} {
-			e := &ent.RequestExecution{Format: string(format), CostSnapshot: &objects.RequestCostSnapshot{ServiceTier: &objects.ServiceTierEvidence{Settings: objects.ServiceTierSettings{Enabled: true, Basis: objects.ServiceTierBasisUpstream}, Client: "priority"}}}
-			observeServiceTier(e, []byte(`{"type":"response.cancelled","response":{"service_tier":`+raw+`,"usage":{"input_tokens":10,"output_tokens":2}}}`), true)
-			d, _ := e.CostSnapshot.ServiceTier.Resolve(&objects.ServiceTierPrices{Fast: &objects.ServiceTierPrice{Source: objects.ServiceTierPriceCustom, Multiplier: lo.ToPtr(decimal.NewFromInt(2))}})
-			if raw == `"default"` {
-				require.Equal(t, "standard", d.Mode)
-				require.True(t, d.Confirmed)
-			} else {
-				require.Equal(t, "fast", d.Mode)
-				require.Equal(t, "invalid_upstream", d.Reason)
-				require.False(t, d.Confirmed)
+		for _, kind := range []string{"response.cancelled", "response.canceled"} {
+			for _, raw := range []string{`"default"`, `42`, `{}`} {
+				e := &ent.RequestExecution{Format: string(format), CostSnapshot: &objects.RequestCostSnapshot{ServiceTier: &objects.ServiceTierEvidence{Settings: objects.ServiceTierSettings{Enabled: true, Basis: objects.ServiceTierBasisUpstream}, Client: "priority"}}}
+				observeServiceTier(e, []byte(`{"type":"`+kind+`","response":{"service_tier":`+raw+`,"usage":{"input_tokens":10,"output_tokens":2}}}`), true)
+				d, _ := e.CostSnapshot.ServiceTier.Resolve(&objects.ServiceTierPrices{Fast: &objects.ServiceTierPrice{Source: objects.ServiceTierPriceCustom, Multiplier: lo.ToPtr(decimal.NewFromInt(2))}})
+				if raw == `"default"` {
+					require.Equal(t, "standard", d.Mode)
+					require.True(t, d.Confirmed)
+				} else {
+					require.Equal(t, "fast", d.Mode)
+					require.Equal(t, "invalid_upstream", d.Reason)
+					require.False(t, d.Confirmed)
+				}
+				require.True(t, observePeerBillingTier(e, []byte(`{"type":"`+kind+`","response":{"axonhub_billing_tier":"standard"}}`), true))
+				require.Equal(t, "standard", e.CostSnapshot.ServiceTier.PeerBillingTier)
 			}
 		}
 	}

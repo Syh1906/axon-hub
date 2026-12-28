@@ -72,6 +72,8 @@ func TestStreamDeliveryWebSocketHTTPUpstream(t *testing.T) {
 				_, data, err = conn.ReadMessage()
 				require.NoError(t, err)
 				require.Equal(t, "response.completed", gjson.GetBytes(data, "type").String())
+				require.Equal(t, "resp_http", gjson.GetBytes(data, "response.id").Str)
+				require.Equal(t, "completed", gjson.GetBytes(data, "response.status").Str)
 				select {
 				case <-source.acknowledgedC:
 				case <-time.After(5 * time.Second):

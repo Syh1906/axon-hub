@@ -68,8 +68,7 @@ func observeServiceTier(execution *ent.RequestExecution, body []byte, stream boo
 		return
 	}
 	if execution.Format == string(llm.APIFormatOpenAIResponse) || execution.Format == string(llm.APIFormatOpenAIResponseWebSocket) {
-		switch gjson.GetBytes(body, "type").String() {
-		case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled":
+		if isResponsesFinalEnvelope(gjson.GetBytes(body, "type").String()) {
 			e.Observe([]byte(gjson.GetBytes(body, "response").Raw))
 		}
 		return

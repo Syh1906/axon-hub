@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-json-experiment/json/jsontext"
 	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 
@@ -130,7 +131,7 @@ func (s *responsesSessionStore) prepareEnvelope(ctx context.Context, body []byte
 	historyItems := len(baseItems)
 	baseItems = append(baseItems, responseSessionInputItems(current["input"])...)
 	if len(baseItems) > 0 {
-		encoded, err := json.Marshal(baseItems)
+		encoded, err := responses.MarshalWireJSON(baseItems)
 		if err != nil {
 			return body, sessionID, 0, err
 		}
@@ -140,7 +141,7 @@ func (s *responsesSessionStore) prepareEnvelope(ctx context.Context, body []byte
 	}
 	delete(merged, "previous_response_id")
 
-	encoded, err := json.Marshal(merged)
+	encoded, err := responses.MarshalWireJSON(merged)
 	if err != nil {
 		return body, sessionID, 0, err
 	}
@@ -223,7 +224,7 @@ func encodePreparedResponsesBody(original []byte, payload map[string]json.RawMes
 		return original
 	}
 
-	encoded, err := json.Marshal(payload)
+	encoded, err := responses.MarshalWireJSON(payload)
 	if err != nil {
 		return original
 	}
@@ -256,14 +257,14 @@ func decodeResponseSessionRecord(requestBody, responseBody []byte) (string, stri
 			return "", "", nil
 		}
 	}
-	return response.ID, previous, &responsesSessionRecord{input: input, output: cloneResponseSessionValues(response.Output), size: rawResponseSessionValuesSize(input) + rawResponseSessionValuesSize(response.Output)}
+	return response.ID, previous, &responsesSessionRecord{input: input, output: response.Output, size: rawResponseSessionValuesSize(input) + rawResponseSessionValuesSize(response.Output)}
 }
 
 func (s *responsesSessionStore) record(ctx context.Context, requestBody, responseBody []byte) {
-	s.recordCompletion(ctx, requestBody, responseBody, false)
+	s.recordCompletion(ctx, requestBody, responseBody, false, nil)
 }
 
-func (s *responsesSessionStore) recordCompletion(ctx context.Context, requestBody, responseBody []byte, pendingVideo bool) {
+func (s *responsesSessionStore) recordCompletion(ctx context.Context, requestBody, responseBody []byte, pendingVideo bool, turn *responsesContinuation) {
 	if s.save != nil {
 		s.save(ctx, requestBody, responseBody)
 	}
@@ -276,8 +277,8 @@ func (s *responsesSessionStore) recordCompletion(ctx context.Context, requestBod
 		return
 	}
 	record := &responsesSessionRecord{}
-	if len(responseBody) <= responsesSessionMaxResponse && len(gjson.GetBytes(requestBody, "input").Raw) <= responsesSessionMaxResponse+2 {
-		_, previous, decoded := decodeResponseSessionRecord(requestBody, responseBody)
+	if len(responseBody) <= responsesSessionMaxResponse && len(responsesRawField(requestBody, "input")) <= responsesSessionMaxResponse+2 {
+		previous, decoded := turn.sessionRecord(requestBody, responseBody)
 		if decoded != nil {
 			if previous == "" {
 				record = decoded
@@ -303,13 +304,54 @@ func (s *responsesSessionStore) recordCompletion(ctx context.Context, requestBod
 	s.cacheRecord(ctx, id, record)
 }
 
-// 取消生成后仍须保存客户端已收到的完整输出项，取消信号不应取消这次短暂的历史写入。
-func (s *responsesSessionStore) continuationRecorder(ctx context.Context, requestBody []byte) func([]byte) {
-	return func(responseBody []byte) {
-		persistCtx, cancel := xcontext.DetachWithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		s.record(persistCtx, requestBody, responseBody)
+// The lane and HTTP cache have independent lifetimes, but their JSON items
+// are immutable. Never substitute provider output for a rewritten delivery.
+func (c *responsesContinuation) sessionRecord(requestBody, responseBody []byte) (string, *responsesSessionRecord) {
+	if c == nil || c.lane == nil || c.input == nil || len(requestBody) != len(c.effective) || &requestBody[0] != &c.effective[0] {
+		_, previous, record := decodeResponseSessionRecord(requestBody, responseBody)
+		return previous, record
 	}
+	input := c.input
+	if c.complete && c.parent != nil {
+		// Only the verified full replay has a prefix. A native delta must
+		// instead refer to the independently cached HTTP parent by ID.
+		input = append(c.parent.Items(), input...)
+	}
+	output := c.capture.sharedOutput
+	raw := responsesRawField(responseBody, "output")
+	if !matchesResponseOutput(raw, output) {
+		output = nil
+		if json.Unmarshal(raw, &output) != nil || !responses.ValidHistoryTools(output) {
+			return "", nil
+		}
+	}
+	return responsePreviousID(requestBody), &responsesSessionRecord{
+		input: input, output: output, size: rawResponseSessionValuesSize(input) + rawResponseSessionValuesSize(output),
+	}
+}
+
+func matchesResponseOutput(raw []byte, items []json.RawMessage) bool {
+	if items == nil || len(raw) == 0 || raw[0] != '[' {
+		return false
+	}
+	d := jsontext.NewDecoder(bytes.NewBuffer(raw), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	if _, err := d.ReadToken(); err != nil {
+		return false
+	}
+	for _, item := range items {
+		value, err := d.ReadValue()
+		if err != nil || !bytes.Equal(item, value) {
+			return false
+		}
+	}
+	return d.PeekKind() == ']'
+}
+
+// 取消生成后仍须保存客户端已收到的完整输出项，取消信号不应取消这次短暂的历史写入。
+func (s *responsesSessionStore) recordDetached(ctx context.Context, requestBody, responseBody []byte, turn *responsesContinuation) {
+	persistCtx, cancel := xcontext.DetachWithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	s.recordCompletion(persistCtx, requestBody, responseBody, false, turn)
 }
 
 func (s *responsesSessionStore) cacheRecord(ctx context.Context, id string, record *responsesSessionRecord) {
@@ -329,8 +371,6 @@ func (s *responsesSessionStore) cacheRecord(ctx context.Context, id string, reco
 	if copy.size > responsesSessionMaxResponse {
 		copy.input, copy.output, copy.size, copy.complete = nil, nil, 0, false
 	}
-	copy.input = slices.Clone(copy.input)
-	copy.output = slices.Clone(copy.output)
 	copy.updatedAt = now
 	s.byResponse[key] = &copy
 	s.totalBytes += copy.size
@@ -423,12 +463,17 @@ func (s *responsesSessionStore) wrapStream(
 	responseHeaders := httpclient.GetResponseHeaders(stream)
 	wrapped := new(responsesSessionStream)
 	wrapped.ctx = ctx
+	wrapped.webSocket = shared.IsResponsesWebSocket(ctx)
 	wrapped.store = s
 	wrapped.requestBody = requestBody
 	if len(continuations) > 0 {
 		wrapped.continuation = continuations[0]
 	}
 	wrapped.inner = stream
+	wrapped.source = stream
+	if origin, ok := stream.(*responsesOriginStream); ok {
+		wrapped.source = origin.Stream
+	}
 
 	return httpclient.WithResponseHeaders(wrapped, responseHeaders)
 }
@@ -439,44 +484,60 @@ type responsesSessionStream struct {
 	store        *responsesSessionStore
 	requestBody  []byte
 	inner        streams.Stream[*httpclient.StreamEvent]
+	source       streams.Stream[*httpclient.StreamEvent]
 	current      *httpclient.StreamEvent
+	pendingWS    []byte
+	finishWS     sync.Once
 	output       responses.HistoryOutput
 	chunksBytes  int
-	terminal     bool
+	terminal     streamTerminalState
+	webSocket    bool
 	overflow     bool
 }
 
 func (s *responsesSessionStream) AcknowledgeDelivery() {
-	if observer, ok := s.inner.(streams.DeliveryAcknowledger); ok {
+	if observer, ok := s.source.(streams.DeliveryAcknowledger); ok {
 		observer.AcknowledgeDelivery()
+		if !observer.DeliveryAcknowledged() {
+			return
+		}
 	}
+	s.finishWebSocketHistory(true)
 }
 
 func (s *responsesSessionStream) DeliveryAcknowledged() bool {
-	observer, ok := s.inner.(streams.DeliveryAcknowledger)
+	observer, ok := s.source.(streams.DeliveryAcknowledger)
 	return ok && observer.DeliveryAcknowledged()
 }
 
 func (s *responsesSessionStream) WaitForFinalization() {
-	if waiter, ok := s.inner.(streams.FinalizationWaiter); ok {
+	if waiter, ok := s.source.(streams.FinalizationWaiter); ok {
 		waiter.WaitForFinalization()
 	}
 }
 
 func (s *responsesSessionStream) Deliver(ctx context.Context, write func() (bool, error)) error {
-	boundary, ok := s.inner.(streams.DeliveryBoundary)
-	if ok {
-		return boundary.Deliver(ctx, write)
+	if boundary, ok := s.source.(streams.DeliveryBoundary); ok {
+		if !s.webSocket || s.terminal != streamTerminalCompleted {
+			return boundary.Deliver(ctx, write)
+		}
+		terminal, err := deliverAndTrack(write, func(write func() (bool, error)) error {
+			return boundary.Deliver(ctx, write)
+		})
+		s.finishWebSocketHistory(err == nil && terminal)
+		return err
 	}
 	terminal, err := write()
 	if err == nil && terminal {
 		s.AcknowledgeDelivery()
+	} else if s.terminal == streamTerminalCompleted {
+		s.finishWebSocketHistory(false)
 	}
 	return err
 }
 
 func (s *responsesSessionStream) ExpectedStreamChoices() int {
-	choices, ok := s.inner.(interface{ ExpectedStreamChoices() int })
+	choices, ok := s.source.(interface{ ExpectedStreamChoices() int })
 	if !ok {
 		return 0
 	}
@@ -490,7 +551,12 @@ func (s *responsesSessionStream) Next() bool {
 	}
 
 	s.current = s.inner.Current()
-	if s.current == nil || s.overflow || s.terminal {
+	if s.current == nil || s.terminal != streamTerminalNone || s.overflow && !s.webSocket {
+		return true
+	}
+	s.terminal = classifyStreamTerminalEvent(s.current)
+	// Lane confirmation is independent of the HTTP copy's size and eligibility.
+	if s.store == nil || s.requestBody == nil || s.overflow {
 		return true
 	}
 	s.chunksBytes += len(s.current.Type) + len(s.current.LastEventID) + len(s.current.Data)
@@ -499,7 +565,7 @@ func (s *responsesSessionStream) Next() bool {
 		s.overflow = true
 		return true
 	}
-	if !IsTerminalStreamEvent(s.current) {
+	if s.terminal == streamTerminalNone {
 		kind := s.current.Type
 		if kind == "" {
 			kind = gjson.GetBytes(s.current.Data, "type").String()
@@ -507,11 +573,29 @@ func (s *responsesSessionStream) Next() bool {
 		s.output.Observe(kind, s.current.Data, func(int) bool { return true })
 		return true
 	}
-	s.terminal = true
-	terminal := gjson.GetBytes(s.current.Data, "response")
-	if terminal.Get("status").String() == "completed" && terminal.Get("id").String() != "" {
-		if body, ok := s.output.Complete([]byte(terminal.Raw)); ok && gjson.GetBytes(body, "output.#").Int() > 0 {
-			s.recordDelivered(body)
+	kind := gjson.GetBytes(s.current.Data, "type").String()
+	if kind == "" {
+		kind = s.current.Type
+	}
+	if (kind == "response.completed" || kind == "response.done") && s.terminal == streamTerminalCompleted {
+		var terminal []byte
+		origin, owned := s.inner.(*responsesOriginStream)
+		if owned {
+			terminal = origin.completed
+		} else {
+			terminal = responsesRawField(s.current.Data, "response")
+		}
+		if id, status := completedResponsesID(terminal); id != "" {
+			if body, ok := completeResponsesHistory(&s.output, terminal, status); ok && gjson.GetBytes(body, "output.#").Int() > 0 {
+				if s.webSocket {
+					if !owned && &body[0] == &terminal[0] {
+						body = bytes.Clone(body)
+					}
+					s.pendingWS = body
+				} else {
+					s.recordDelivered(s.ctx, body)
+				}
+			}
 		}
 	}
 	s.output = responses.HistoryOutput{}
@@ -523,28 +607,74 @@ func (s *responsesSessionStream) Current() *httpclient.StreamEvent { return s.cu
 func (s *responsesSessionStream) Err() error { return s.inner.Err() }
 
 func (s *responsesSessionStream) Close() error {
+	s.finishWebSocketHistory(false)
+	if s.webSocket && s.continuation != nil {
+		defer s.continuation.releaseRetention()
+		defer s.continuation.releaseCapture()
+	}
 	s.output = responses.HistoryOutput{}
 	return s.inner.Close()
 }
 
-func (s *responsesSessionStream) recordDelivered(body []byte) {
-	if s.continuation != nil {
-		s.continuation.recordDelivered(s.ctx, s.store, s.requestBody, body)
+// Claim the normal terminal exactly once. A failed write disarms later direct
+// acknowledgements, but a synthetic interruption can still claim the turn.
+// The lane may have only an ID and no independently persistable HTTP body.
+func (s *responsesSessionStream) finishWebSocketHistory(delivered bool) {
+	if !s.webSocket || s.terminal != streamTerminalCompleted {
 		return
 	}
-	s.store.record(s.ctx, s.requestBody, body)
-}
-
-func cloneResponseSessionValue(value json.RawMessage) json.RawMessage {
-	return append(json.RawMessage(nil), value...)
-}
-
-func cloneResponseSessionValues(values []json.RawMessage) []json.RawMessage {
-	cloned := make([]json.RawMessage, 0, len(values))
-	for _, value := range values {
-		cloned = append(cloned, cloneResponseSessionValue(value))
+	var body []byte
+	var commit bool
+	s.finishWS.Do(func() {
+		body, s.pendingWS = s.pendingWS, nil
+		commit = delivered
+	})
+	if !commit {
+		return
 	}
-	return cloned
+	if s.continuation != nil && !s.continuation.accept(s.ctx) {
+		return
+	}
+	if body == nil {
+		return
+	}
+	ctx, cancel := xcontext.DetachWithTimeout(s.ctx, 5*time.Second)
+	defer cancel()
+	s.recordDelivered(ctx, body)
+}
+
+func (s *responsesSessionStream) recordDelivered(ctx context.Context, body []byte) {
+	if s.continuation != nil {
+		s.continuation.recordDelivered(ctx, s.store, s.requestBody, body)
+		return
+	}
+	s.store.record(ctx, s.requestBody, body)
+}
+
+// ReadValue borrows the bytes.Buffer contents. Do not retain a field in either
+// history cache: that would pin the entire envelope beyond its byte budget.
+func responsesRawField(body []byte, field string) []byte {
+	d := jsontext.NewDecoder(bytes.NewBuffer(body), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	if token, err := d.ReadToken(); err != nil || token.Kind() != '{' {
+		return nil
+	}
+	for d.PeekKind() != '}' {
+		name, err := d.ReadToken()
+		if err != nil {
+			return nil
+		}
+		if name.String() == field {
+			value, err := d.ReadValue()
+			if err != nil {
+				return nil
+			}
+			return value
+		}
+		if err := d.SkipValue(); err != nil {
+			return nil
+		}
+	}
+	return nil
 }
 
 func rawResponseSessionValuesSize(values []json.RawMessage) int {
@@ -583,7 +713,7 @@ func responseSessionInputItems(value json.RawMessage) []json.RawMessage {
 	if json.Unmarshal(value, &text) != nil {
 		return nil
 	}
-	item, err := json.Marshal(map[string]any{
+	item, err := responses.MarshalWireJSON(map[string]any{
 		"type":    "message",
 		"role":    "user",
 		"content": text,
@@ -608,7 +738,7 @@ func normalizeResponseSessionInput(value json.RawMessage) (json.RawMessage, bool
 		return value, false
 	}
 
-	encoded, err := json.Marshal(normalized)
+	encoded, err := responses.MarshalWireJSON(normalized)
 	if err != nil {
 		return value, false
 	}

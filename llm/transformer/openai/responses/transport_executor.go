@@ -137,8 +137,13 @@ func (e *transportExecutor) nativeExecutor(r *httpclient.Request) *WebSocketExec
 
 func (e *transportExecutor) mayFallback(ctx context.Context, r *httpclient.Request, err error) bool {
 	policy := r.ResponsesWebSocket
-	if policy != nil && (policy.Probe || policy.NativeOnly || policy.HTTPDisabled) {
-		return false
+	if policy != nil {
+		if policy.Probe || policy.NativeOnly || policy.HTTPDisabled {
+			return false
+		}
+		if policy.RestoreBeforeWrite != nil && (!errors.Is(err, httpclient.ErrRequestNotSent) || errors.Is(err, httpclient.ErrRequestMayHaveExecuted)) {
+			return false
+		}
 	}
 	return canFallbackWebSocket(ctx, err, policy)
 }

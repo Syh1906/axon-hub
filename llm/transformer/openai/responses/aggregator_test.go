@@ -144,6 +144,23 @@ func TestNativeToolAggregation(t *testing.T) {
 	}
 }
 
+func TestSparseAggregationKeepsLiteralCode(t *testing.T) {
+	agg := NewStreamAggregation()
+	for _, event := range []string{
+		`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"m","role":"assistant","status":"completed","content":[{"type":"output_text","text":"<div>&</div>"}]}}`,
+		`{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"f","name":"run","call_id":"c","arguments":""}}`,
+		`{"type":"response.function_call_arguments.delta","output_index":1,"item_id":"f","delta":"{\"html\":\"<div>&</div>\"}"}`,
+		`{"type":"response.completed","response":{"id":"r","status":"completed","output":[{"id":"m","type":"message"},{"id":"f","type":"function_call"}]}}`,
+	} {
+		agg.Add(t.Context(), &httpclient.StreamEvent{Data: []byte(event)})
+	}
+	body, meta, err := agg.Result()
+	require.NoError(t, err)
+	require.True(t, meta.Completed)
+	require.Equal(t, `"<div>&</div>"`, gjson.GetBytes(body, "output.0.content.0.text").Raw)
+	require.Equal(t, `"{\"html\":\"<div>&</div>\"}"`, gjson.GetBytes(body, "output.1.arguments").Raw)
+}
+
 func TestSparseMessagePhaseAndRole(t *testing.T) {
 	const added = `{"type":"response.output_item.added","output_index":0,"item":{"id":"m","type":"message","role":"assistant","phase":"commentary","content":[]}}`
 	const done = `{"type":"response.output_item.done","output_index":0,"item":{"id":"m","type":"message","status":"completed","content":[{"type":"output_text","text":"hello"}]}}`

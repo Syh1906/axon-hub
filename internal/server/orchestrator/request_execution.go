@@ -161,6 +161,13 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawRequest(ctx context.Con
 	selection := executionSelection(ctx, state)
 	selection.UseActualModelPrice = entry.UseActualModelPrice
 	selection.Dispatch = objects.RequestExecutionDispatchPending
+	if c := state.ResponsesContinuation; c != nil && shared.IsResponsesAPI(ctx) {
+		selection.ClientTransport = "http"
+		if shared.IsResponsesWebSocket(ctx) {
+			selection.ClientTransport = "websocket"
+		}
+		selection.Transfer = c.transfer()
+	}
 	if isResponsesFormat(format) {
 		selection.UpstreamRef = biz.ResponsesUpstreamRef(request.URL, request.Headers)
 		if candidate.continuationStrict && candidate.continuationUpstreamRef != "" && candidate.continuationUpstreamRef != selection.UpstreamRef {
@@ -204,6 +211,10 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawRequest(ctx context.Con
 	}
 
 	state.RequestExec = requestExec
+	if c := state.ResponsesContinuation; isResponsesFormat(format) && c != nil && c.lane != nil && c.previous == "" &&
+		requestExec.Selection.Transfer != nil && requestExec.Selection.Transfer.History == "" {
+		c.capture.observeHistory = requestExec.Selection.ObserveResponsesHistory()
+	}
 	if err := m.outbound.configureWebSocket(ctx, request, requestExec); err != nil {
 		return nil, err
 	}
@@ -231,9 +242,11 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawRequest(ctx context.Con
 			return
 		}
 		selection := *requestExec.Selection
-		selection.ClientTransport = "http"
-		if shared.IsResponsesWebSocket(ctx) {
-			selection.ClientTransport = "websocket"
+		if selection.ClientTransport == "" {
+			selection.ClientTransport = "http"
+			if shared.IsResponsesWebSocket(ctx) {
+				selection.ClientTransport = "websocket"
+			}
 		}
 		selection.UpstreamTransport = protocol
 		selection.TransportFallbackReason = reason
@@ -246,6 +259,11 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawRequest(ctx context.Con
 			}
 		}
 		requestExec.Selection = &selection
+		// Responses persists the final protocol with dispatch, or with the
+		// terminal failure if negotiation never reaches a business write.
+		if selection.Transfer != nil {
+			return
+		}
 		if err := state.RequestService.SetExecutionSelection(ctx, requestExec.ID, &selection); err != nil {
 			log.Warn(ctx, "Failed to persist selected transport", log.Cause(err))
 		}
@@ -261,14 +279,14 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawRequest(ctx context.Con
 // and channel-specific executors.
 type dispatchRecordingExecutor struct {
 	pipeline.Executor
-	service    *biz.RequestService
-	execution  *ent.RequestExecution
-	clock      *contexts.AttemptClock
-	correlated bool
+	service       *biz.RequestService
+	execution     *ent.RequestExecution
+	clock         *contexts.AttemptClock
+	preventReplay bool
 }
 
 // 接受请求后，解码失败、超时或流中断都不能证明上游没有执行。
-// 只有明确拒收，或连接尚未建立时，才允许交易请求再次调度。
+// WS 会话和带计费关联号的请求只有在明确拒收或尚未建立连接时才能再次调度。
 func canRetryBillingDispatch(req *httpclient.Request, err error) bool {
 	if err == nil || errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
 		return false
@@ -284,26 +302,42 @@ func (e dispatchRecordingExecutor) record(ctx context.Context, req *httpclient.R
 	// Responses can reject a continuation inside its executor before delegating
 	// to HTTP. These typed errors never represent a provider response.
 	if transportConfirmedUnsent(err) {
+		if s := e.execution.Selection; s.Transfer != nil {
+			if errors.Is(err, errResponsesHistoryRejected) {
+				s.Transfer.History = "rejected"
+			} else if errors.Is(err, shared.ErrResponsesContinuationUnavailable) || errors.Is(err, httpclient.ErrContinuationUnavailable) {
+				s.Transfer.History = responsesHistoryReason(ctx)
+			}
+		}
 		return
 	}
-	if e.correlated && !canRetryBillingDispatch(req, err) {
+	if e.preventReplay && !canRetryBillingDispatch(req, err) {
 		req.OnReplayUnsafe()
 	}
 	if err != nil {
 		uploaded, headers := req.TransportTrace.ResponseTimes()
-		if req.TransportTrace.Snapshot().HTTPObserved && uploaded == nil && headers == nil {
+		if trace := req.TransportTrace.Snapshot(); trace.HTTPObserved && uploaded == nil && headers == nil {
+			if trace.ConnectMs != nil && e.execution.Selection.Transfer != nil {
+				e.execution.Selection.UpstreamTransport = "http"
+			}
 			return
 		}
 	}
 	selection := *e.execution.Selection
 	selection.Dispatch = objects.RequestExecutionDispatchStarted
-	if snapshot := e.execution.CostSnapshot; snapshot != nil && snapshot.ServiceTier != nil && snapshot.ServiceTier.Outbound != "" {
-		selection.OutboundTierSent = new(req.TransportTrace.UploadedBody())
+	snapshot := e.execution.CostSnapshot
+	trackTier := snapshot != nil && snapshot.ServiceTier != nil && snapshot.ServiceTier.Outbound != ""
+	if selection.Transfer != nil || trackTier {
+		observeResponsesUpload(&selection, req.TransportTrace, trackTier)
+	}
+	if err != nil && selection.Transfer != nil && upstreamHistoryRejected(err) {
+		selection.Transfer.History = "upstream_missing"
 	}
 	e.execution.Selection = &selection
 	persistCtx, cancel := xcontext.DetachWithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := e.service.SetExecutionSelection(persistCtx, e.execution.ID, &selection); err != nil {
+		selection.MarkSelectionDirty()
 		log.Warn(ctx, "Failed to persist request dispatch", log.Cause(err))
 	}
 }
@@ -346,6 +380,9 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawResponse(ctx context.Co
 		state := m.outbound.state
 		if state != nil && state.RequestExec != nil {
 			state.ResponseTerminalError = nonStreamingResponseError(llm.APIFormat(state.RequestExec.Format), response.Body)
+			if state.ResponseTerminalError != nil && upstreamHistoryRejected(state.ResponseTerminalError) {
+				recordRejectedHistory(state.RequestExec)
+			}
 			if err := state.RequestService.SetExecutionUpstreamStatus(ctx, state.RequestExec.ID, response.StatusCode); err != nil {
 				log.Warn(ctx, "Failed to persist upstream response status", log.Cause(err))
 			}
@@ -488,6 +525,13 @@ func extractExecutionErrorInfo(err error, secret string) *biz.ExecutionErrorInfo
 	if denied, ok := xerrors.As[*biz.BudgetDenied](err); ok {
 		failure.Code = denied.Reason
 		failure.Type = "budget_error"
+		return info
+	}
+	if errors.Is(err, shared.ErrResponsesContinuationUnavailable) || errors.Is(err, httpclient.ErrContinuationUnavailable) {
+		failure.Code, failure.Type = "previous_response_not_found", "invalid_request_error"
+		if failure.MayHaveExecuted {
+			failure.Source = "upstream_stream"
+		}
 		return info
 	}
 	if httpErr, ok := xerrors.As[*httpclient.Error](err); ok {

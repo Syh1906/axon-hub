@@ -77,7 +77,9 @@ func (l *webSocketLease) write(ctx context.Context, payload webSocketCreatePaylo
 		return 0, fmt.Errorf("%w: failed to open response.create writer: %w", httpclient.ErrRequestMayHaveExecuted, err)
 	}
 	counted := webSocketMessageWriter{Writer: writer}
-	err = json.NewEncoder(&counted).Encode(payload)
+	encoder := json.NewEncoder(&counted)
+	encoder.SetEscapeHTML(false)
+	err = encoder.Encode(payload)
 	closeErr := writer.Close()
 	if err == nil {
 		err = closeErr

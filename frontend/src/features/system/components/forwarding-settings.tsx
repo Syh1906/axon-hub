@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -14,10 +15,99 @@ import {
   useUpdatePassThroughSettings,
   useUsageCostInjectionSettings,
   useUpdateUsageCostInjectionSettings,
+  useResponsesWebSocketSettings,
   useUpstreamTransportSettings,
   useUpdateUpstreamTransportSettings,
   type UpstreamHTTPProtocol,
 } from '../data/system';
+
+function ResponsesWebSocketCard() {
+  const { t } = useTranslation();
+  const { hasSystemScope } = usePermissions();
+  const { query, update, canReadSystemSettings } = useResponsesWebSocketSettings();
+  if (!canReadSystemSettings) return null;
+
+  const settings = update.isPending && query.data ? { ...query.data, ...update.variables } : query.data;
+  const disabled = !hasSystemScope('write_settings') || update.isPending || query.isFetching;
+  const options = [
+    {
+      field: 'idleMinutes',
+      values: [0, 5, 15, 30, 60, 120],
+      format: (count: number) => (count === 0 ? t('system.responsesWS.connection') : t('system.responsesWS.minutes', { count })),
+    },
+    {
+      field: 'cacheMiB',
+      values: [128, 256, 512, 1024, 2048, 4096],
+      format: (size: number) => (size < 1024 ? `${size} MiB` : `${size / 1024} GiB`),
+    },
+    {
+      field: 'pingSeconds',
+      values: [15, 30, 60, 120, 150],
+      format: (count: number) => t('system.responsesWS.seconds', { count }),
+    },
+  ] as const;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t('system.responsesWS.title')}</CardTitle>
+        <CardDescription>{t('system.responsesWS.description')}</CardDescription>
+      </CardHeader>
+      <CardContent className='space-y-4'>
+        {query.isError ? (
+          <div role='alert' className='text-destructive flex flex-wrap items-center justify-between gap-2 text-sm'>
+            <span className='break-words'>
+              {t(query.isRefetchError ? 'system.responsesWS.refreshFailed' : 'common.errors.loadFailed')}: {query.error.message}
+            </span>
+            <Button variant='outline' size='sm' disabled={query.isFetching} onClick={() => void query.refetch()}>
+              {t('common.buttons.retry')}
+            </Button>
+          </div>
+        ) : settings ? (
+          <>
+            <div className='flex items-center justify-between gap-2'>
+              <div className='space-y-0.5'>
+                <Label htmlFor='responses-cache'>{t('system.responsesWS.cacheEnabled')}</Label>
+                <p id='responses-cache-help' className='text-muted-foreground text-sm'>{t('system.responsesWS.cacheEnabledHelp')}</p>
+              </div>
+              <Switch
+                id='responses-cache'
+                aria-describedby='responses-cache-help'
+                checked={settings.cacheEnabled}
+                disabled={disabled}
+                onCheckedChange={(cacheEnabled) => update.mutate({ cacheEnabled })}
+              />
+            </div>
+            {options.map(({ field, values, format }) => (
+              <div key={field} className='flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between'>
+                <div className='space-y-0.5'>
+                  <Label htmlFor={`responses-${field}`}>{t(`system.responsesWS.${field}`)}</Label>
+                  <p id={`responses-${field}-help`} className='text-muted-foreground text-sm'>{t(`system.responsesWS.${field}Help`)}</p>
+                </div>
+                <Select
+                  value={String(settings[field])}
+                  disabled={disabled}
+                  onValueChange={(value) => update.mutate({ [field]: Number(value) })}
+                >
+                  <SelectTrigger id={`responses-${field}`} aria-describedby={`responses-${field}-help`} className='w-full shrink-0 sm:w-56'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {values.map((value) => (
+                      <SelectItem key={value} value={String(value)}>{format(value)}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ))}
+          </>
+        ) : (
+          <p role='status'>{t('common.loading')}</p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
 // How requests and responses are forwarded between clients and upstream
 // channels. Every switch saves immediately.
@@ -131,6 +221,7 @@ export function ForwardingSettings() {
           </div>
         </CardContent>
       </Card>
+      <ResponsesWebSocketCard />
       <Card>
         <CardHeader>
           <CardTitle>{t('system.passThroughGroup.title')}</CardTitle>

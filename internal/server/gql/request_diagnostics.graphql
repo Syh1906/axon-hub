@@ -3,6 +3,7 @@ type RequestExecutionSelection {
   clientTransport: String!
   upstreamTransport: String!
   transportFallbackReason: String!
+  transfer: ResponsesTransfer
   channelName: String!
   provider: String!
   keyHint: String!
@@ -11,6 +12,16 @@ type RequestExecutionSelection {
   strategy: String!
   priority: Int!
   candidates: [RequestRoutingCandidate!]!
+}
+
+type ResponsesTransfer {
+  clientMode: String!
+  upstreamMode: String!
+  history: String!
+  clientBytes: Int
+  restoredBytes: Int
+  upstreamBytes: Int
+  compressedBytes: Int
 }
 
 type RequestRoutingCandidate {

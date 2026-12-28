@@ -67,8 +67,7 @@ func billingTierPath(format llm.APIFormat, data []byte, stream, chatTail bool) s
 		return httpclient.BillingTierField
 	}
 	if responsesTierFormat(format) {
-		switch gjson.GetBytes(data, "type").String() {
-		case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled":
+		if isResponsesFinalEnvelope(gjson.GetBytes(data, "type").String()) {
 			return "response." + httpclient.BillingTierField
 		}
 		return ""

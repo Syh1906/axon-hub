@@ -1681,6 +1681,52 @@ export function useUpdateUpstreamTransportSettings() {
   });
 }
 
+type ResponsesWebSocketSettings = {
+  cacheEnabled: boolean;
+  idleMinutes: number;
+  cacheMiB: number;
+  pingSeconds: number;
+};
+
+export function useResponsesWebSocketSettings() {
+  const client = useQueryClient();
+  const { authUserId, canReadSystemSettings } = useSystemSettingsQueryIdentity();
+  const queryKey = ['responsesWebSocketSettings', authUserId, canReadSystemSettings];
+  const query = useQuery({
+    queryKey,
+    enabled: canReadSystemSettings,
+    queryFn: async ({ signal }) => {
+      const data = await graphqlRequest<{ responsesWebSocketSettings: ResponsesWebSocketSettings }>(
+        `query ResponsesWebSocketSettings {
+          responsesWebSocketSettings { cacheEnabled idleMinutes cacheMiB pingSeconds }
+        }`,
+        undefined,
+        undefined,
+        { signal }
+      );
+      return data.responsesWebSocketSettings;
+    },
+  });
+  const update = useMutation({
+    mutationFn: async (input: Partial<ResponsesWebSocketSettings>) => {
+      const data = await graphqlRequest<{ updateResponsesWebSocketSettings: boolean }>(
+        `mutation UpdateResponsesWebSocketSettings($input: UpdateResponsesWebSocketSettingsInput!) {
+          updateResponsesWebSocketSettings(input: $input)
+        }`,
+        { input }
+      );
+      if (!data.updateResponsesWebSocketSettings) throw new Error(i18n.t('common.errors.systemUpdateFailed'));
+    },
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey });
+      const refreshed = client.getQueryState(queryKey);
+      if (refreshed?.status === 'success' && !refreshed.isInvalidated) toast.success(i18n.t('common.success.systemUpdated'));
+    },
+    onError: () => toast.error(i18n.t('common.errors.systemUpdateFailed')),
+  });
+  return { query, update, canReadSystemSettings };
+}
+
 export function useUserAgentPassThroughSettings(options?: { enabled?: boolean }) {
   const { handleError } = useErrorHandler();
   const { authUserId, canReadSystemSettings } = useSystemSettingsQueryIdentity();

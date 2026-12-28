@@ -544,6 +544,45 @@ func TestApplyPassThroughStream_PreservesIdentityAndBackMapsModel(t *testing.T) 
 	require.False(t, result.Next())
 }
 
+func TestResponsesHTTPToWebSocketCompletionIDIsPerAttempt(t *testing.T) {
+	ctx := t.Context()
+	outbound := &PersistentOutboundTransformer{state: &PersistenceState{
+		CurrentCandidate:   &ChannelModelsCandidate{Channel: &biz.Channel{Channel: &ent.Channel{Name: "responses"}}},
+		LlmRequest:         &llm.Request{APIFormat: llm.APIFormatOpenAIResponseWebSocket},
+		RawProviderRequest: &httpclient.Request{APIFormat: llm.APIFormatOpenAIResponse.String()},
+	}}
+	const terminal = `{"type":"response.completed","response":{"status":"completed","output":[{"id":"item"}]}}`
+	completed := &httpclient.StreamEvent{Data: []byte(terminal)}
+	events := []*httpclient.StreamEvent{
+		{Data: []byte(`{"type":"response.created","response":{"id":"held"}}`)},
+		{Data: []byte(`{"type":"response.output_text.delta","delta":"hello"}`)},
+		completed,
+	}
+	captured, err := captureRawProviderStream(outbound).OnOutboundRawStream(ctx, testHTTPStream(events))
+	require.NoError(t, err)
+	require.True(t, captured.Next())
+	adapted, err := applyPassThroughStream(outbound).OnInboundRawStream(ctx, streams.PrependStream(captured, captured.Current()))
+	require.NoError(t, err)
+	for _, kind := range []string{"response.created", "response.output_text.delta", "response.completed"} {
+		require.True(t, adapted.Next())
+		require.Equal(t, kind, adapted.Current().Type)
+	}
+	require.Equal(t, terminal, string(adapted.Current().Data))
+	require.Equal(t, terminal, string(completed.Data))
+	require.False(t, adapted.Next())
+	require.NoError(t, adapted.Err())
+	require.NoError(t, adapted.Close())
+
+	// A second attempt on the same transformer must not inherit the first ID.
+	captured, err = captureRawProviderStream(outbound).OnOutboundRawStream(ctx, testHTTPStream([]*httpclient.StreamEvent{completed}))
+	require.NoError(t, err)
+	adapted, err = applyPassThroughStream(outbound).OnInboundRawStream(ctx, captured)
+	require.NoError(t, err)
+	require.False(t, adapted.Next())
+	require.Error(t, adapted.Err())
+	require.NoError(t, adapted.Close())
+}
+
 func TestApplyPassThroughStream_TransformsPreReadAndLiveEvents(t *testing.T) {
 	for _, tt := range []struct {
 		name       string

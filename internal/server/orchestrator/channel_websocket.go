@@ -289,7 +289,8 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 				// Its scoped response ID and generation are direct evidence of a
 				// previously completed turn. Checkout rechecks the live socket.
 				policy.HTTPReason, policy.VerifiedHTTP = "", true
-				policy.RestoreBeforeWrite = p.restoreNativeContinuation
+				policy.RestoreBeforeWrite = p.restoreWebSocketContinuation
+				return nil
 			}
 		}
 	}
@@ -300,16 +301,12 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 			// Only the owning native channel can use this ID. Checkout decides
 			// whether it can send the delta or needs the lane's complete copy.
 			policy.NativeOnly = true
-			policy.RestoreBeforeWrite = p.restoreNativeContinuation
+			policy.RestoreBeforeWrite = p.restoreWebSocketContinuation
 			_, policy.HandshakeTimeout = service.WebSocketDecision(key)
 			return nil
 		}
 	}
-	if target, ok := ch.Outbounds[string(llm.APIFormatOpenAIResponse)].(interface {
-		PrepareResponsesHTTP(*httpclient.Request) *httpclient.Request
-	}); ok {
-		policy.PrepareHTTP = target.PrepareResponsesHTTP
-	}
+	configureResponsesHTTPHeaders(ch, policy)
 	if p.media.Feature() != "" {
 		httpURL := p.responsesHTTPURL()
 		if httpURL != "" && biz.ResponsesUpstreamRef(httpURL, raw.Headers) != key.EndpointRef {
@@ -360,6 +357,64 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 	if !httpClient && mode != objects.ResponsesTransportWSOnly {
 		policy.HTTPReason, policy.HandshakeTimeout = service.WebSocketTrafficDecision(ctx, key)
 	}
+	return nil
+}
+
+func configureResponsesHTTPHeaders(ch *biz.Channel, policy *httpclient.ResponsesWebSocketPolicy) {
+	if target, ok := ch.Outbounds[string(llm.APIFormatOpenAIResponse)].(interface {
+		PrepareResponsesHTTP(*httpclient.Request) *httpclient.Request
+	}); ok {
+		policy.PrepareHTTP = target.PrepareResponsesHTTP
+	}
+}
+
+// Checkout has not written a frame. Keep the restored WS attempt even if HTTP
+// cannot carry it; only the transport's handshake failure gate may switch it.
+func (p *PersistentOutboundTransformer) restoreWebSocketContinuation(ctx context.Context, raw *httpclient.Request) error {
+	if err := p.restoreNativeContinuation(ctx, raw); err != nil {
+		return err
+	}
+	policy := raw.ResponsesWebSocket
+	if policy.HTTPDisabled {
+		return nil
+	}
+	ch := p.GetCurrentChannel()
+	entry := p.state.CurrentCandidate.Models[p.state.CurrentModelIndex]
+	entries := []biz.ChannelModelEntry{entry}
+	if forced := biz.ForcedAPIFormatsForCandidate(ch, entries, p.GetRequestedModel()); len(forced) != 0 {
+		if !slices.Contains(forced, string(llm.APIFormatOpenAIResponseWebSocket)) || !slices.Contains(forced, string(llm.APIFormatOpenAIResponse)) {
+			return nil
+		}
+	} else if !ch.WebSocketHTTPAllowed(entries, p.GetRequestedModel()) {
+		return nil
+	}
+	owner := p.state.ResponsesContinuation.owner.Origin
+	if owner.ChannelID != ch.ID || owner.Endpoint != raw.URL || owner.Auth == "" ||
+		owner.Model != gjson.GetBytes(raw.Body, "model").String() {
+		return nil
+	}
+	req := &llm.Request{Model: owner.Model, APIFormat: llm.APIFormatOpenAIResponse, ResponsesMedia: p.media}
+	if channelProtocolRejection(ch, req, llm.APIFormatOpenAIResponse) != "" {
+		return nil
+	}
+	httpURL := p.responsesHTTPURL()
+	if httpURL == "" {
+		return nil
+	}
+	configureResponsesHTTPHeaders(ch, policy)
+	policy.HTTPURL = httpURL
+	target := responses.PrepareHTTPDispatchRequest(raw, false)
+	// A route digest deliberately omits URL credentials and query parameters.
+	// For a recovered native turn require the exact endpoint, including both.
+	endpoint := owner.Endpoint
+	if strings.HasPrefix(endpoint, "ws://") || strings.HasPrefix(endpoint, "wss://") {
+		endpoint = "http" + endpoint[2:]
+	}
+	if target.URL != endpoint || responses.ContinuationAuthIdentity(target) != owner.Auth {
+		policy.HTTPURL = ""
+		return nil
+	}
+	policy.NativeOnly = false
 	return nil
 }
 

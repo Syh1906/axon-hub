@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/looplj/axonhub/llm/httpclient"
 )
@@ -21,7 +22,9 @@ func (s *responsesWebSocketSession) releaseWarmup() {
 	s.warmupLease.Release()
 	s.warmupLease = nil
 	s.warmupBytes = 0
-	s.warmupID, s.warmupPayload = "", nil
+	s.setWarmupID("")
+	s.warmupPayload = nil
+	s.warmupAt = time.Time{}
 }
 
 func (s *responsesWebSocketSession) releaseConsumedWarmup() {
@@ -31,5 +34,5 @@ func (s *responsesWebSocketSession) releaseConsumedWarmup() {
 }
 
 func responsesWebSocketRetentionLimitError() *httpclient.Error {
-	return responsesWebSocketRequestError("This WebSocket connection has reached its retained context byte limit (64 MiB).", "input", "websocket_context_limit_reached")
+	return responsesWebSocketRequestError("The connection or instance has reached its retained context limit.", "input", "websocket_context_limit_reached")
 }

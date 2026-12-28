@@ -29,6 +29,17 @@ export const executionSelectionSchema = z.object({
   clientTransport: z.string().optional(),
   upstreamTransport: z.string().optional(),
   transportFallbackReason: z.string().optional(),
+  transfer: z
+    .object({
+      clientMode: z.string(),
+      upstreamMode: z.string(),
+      history: z.string(),
+      clientBytes: z.number().nullable(),
+      restoredBytes: z.number().nullable(),
+      upstreamBytes: z.number().nullable(),
+      compressedBytes: z.number().nullable(),
+    })
+    .nullish(),
   replyRules: z.array(z.string()).nullish(),
   strategy: z.string(),
   priority: z.number(),
