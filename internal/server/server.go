@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/fx"
@@ -102,18 +103,51 @@ func (srv *Server) Run() error {
 	return nil
 }
 
+// Shutdown cancels upgraded connections immediately: a single-instance
+// replacement cannot start listening until the old process exits.
 func (srv *Server) Shutdown(ctx context.Context) error {
-	if srv.lifetime != nil {
-		srv.lifetime.Shutdown(context.Cause(ctx))
-	}
+	srv.lifetime.Shutdown(nil)
 	var err error
 	if srv.server != nil {
 		err = srv.server.Shutdown(ctx)
 	}
 	if srv.lifetime != nil {
-		err = errors.Join(err, srv.lifetime.WaitDetached(ctx))
+		err = errors.Join(err, srv.lifetime.WaitHandlers(ctx), srv.lifetime.WaitDetached(ctx))
 	}
 	return err
+}
+
+// DrainAndShutdown is only for a handoff with another listener serving new traffic.
+func (srv *Server) DrainAndShutdown(ctx context.Context) error {
+	drainCtx := ctx
+	if deadline, ok := ctx.Deadline(); ok {
+		// Forced socket cancellation must leave time for accounting cleanup.
+		reserve := min(5*time.Second, max(0, time.Until(deadline)/5))
+		var cancel context.CancelFunc
+		drainCtx, cancel = context.WithDeadline(ctx, deadline.Add(-reserve))
+		defer cancel()
+	}
+	if srv.lifetime != nil {
+		srv.lifetime.BeginDrain()
+	}
+	var err error
+	if srv.server != nil {
+		err = srv.server.Shutdown(drainCtx)
+	}
+	if srv.lifetime != nil {
+		err = errors.Join(err, srv.lifetime.WaitHandlers(drainCtx), srv.lifetime.WaitDetached(drainCtx))
+		srv.lifetime.Shutdown(err)
+	}
+	if err != nil && srv.server != nil {
+		err = errors.Join(err, srv.server.Close())
+	}
+	if srv.lifetime != nil {
+		err = errors.Join(err, srv.lifetime.WaitHandlers(ctx), srv.lifetime.WaitDetached(ctx))
+	}
+	if err != nil {
+		return fmt.Errorf("server shutdown did not drain cleanly: %w", err)
+	}
+	return nil
 }
 
 func Run(opts ...fx.Option) {

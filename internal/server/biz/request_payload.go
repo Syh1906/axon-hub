@@ -297,6 +297,7 @@ func (s *RequestService) loadDebugStreamPayload(ctx context.Context, chunks []ob
 func (s *RequestPayloadService) RegisterScheduledTasks(ctx context.Context, sched *scheduler.Scheduler) error {
 	return sched.Register(ctx, scheduler.TaskSpec{
 		Name: "request-payload-expiry", Description: "清理过期的请求调试正文和续聊缓存", CronExpr: "*/1 * * * *", Timezone: "UTC",
+		PerInstance: true,
 	}, func(ctx context.Context) {
 		if err := errors.Join(s.debug.Sweep(), s.session.Sweep()); err != nil {
 			log.Warn(ctx, "Unable to expire request payloads", log.Cause(err))

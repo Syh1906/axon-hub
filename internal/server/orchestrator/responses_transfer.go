@@ -19,6 +19,9 @@ func (c *responsesContinuation) transfer() *objects.ResponsesTransfer {
 	}
 	if n := c.capture.restoredBytes; n > 0 {
 		t.RestoredBytes, t.History = new(n), "restored"
+		if c.adaptiveFull {
+			t.History = "adaptive_full"
+		}
 	} else if c.lane != nil && !c.retain && !c.lane.CacheEnabled() {
 		t.History = "disabled"
 	}

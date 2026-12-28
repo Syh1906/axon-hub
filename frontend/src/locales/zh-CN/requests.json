@@ -353,6 +353,7 @@
   "requests.diagnostics.transfer.mode.warmup": "续接预热",
   "requests.diagnostics.transfer.history.stored": "历史已缓存到本地",
   "requests.diagnostics.transfer.history.restored": "本地历史已命中",
+  "requests.diagnostics.transfer.history.adaptive_full": "上游连续拒收增量，本轮直接使用完整历史",
   "requests.diagnostics.transfer.history.native": "上游原生续聊",
   "requests.diagnostics.transfer.history.expired": "本地历史已过期",
   "requests.diagnostics.transfer.history.evicted": "缓存达到上限，历史已被移除",

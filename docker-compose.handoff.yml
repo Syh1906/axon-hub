@@ -1,0 +1,42 @@
+# Overlay for a prepared PostgreSQL installation with no pending migrations.
+# Start only the inactive service. See docs/zh/development/release.md.
+x-ready: &ready
+  test:
+    - CMD-SHELL
+    - >-
+      wget -q -T 3 -O /dev/null http://127.0.0.1:8090/health &&
+      wget -q -T 3 -O - http://127.0.0.1:8090/admin/system/status | grep -q '"isInitialized":true'
+  interval: 5s
+  timeout: 8s
+  retries: 5
+  start_period: 30s
+
+services:
+  axonhub:
+    environment:
+      AXONHUB_HANDOFF_SLOT: blue
+      AXONHUB_DB_DISABLE_AUTO_MIGRATION: 'true'
+      AXONHUB_REQUEST_PAYLOAD_DIRECTORY: /var/cache/axonhub
+    # Allow the two-minute FX shutdown deadline to report a failed drain.
+    stop_grace_period: 135s
+    healthcheck: *ready
+    volumes:
+      - ./handoff:/run/axonhub-handoff:ro
+      - ./payload-blue:/var/cache/axonhub
+
+  axonhub-green:
+    extends:
+      file: docker-compose.yml
+      service: axonhub
+    ports: !override
+      - "127.0.0.1:${AXONHUB_GREEN_PORT:-18090}:8090"
+    environment:
+      AXONHUB_HANDOFF_SLOT: green
+      AXONHUB_DB_DISABLE_AUTO_MIGRATION: 'true'
+      AXONHUB_REQUEST_PAYLOAD_DIRECTORY: /var/cache/axonhub
+    # Allow the two-minute FX shutdown deadline to report a failed drain.
+    stop_grace_period: 135s
+    healthcheck: *ready
+    volumes:
+      - ./handoff:/run/axonhub-handoff:ro
+      - ./payload-green:/var/cache/axonhub

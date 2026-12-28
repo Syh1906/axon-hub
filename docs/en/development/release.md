@@ -357,8 +357,7 @@ ops implementation, select production with the successful canary run number and
 verify the same version, digest, ops commit and inventory.
 
 Each host pulls the immutable image, checks migrations and rollback compatibility,
-and temporarily saves configuration while the old application remains online. Change
-only AXONHUB_IMAGE and recreate the application after preparation. Axon maintenance
+and temporarily saves configuration while the old application remains online. Use [Same-Host Handoff](#same-host-handoff) to preserve admitted WS turns. Single-instance deployments change only `AXONHUB_IMAGE` and recreate the application, immediately canceling open WS connections on shutdown. Axon maintenance
 updates do not create database backups, including full or selected-table exports.
 Preserve database images and volumes. After deployment verification, delete this
 upgrade's temporary configuration copies and retain only non-secret version, hash
@@ -371,3 +370,30 @@ this procedure establishes no database recovery point. The active maintenance
 repository and host records define paths, execution state and rollback limitations.
 Any private ops automation that still requires a database export is outside this
 procedure; these documentation changes do not establish that it was modified.
+
+### Same-Host Handoff
+
+The [handoff overlay](../../../docker-compose.handoff.yml) sends new connections to the replacement while the retiring instance finishes admitted turns. Blue is `axonhub` and green is `axonhub-green`. Existing sockets cannot migrate. They still accept `response.interrupt`, but the admin UI on the new process cannot interrupt the old process's requests. Allow capacity for both instances. In-memory limits, temporary files and session caches are local to each instance.
+
+**Check Whether Overlap Is Safe**
+
+- Use initialized PostgreSQL, Docker Compose 2.24.4 or newer and a proxy with graceful reloads. Verify both versions can use the current data without pending schema or data migrations. Both slots disable automatic migrations.
+- **For OAuth channels, overlap only if no credentials will refresh throughout the overlap**, including proactive and request-triggered refreshes and time for rollback. The shared task owner cannot prevent two processes from refreshing with a provider. Use exclusive maintenance if uncertain.
+- For initialization, migrations or exclusive maintenance, stop new traffic, wait for existing clients to finish, and verify both processes have exited before starting `axonhub` alone with the base configuration. Never migrate on blue while green is serving. Verify blue and point the proxy back to it before resuming traffic. Align `owner` with the running slot before the next handoff.
+- Check proxy timeouts. If set, Nginx [worker_shutdown_timeout](https://nginx.org/en/docs/ngx_core_module.html#worker_shutdown_timeout) must cover public verification and shutdown from the moment of reload. If the existing process started without `AXONHUB_HANDOFF_SLOT` or lacks draining support, its sockets can still admit new turns. Arrange for clients to stop submissions and finish their work before stopping that process. Writing the file does not enable draining retroactively.
+
+`handoff_slot` in `axonhub config preview` reflects only the process environment variable `AXONHUB_HANDOFF_SLOT`. Set it separately for each container. Putting the field in the shared `config.yml` has no effect.
+
+**Switch from Blue to Green**
+
+1. Hold the same exclusive Compose directory lock as image cleanup from before pre-pull until receipts are complete. Run `exec 9<. && flock -n 9` in that directory in one shell. Stop if it fails. Prepare `handoff/` (0755) and separate `payload-blue/` and `payload-green/` directories owned by `65532:65532` (0700). On first adoption write `blue` to `handoff/owner` using the atomic procedure in step 6. On subsequent switches verify that owner, running slot and proxy target agree.
+2. Set `AXONHUB_IMAGE` to the verified digest. Define `dc() { docker compose -f docker-compose.yml -f docker-compose.handoff.yml "$@"; }` in that shell. Include any site overrides explicitly for both services. Green extends only the base file. Compare database, environment, mounts, networks, limits and image locally with `dc config` without recording secrets. Disable PID files or keep them instance-local. Check proxy access to distinct loopback ports, blue 8090 and green 18090 (`AXONHUB_GREEN_PORT`) by default. Each container must listen on 8090 and allow probes from `127.0.0.1` through IP access controls.
+3. Start only the idle slot with `dc up -d --no-deps --wait --wait-timeout 90 axonhub-green`, never a project-wide `up`. Verify the version and commit at `/health` and `isInitialized: true` at `/admin/system/status` on the new port. An invalid slot, unreadable `/run/axonhub-handoff/owner` or owner other than `blue` or `green` prevents startup. On failure inspect the candidate's logs and permissions and follow the failure procedure below.
+4. Change only the application port, preserving WS upgrade headers. Run `nginx -t && nginx -s reload`. Verify public version, WS upgrade and forwarding on new connections. On failure follow the failure procedure below instead of steps 5 and 6.
+5. After verification run `dc stop axonhub`. A retiring handoff instance rejects new generations, finishes admitted and queued turns, then closes sockets with code 1001. The two-minute application deadline reserves up to five seconds for forced cancellation and accounting. Check `dc ps -a`, exit status and logs. Record affected requests on abnormal exit or `AxonHub shutdown failed`. Do not report a clean handoff in that case.
+6. After confirming that the old process exited, transfer shared work even after a drain timeout: `echo green > handoff/owner.next && chmod 0644 handoff/owner.next && mv -f handoff/owner.next handoff/owner`. Verify `dc exec -T axonhub-green cat /run/axonhub-handoff/owner` prints `green` and check shared work during its next cycle. Losing a valid owner at runtime suspends shared work only. If interrupted, confirm the retiring process has stopped and complete this step. Missed runs are not replayed.
+7. Verify the stopped slot's dedicated cache is unused, then clear short-lived copies in its `v1/debug/` and `v1/sessions/` directories. No process sweeps them while offline. Apply this to inactive slots after rollback or failed startup as well. Leave active and shared storage untouched. Update the inventory and record the active container, port, current and previous digests and verification results before releasing the lock with `exec 9<&-`. Reverse slot and service names next time.
+
+**Failure Before Stopping the Old Slot**: Keep the old target if startup, readiness, version checks, proxy checks or public verification fail. If the proxy changed, restore its configuration, reload gracefully and verify fresh connections reach the old slot. Even without public traffic, the candidate can refresh credentials in the background. Use `dc ps -a` to identify the candidate created or started by this attempt, run `dc stop axonhub-green` (draining any admitted turns as in step 5), then verify it has exited and `owner` still reads `blue`. Follow step 7 to clear only the inactive cache, record the failure and rollback, retain the previous verified inventory and release the lock. If the old slot already stopped, do not use this rollback procedure. First restore task ownership for the serving slot as in step 6.
+
+Abnormal exits can leave `processing` records. Promotion never cancels another process's requests by age. During exclusive maintenance, verify no requests are active and restart the sole owner. Its startup cleanup handles records older than one hour with no budget holds. Check outstanding holds separately through budget recovery.

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,6 +33,8 @@ import (
 // IndependentRequestsHeader advertises that a complete response.create without
 // a previous response ID starts an independent turn on this connection.
 const IndependentRequestsHeader = "X-Axonhub-Ws-Independent-Requests"
+
+const MaxMessageBytesHeader = "X-Codex-Websocket-Max-Message-Bytes"
 
 // 仅在双方同意时用控制帧报告推理开始，业务帧仍由 Responses 协议处理。
 const WebSocketProgressHeader = "X-Axonhub-Ws-Progress"
@@ -443,6 +446,7 @@ type pooledWebSocketConn struct {
 	firstHeaders        http.Header // delivered once, under the inFlight lease
 	billingTierAck      bool
 	independentRequests bool
+	peerMessageLimit    int64
 	key                 webSocketPoolKey
 	conn                *websocket.Conn
 	inFlight            chan struct{}
@@ -545,6 +549,7 @@ func (e *WebSocketExecutor) acquirePreparedLease(ctx context.Context, request *h
 		attempt.SetOrigin(origin)
 		if lane := shared.GetResponsesLane(ctx); lane != nil && lease.pooled != nil {
 			pc := lease.pooled
+			attempt.PeerMessageLimit.Store(pc.peerMessageLimit)
 			pc.mu.Lock()
 			registered := !pc.closed && lane.RegisterLease(origin, func(id string) bool {
 				return pc.canContinue(id, origin.Generation, time.Now(), e.idleTTL, e.maxLifetime)
@@ -687,8 +692,13 @@ func (e *WebSocketExecutor) dialPooled(ctx context.Context, request *httpclient.
 		return nil, err
 	}
 
+	limit, err := strconv.ParseInt(handshake.Get(MaxMessageBytesHeader), 10, 64)
+	if err != nil || limit < 0 {
+		limit = 0 // Optional hint: an invalid value provides no usable limit.
+	}
 	pc := &pooledWebSocketConn{
 		firstHeaders:        handshake,
+		peerMessageLimit:    limit,
 		billingTierAck:      handshake.Get(httpclient.BillingTierAckHeader) == "1",
 		independentRequests: supportsIndependentRequests(key.URL, handshake),
 		key:                 key,
@@ -1194,6 +1204,11 @@ func prepareWebSocketPayloadForLease(payload webSocketCreatePayload, lease *webS
 		return lease.poolBypass, nil
 	}
 	if lease.native {
+		if skipPrefixMatch {
+			// A reconstructed transcript starts a new root. Some compatible
+			// peers append even a full input on an existing socket.
+			return lease.independentRequest("restored_history")
+		}
 		return "native_request", nil
 	}
 	if lease.pooled.key.Slot != 0 {

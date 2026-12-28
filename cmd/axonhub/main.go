@@ -22,12 +22,12 @@ import (
 
 	"github.com/looplj/axonhub/conf"
 	"github.com/looplj/axonhub/internal/build"
-	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/metrics"
 	"github.com/looplj/axonhub/internal/server"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/server/middleware"
+	"github.com/looplj/axonhub/internal/server/scheduler"
 	"github.com/looplj/axonhub/llm/transformer/antigravity"
 )
 
@@ -62,13 +62,30 @@ func showBuildInfo() {
 type logger struct{}
 
 func (l *logger) LogEvent(event fxevent.Event) {
+	switch e := event.(type) {
+	case *fxevent.Started:
+		if e.Err != nil {
+			log.Error(context.Background(), "AxonHub startup failed", log.Cause(e.Err))
+			return
+		}
+	case *fxevent.Stopped:
+		if e.Err != nil {
+			log.Error(context.Background(), "AxonHub shutdown failed", log.Cause(e.Err))
+			return
+		}
+	}
 	log.Debug(context.Background(), "fx event", log.Any("event", event))
 }
 
 func startServer() {
+	handoff := conf.HandoffSlot() != ""
+	stopTimeout := 30 * time.Second
+	if handoff {
+		stopTimeout = 2 * time.Minute
+	}
 	server.Run(
 		fx.StartTimeout(60*time.Second),
-		fx.StopTimeout(30*time.Second),
+		fx.StopTimeout(stopTimeout),
 		fx.WithLogger(func() fxevent.Logger {
 			return &logger{}
 		}),
@@ -98,7 +115,7 @@ func startServer() {
 				},
 			})
 		}),
-		fx.Invoke(func(lc fx.Lifecycle, server *server.Server, provider *sdk.MeterProvider, ent *ent.Client, requestSvc *biz.RequestService) {
+		fx.Invoke(func(lc fx.Lifecycle, server *server.Server, provider *sdk.MeterProvider, tasks *scheduler.Scheduler, requestSvc *biz.RequestService) {
 			lc.Append(fx.Hook{
 				OnStart: func(ctx context.Context) error {
 					if provider != nil {
@@ -117,15 +134,22 @@ func startServer() {
 			})
 			lc.Append(fx.Hook{
 				OnStart: func(ctx context.Context) error {
-					// Run cleanup asynchronously with timeout to avoid blocking startup
-					go func() {
-						cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second) //nolint:gosec // intentional detached context
-						defer cancel()
-
-						if err := requestSvc.ClearStaleProcessingOnStartup(cleanupCtx); err != nil {
-							log.Warn(context.Background(), "failed to cancel stale processing records on startup", log.Cause(err))
-						}
-					}()
+					// Age alone cannot distinguish a live, unmetered request on
+					// the old instance from an abandoned request.
+					if tasks.OwnsStartupCleanup(ctx) {
+						go func() {
+							defer func() {
+								if value := recover(); value != nil {
+									log.Error(ctx, "startup cleanup panicked", log.Any("panic", value))
+								}
+							}()
+							cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+							defer cancel()
+							if err := requestSvc.ClearStaleProcessingOnStartup(cleanupCtx); err != nil {
+								log.Warn(cleanupCtx, "failed to cancel stale processing records on startup", log.Cause(err))
+							}
+						}()
+					}
 
 					go func() {
 						err := server.Run()
@@ -139,17 +163,11 @@ func startServer() {
 					return nil
 				},
 				OnStop: func(ctx context.Context) error {
-					err := server.Shutdown(ctx)
-					if err != nil {
-						log.Error(context.Background(), "server shutdown error:", log.Cause(err))
+					if handoff {
+						tasks.BeginDrain()
+						return server.DrainAndShutdown(ctx)
 					}
-
-					err = ent.Close()
-					if err != nil {
-						log.Error(context.Background(), "ent close error:", log.Cause(err))
-					}
-
-					return nil
+					return server.Shutdown(ctx)
 				},
 			})
 		}),
@@ -285,6 +303,9 @@ func configValidate() {
 
 func validateConfig(config conf.Config) []string {
 	var errors []string
+	if err := config.HandoffSlot.CheckOwner(); err != nil {
+		errors = append(errors, err.Error())
+	}
 
 	if config.APIServer.Port <= 0 || config.APIServer.Port > 65535 {
 		errors = append(errors, "server.port must be between 1 and 65535")

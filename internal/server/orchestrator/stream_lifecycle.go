@@ -174,7 +174,9 @@ func (s *streamLifecycle) downstreamEnded(cause error) {
 		return
 	}
 	s.canceled = true
-	if !errors.Is(cause, context.DeadlineExceeded) || s.deadlineCancel == nil {
+	// A drain deadline can precede the independent request deadline by
+	// minutes. It must also interrupt a dial with no attached source yet.
+	if shutdown || !errors.Is(cause, context.DeadlineExceeded) || s.deadlineCancel == nil {
 		s.cancel(normalizeCancelCause(cause))
 	}
 	attempt := s.attempt

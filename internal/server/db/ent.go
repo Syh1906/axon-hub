@@ -164,6 +164,11 @@ func driverName(dialectName string) (string, error) {
 	}
 }
 
+func (cfg Config) IsPostgres() bool {
+	ed, err := entDialect(cfg.Dialect)
+	return err == nil && ed == dialect.Postgres
+}
+
 func entDialect(dialectName string) (string, error) {
 	switch dialectName {
 	case "postgres", "pgx", "postgresdb", "pg", "postgresql":

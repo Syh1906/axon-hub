@@ -353,6 +353,7 @@
   "requests.diagnostics.transfer.mode.warmup": "Continued from warm-up",
   "requests.diagnostics.transfer.history.stored": "History cached locally",
   "requests.diagnostics.transfer.history.restored": "Local history restored",
+  "requests.diagnostics.transfer.history.adaptive_full": "Full history selected after repeated upstream continuation refusals",
   "requests.diagnostics.transfer.history.native": "Upstream continuation",
   "requests.diagnostics.transfer.history.expired": "Local history expired",
   "requests.diagnostics.transfer.history.evicted": "Local history evicted at the cache limit",

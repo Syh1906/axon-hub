@@ -8,21 +8,25 @@ import (
 
 type contextKey struct{}
 
-// Manager owns cancellation that is independent from net/http connection
-// lifetime. It is attached to request contexts by the server and canceled
-// before HTTP shutdown starts.
+// Manager separates graceful admission shutdown from forced cancellation,
+// including upgraded handlers that net/http no longer tracks.
 type Manager struct {
-	ctx      context.Context
-	cancel   context.CancelCauseFunc
-	once     sync.Once
-	mu       sync.Mutex
-	detached int
-	idle     chan struct{}
+	ctx          context.Context
+	cancel       context.CancelCauseFunc
+	drain        context.Context
+	beginDrain   context.CancelFunc
+	once         sync.Once
+	mu           sync.Mutex
+	handlers     int
+	handlersIdle chan struct{}
+	detached     int
+	idle         chan struct{}
 }
 
 func New() *Manager {
 	ctx, cancel := context.WithCancelCause(context.Background())
-	return &Manager{ctx: ctx, cancel: cancel}
+	drain, beginDrain := context.WithCancel(context.Background())
+	return &Manager{ctx: ctx, cancel: cancel, drain: drain, beginDrain: beginDrain}
 }
 
 func (m *Manager) Context() context.Context {
@@ -41,6 +45,47 @@ func FromContext(ctx context.Context) *Manager {
 	return manager
 }
 
+// DrainContext ends when admission stops, before execution is canceled.
+func (m *Manager) DrainContext() context.Context {
+	return m.drain
+}
+
+func (m *Manager) BeginDrain() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.beginDrain()
+}
+
+// TrackHandler registers a hijacking handler before it can escape net/http's
+// shutdown wait. A nil release means admission has already closed.
+func (m *Manager) TrackHandler() func() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.drain.Err() != nil {
+		return nil
+	}
+	if m.handlers == 0 {
+		m.handlersIdle = make(chan struct{})
+	}
+	m.handlers++
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.handlers--
+		if m.handlers == 0 {
+			close(m.handlersIdle)
+		}
+	}
+}
+
+// WaitHandlers is called after BeginDrain seals the registration set.
+func (m *Manager) WaitHandlers(ctx context.Context) error {
+	m.mu.Lock()
+	idle := m.handlersIdle
+	m.mu.Unlock()
+	return waitIdle(ctx, idle)
+}
+
 func (m *Manager) Shutdown(cause error) {
 	if m == nil {
 		return
@@ -51,6 +96,7 @@ func (m *Manager) Shutdown(cause error) {
 	m.once.Do(func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		m.beginDrain()
 		m.cancel(cause)
 	})
 }
@@ -81,8 +127,17 @@ func (m *Manager) WaitDetached(ctx context.Context) error {
 	m.mu.Lock()
 	idle := m.idle
 	m.mu.Unlock()
+	return waitIdle(ctx, idle)
+}
+
+func waitIdle(ctx context.Context, idle <-chan struct{}) error {
 	if idle == nil {
 		return nil
+	}
+	select {
+	case <-idle:
+		return nil
+	default:
 	}
 	select {
 	case <-idle:

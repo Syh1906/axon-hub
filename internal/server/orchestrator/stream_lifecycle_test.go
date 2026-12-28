@@ -335,6 +335,29 @@ func TestCanceledLifecycleDrainsBufferedTerminalAfterClosingSource(t *testing.T)
 	}
 }
 
+func TestShutdownDeadlineCancelsExecutionBeforeHeaders(t *testing.T) {
+	manager := lifecycle.New()
+	parent, cancel := context.WithTimeout(manager.Attach(t.Context()), time.Minute)
+	defer cancel()
+	owner, execution := newStreamLifecycle(parent)
+	defer owner.Close()
+
+	manager.BeginDrain()
+	if execution.Err() != nil {
+		t.Fatal("graceful drain canceled a running attempt")
+	}
+	cause := errors.Join(context.DeadlineExceeded, errors.New("drain expired"))
+	manager.Shutdown(cause)
+	select {
+	case <-execution.Done():
+		if context.Cause(execution) != cause || parent.Err() != nil {
+			t.Fatalf("wrong cancellation: execution=%v parent=%v", context.Cause(execution), parent.Err())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("still waiting for the request deadline after forced shutdown")
+	}
+}
+
 func TestShutdownAbortsAcknowledgedTailAfterDisconnect(t *testing.T) {
 	manager := lifecycle.New()
 	downstream, cancel := context.WithCancel(manager.Attach(t.Context()))

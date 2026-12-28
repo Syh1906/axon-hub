@@ -66,6 +66,19 @@ func TestRestoredCiphertextCannotFallbackToAnotherHTTPEndpoint(t *testing.T) {
 	_, err = wsOut.CustomizeExecutor(httpclient.NewHttpClient()).Do(ctx, raw)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, posts.Load())
+
+	// A proactive full turn observes the same cooldown, but must never
+	// turn a matching input prefix back into the rejected ID.
+	candidate.continuationUpstreamRef = biz.ResponsesUpstreamRef(raw.URL, raw.Headers)
+	state.ResponsesContinuation.adaptiveFull = true
+	state.ResponsesContinuation.previous = "old"
+	require.NoError(t, p.configureWebSocket(ctx, raw, exec))
+	require.True(t, raw.ResponsesWebSocket.SkipPrefixMatch)
+	require.Equal(t, "websocket_temporarily_unavailable", raw.ResponsesWebSocket.HTTPReason)
+	_, err = wsOut.CustomizeExecutor(httpclient.NewHttpClient()).Do(ctx, raw)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, gets.Load())
+	require.EqualValues(t, 2, posts.Load())
 }
 
 func TestDisabledResponsesHTTPCannotBeUsedByUnverifiedWebSocket(t *testing.T) {

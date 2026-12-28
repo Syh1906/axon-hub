@@ -60,6 +60,16 @@ func serveResponsesWebSocket(
 		return
 	}
 
+	manager := lifecycle.FromContext(c.Request.Context())
+	if manager != nil {
+		release := manager.TrackHandler()
+		if release == nil {
+			JSONError(c, http.StatusServiceUnavailable, errors.New("server is draining"))
+			return
+		}
+		defer release()
+	}
+
 	ctx, cancelSession := context.WithCancel(responses.WithTransportSession(shared.WithResponsesWebSocket(c.Request.Context())))
 	defer cancelSession()
 	if _, ok := shared.GetSessionID(ctx); !ok {
@@ -76,7 +86,7 @@ func serveResponsesWebSocket(
 	responseHeaders.Set(responses.IndependentRequestsHeader, "1")
 	// Codex compares the whole serialized message before fragmenting it.
 	// Advertise the JSON admission limit, not the larger raw read buffer.
-	responseHeaders.Set("X-Codex-Websocket-Max-Message-Bytes", strconv.Itoa(min(responsesWebSocketMaxMessageSize, httpclient.MaxRequestBodySize())))
+	responseHeaders.Set(responses.MaxMessageBytesHeader, strconv.Itoa(min(responsesWebSocketMaxMessageSize, httpclient.MaxRequestBodySize())))
 	if c.Request.Header.Get(responses.WebSocketProgressHeader) == "1" {
 		responseHeaders.Set(responses.WebSocketProgressHeader, "1")
 	}
@@ -90,7 +100,7 @@ func serveResponsesWebSocket(
 		return
 	}
 	defer conn.Close()
-	if manager := lifecycle.FromContext(ctx); manager != nil {
+	if manager != nil {
 		// Upgraded sockets outlive http.Server.Shutdown. Wake the handler so
 		// it can join active turns and retire every upstream lane.
 		stop := context.AfterFunc(manager.Context(), func() {
@@ -111,11 +121,27 @@ func serveResponsesWebSocket(
 	})
 
 	pingDone := make(chan struct{})
-	defer close(pingDone)
-	go runResponsesWebSocketPings(ctx, conn, pingDone, cache)
+	var pings sync.WaitGroup
+	pings.Go(func() { runResponsesWebSocketPings(ctx, conn, pingDone, cache) })
+	defer func() {
+		close(pingDone)
+		pings.Wait()
+	}()
 
 	dispatcher := newResponsesWebSocketDispatcher(ctx, cancelSession, conn, writer, c.Request, requestTimeout, process, transformError, cache)
 	defer dispatcher.wait()
+	if manager != nil {
+		drainDone := make(chan struct{})
+		stop := context.AfterFunc(manager.DrainContext(), func() {
+			defer close(drainDone)
+			dispatcher.beginDrain()
+		})
+		defer func() {
+			if !stop() {
+				<-drainDone
+			}
+		}()
+	}
 	for {
 		messageType, reader, readErr := conn.NextReader()
 		var message []byte
@@ -186,7 +212,20 @@ func serveResponsesWebSocket(
 			}
 			continue
 		}
+		dispatcher.drainMu.Lock()
+		if dispatcher.draining || manager != nil && manager.DrainContext().Err() != nil {
+			dispatcher.drainMu.Unlock()
+			lease.Release()
+			if err := writeResponsesWebSocketError(writer, &httpclient.Error{
+				StatusCode: http.StatusServiceUnavailable,
+				Body:       []byte(`{"error":{"type":"server_error","code":"server_draining","message":"Server is draining. This request was not accepted."}}`),
+			}, streamID); err != nil {
+				return
+			}
+			continue
+		}
 		if !dispatcher.reserve(len(message)) {
+			dispatcher.drainMu.Unlock()
 			dispatcher.rejectQueued(lane, frame)
 			lease.Release()
 			if err := writeResponsesWebSocketError(writer, responsesWebSocketQueueLimitError(), streamID); err != nil {
@@ -196,6 +235,7 @@ func serveResponsesWebSocket(
 		}
 
 		dispatcher.dispatch(lane, frame)
+		dispatcher.drainMu.Unlock()
 	}
 }
 
@@ -266,6 +306,9 @@ type responsesWebSocketDispatcher struct {
 	namedStreams   int
 	wg             sync.WaitGroup
 	closeOnce      sync.Once
+	// Serializes create admission with draining; pending includes active and queued turns.
+	drainMu        sync.Mutex
+	draining       bool
 	responsesMu    sync.Mutex
 	responses      map[string]*responsesWebSocketResponse
 	lastResponse   map[string]string
@@ -303,6 +346,35 @@ func newResponsesWebSocketDispatcher(
 		retainedBudget: shared.NewConnectionBudget(64<<20, cache.adjust, cache.expire),
 		cache:          cache,
 	}
+}
+
+func (d *responsesWebSocketDispatcher) beginDrain() {
+	d.drainMu.Lock()
+	d.draining = true
+	idle := len(d.pending) == 0
+	d.drainMu.Unlock()
+	if idle {
+		d.closeDrained()
+	}
+}
+
+func (d *responsesWebSocketDispatcher) finishTurn() {
+	d.drainMu.Lock()
+	idle := d.draining && len(d.pending) == 0
+	d.drainMu.Unlock()
+	if idle {
+		d.closeDrained()
+	}
+}
+
+func (d *responsesWebSocketDispatcher) closeDrained() {
+	d.closeOnce.Do(func() {
+		d.cancel()
+		if err := d.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, "server draining"), time.Now().Add(time.Second)); err != nil {
+			log.Debug(d.ctx, "Failed to send drained WebSocket close", log.Cause(err))
+		}
+		_ = d.conn.Close()
+	})
 }
 
 func (d *responsesWebSocketDispatcher) reserve(size int) bool {
@@ -381,6 +453,7 @@ func (d *responsesWebSocketDispatcher) dispatch(lane *responsesWebSocketLane, fr
 	done := make(chan struct{})
 	lane.tail = done
 	d.wg.Go(func() {
+		defer d.finishTurn()
 		// The next turn may need this turn's capacity as soon as it wakes.
 		defer close(done)
 		defer d.cache.unpin(lane)
@@ -939,7 +1012,7 @@ func responseWebSocketRequestHeaders(headers http.Header) http.Header {
 		}
 	}
 	result.Del(responses.IndependentRequestsHeader)
-	result.Del("X-Codex-Websocket-Max-Message-Bytes")
+	result.Del(responses.MaxMessageBytesHeader)
 	result.Del(responses.WebSocketProgressHeader)
 	result.Del("Content-Encoding")
 	result.Del("Content-Length")

@@ -69,6 +69,7 @@ type PromptService struct {
 func (svc *PromptService) RegisterScheduledTasks(ctx context.Context, s *scheduler.Scheduler) error {
 	return s.Register(ctx, scheduler.TaskSpec{
 		Name:        "prompt-cache",
+		PerInstance: true,
 		Description: "Refresh prompt cache every minute",
 		CronExpr:    "*/1 * * * *",
 		Timezone:    "UTC",

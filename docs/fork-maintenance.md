@@ -1,5 +1,10 @@
 # Fork 维护台账
 
+## Responses WS 连续拒收与发版交接（未发布）
+
+- [续聊](zh/guides/codex-integration.md#websocket-与-http-回退)：保留按已交付响应隔离的 4／8／16 轮全量间隔。同步上游时用[多流用例](../internal/server/api/responses_adaptive_test.go)核对实际发帧、工具历史、独立流与单次结算。HTTP 入口不参与退避。
+- [发版交接](zh/development/release.md#同机双实例交接)：保留升级前登记、已接纳轮次排空和超时强制取消的先后关系。核对[交接配置](../docker-compose.handoff.yml)的独立端口、缓存目录、共享任务归属和迁移禁用条件。新旧实例不能迁移已建立的物理连接。
+
 ## rc1-fork.63 Responses WS 续聊拒收与断连诊断（2026-12-28）
 
 [精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.63)从提交 [`a387ce9b`](https://github.com/Syh1906/axon-hub/commit/a387ce9b25567016f0d73f5f5c62b6e954ce2b20) 发布。[首次分支测试](https://github.com/Syh1906/axon-hub/actions/runs/52287964012)发现下游截止先于上游计时器时首次失败记录漏记执行风险，双站用例也在执行记录完成前读取上传信息。修订后同一发布提交的[测试](https://github.com/Syh1906/axon-hub/actions/runs/52290543240)、[构建](https://github.com/Syh1906/axon-hub/actions/runs/52290543513)、[静态检查](https://github.com/Syh1906/axon-hub/actions/runs/52290543425)和 [Go 漏洞检查](https://github.com/Syh1906/axon-hub/actions/runs/52290543448)均通过。

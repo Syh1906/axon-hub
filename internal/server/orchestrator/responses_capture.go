@@ -9,6 +9,7 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
+	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
 	"github.com/looplj/axonhub/llm/streams"
@@ -213,12 +214,16 @@ func (c *responsesContinuation) remember(ctx context.Context, body []byte) {
 		return
 	}
 	origin := shared.ResponsesOrigin{}
-	if attempt := shared.GetResponsesAttempt(ctx); attempt != nil {
+	attempt := shared.GetResponsesAttempt(ctx)
+	if attempt != nil {
 		origin = attempt.Origin()
 	}
 	if lane := shared.GetResponsesLane(ctx); lane != nil {
 		c.lane = lane
 		record := shared.ResponsesRecord{ID: id, Origin: origin, PendingVideo: c.capture.pendingVideo || responses.PendingClientVideo(body)}
+		if origin.Generation != 0 {
+			record.PeerMessageLimit = attempt.PeerMessageLimit.Load()
+		}
 		if c.retain && !c.capture.overflow && !c.capture.metadataOnly {
 			retained := c.capture.retained == 0 || c.capture.retained == len(body)
 			if c.capture.retained == len(body) {
@@ -236,9 +241,40 @@ func (c *responsesContinuation) remember(ctx context.Context, body []byte) {
 				c.capture.sharedOutput = response.Output
 			}
 		}
+		if record.Snapshot != nil && origin.Generation != 0 && c.owner != nil && c.previous == c.owner.ID && c.owner.Origin.SameEndpoint(origin) {
+			// Only the accepted WS terminal advances the schedule. A native
+			// success, independent input or new identity starts at zero.
+			switch {
+			case c.recoveryOrigin != nil:
+				record.RecoveredRefusals = min(c.owner.RecoveredRefusals+1, 4)
+				if record.RecoveredRefusals >= 2 {
+					// Skip 4, 8, then at most 16 real turns between probes.
+					record.FullTurnsLeft = 1 << record.RecoveredRefusals
+				}
+			case c.complete:
+				// A locally restored turn after a socket loss is not evidence
+				// of delta success, even when the probe was already due.
+				record.RecoveredRefusals = c.owner.RecoveredRefusals
+				if c.owner.FullTurnsLeft > 0 {
+					record.FullTurnsLeft = c.owner.FullTurnsLeft - 1
+				}
+			}
+		}
 		reserved := c.retentionBytes + c.capture.retained
 		c.retentionBytes, c.capture.retained = 0, 0
 		reason := lane.RememberReserved(record, reserved, c.capture.reason)
+		// Transfer.History already describes how this turn was sent. A
+		// separate observation explains whether the next one can recover.
+		if c.adaptiveFull || c.recoveryOrigin != nil || c.owner != nil && c.owner.RecoveredRefusals > 0 {
+			var fullTurnsLeft int
+			if reason == "stored" {
+				fullTurnsLeft = int(record.FullTurnsLeft)
+			}
+			log.Info(ctx, "Responses WS continuation committed",
+				log.Int("channel_id", origin.ChannelID), log.String("history", reason),
+				log.Bool("recovered", c.recoveryOrigin != nil), log.Bool("adaptive_full", c.adaptiveFull),
+				log.Int("full_turns_left", fullTurnsLeft))
+		}
 		if observe := c.capture.observeHistory; observe != nil && reason != "" {
 			observe(reason)
 		}

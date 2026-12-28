@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -24,11 +25,13 @@ import (
 	"github.com/looplj/axonhub/internal/server/datatransfer"
 	"github.com/looplj/axonhub/internal/server/db"
 	"github.com/looplj/axonhub/internal/server/gc"
+	"github.com/looplj/axonhub/internal/server/scheduler"
 )
 
 type Config struct {
 	fx.Out `yaml:"-" json:"-"`
 
+	HandoffSlot      scheduler.HandoffSlot    `conf:"-" yaml:"handoff_slot,omitempty" json:"handoff_slot,omitempty"`
 	DB               db.Config                `conf:"db" yaml:"db" json:"db"`
 	Log              log.Config               `conf:"log" yaml:"log" json:"log"`
 	APIServer        server.Config            `conf:"server" yaml:"server" json:"server"`
@@ -55,6 +58,11 @@ type providerQuotaConfig struct {
 // a fresh Viper instance so transient overrides never leak across reloads.
 type Loader struct {
 	configFile string
+}
+
+// The Fx stop deadline must be chosen before the loader is constructed.
+func HandoffSlot() scheduler.HandoffSlot {
+	return scheduler.HandoffSlot(os.Getenv("AXONHUB_HANDOFF_SLOT"))
 }
 
 // NewLoader reads the initial configuration and records the selected config
@@ -153,6 +161,14 @@ func unmarshal(v *viper.Viper) (Config, error) {
 		dc.TagName = "conf"
 	}); err != nil {
 		return Config{}, fmt.Errorf("failed to unmarshal config: %w", err)
+	}
+
+	config.HandoffSlot = HandoffSlot()
+	if err := config.HandoffSlot.Validate(); err != nil {
+		return Config{}, err
+	}
+	if config.HandoffSlot != "" && (!config.DB.IsPostgres() || !config.DB.DisableAutoMigration) {
+		return Config{}, errors.New("handoff requires PostgreSQL with db.disable_auto_migration enabled")
 	}
 
 	config.APIServer.Safeguards.ClassifierModel = strings.TrimSpace(config.APIServer.Safeguards.ClassifierModel)

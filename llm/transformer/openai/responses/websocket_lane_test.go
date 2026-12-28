@@ -12,6 +12,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestNativeReplayOnlyReusesIndependentWebSocket(t *testing.T) {
+	lease := &webSocketLease{native: true, reused: true, pooled: &pooledWebSocketConn{}}
+	payload := webSocketCreatePayload{"input": json.RawMessage(`[{"role":"user","content":"history"}]`)}
+	_, err := prepareWebSocketPayloadForLease(payload, lease, true)
+	require.ErrorIs(t, err, errWebSocketReconnectRequired)
+	lease.pooled.independentRequests = true
+	_, err = prepareWebSocketPayloadForLease(payload, lease, true)
+	require.NoError(t, err)
+	require.NotContains(t, payload, "previous_response_id")
+	require.JSONEq(t, `[{"role":"user","content":"history"}]`, string(payload["input"]))
+}
+
 func TestResponsesDisconnectReleasesOwnedLeases(t *testing.T) {
 	// Given
 	handshakes := make(chan http.Header, 2)

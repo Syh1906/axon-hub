@@ -132,7 +132,11 @@ func (s *ConsumptionService) RegisterScheduledTasks(ctx context.Context, schedul
 	}); err != nil {
 		return err
 	}
-	if err := schedulerService.Register(ctx, scheduler.TaskSpec{Name: "consumption-date-summaries", Description: "按需回填用量日期汇总", FixRate: 250 * time.Millisecond}, func(ctx context.Context) {
+	// Only the serving process sees viewer demand. Database leases still
+	// serialize individual dates during a handoff.
+	if err := schedulerService.Register(ctx, scheduler.TaskSpec{
+		Name: "consumption-date-summaries", Description: "按需回填用量日期汇总", FixRate: 250 * time.Millisecond, PerInstance: true,
+	}, func(ctx context.Context) {
 		if err := s.fillRequestedConsumptionSnapshots(ctx); err != nil {
 			log.Warn(ctx, "fill consumption snapshot", log.Cause(err))
 		}

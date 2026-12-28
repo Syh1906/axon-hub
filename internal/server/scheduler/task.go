@@ -28,6 +28,7 @@ type TaskSpec struct {
 	CronExpr    string        // cron expression, e.g. "0 2 * * *"; used when FixRate == 0
 	FixRate     time.Duration // fixed-rate interval; used when CronExpr is empty
 	Timezone    string        // IANA timezone name; empty defaults to UTC (cron only)
+	PerInstance bool          // driven by process-local state, including viewer demand
 }
 
 // TaskInfo represents the current runtime state of a task.

@@ -83,6 +83,7 @@ func NewDataStorageService(params DataStorageServiceParams) *DataStorageService 
 func (s *DataStorageService) RegisterScheduledTasks(ctx context.Context, sched *scheduler.Scheduler) error {
 	return sched.Register(ctx, scheduler.TaskSpec{
 		Name:        "datastorage-fs-reload",
+		PerInstance: true,
 		Description: "Refresh data storage filesystem cache every minute",
 		CronExpr:    "*/1 * * * *",
 		Timezone:    "UTC",

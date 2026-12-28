@@ -54,6 +54,12 @@ type ResponsesRecord struct {
 	Origin       ResponsesOrigin
 	Snapshot     *ResponsesSnapshot
 	PendingVideo bool
+
+	// Keep the backoff on the delivered parent, never on a channel or a
+	// physical upstream socket: recovery replaces that socket.
+	RecoveredRefusals uint8
+	FullTurnsLeft     uint8
+	PeerMessageLimit  int64
 }
 
 type ResponsesLane struct {

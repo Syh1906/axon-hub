@@ -256,12 +256,16 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 		_, policy.HandshakeTimeout = service.WebSocketDecision(key)
 		return nil
 	}
-	if c := p.state.ResponsesContinuation; c != nil && c.recoveryOrigin != nil {
+	c := p.state.ResponsesContinuation
+	if c != nil && c.recoveryOrigin != nil {
 		policy.SkipPrefixMatch = true
 		policy.VerifiedHTTP, policy.NativeOnly = httpClient, true
 		_, policy.HandshakeTimeout = service.WebSocketDecision(key)
 		return p.configureRestoredFallback(raw, *c.recoveryOrigin)
 	}
+	// Proactive expansion starts an independent request, not a retry
+	// of a rejected delta. Keep normal endpoint and cooldown decisions.
+	policy.SkipPrefixMatch = !httpClient && c != nil && c.complete && c.previous != ""
 	if httpClient {
 		switch mode {
 		case objects.ResponsesTransportPreferWS:
@@ -301,7 +305,6 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 			}
 		}
 	}
-	c := p.state.ResponsesContinuation
 	if c != nil && !c.complete && c.owner != nil && c.owner.Snapshot != nil && c.lane != nil &&
 		c.owner.ID == c.previous && gjson.GetBytes(raw.Body, "previous_response_id").String() == c.previous {
 		if attempt := shared.GetResponsesAttempt(ctx); attempt != nil && c.owner.Origin == attempt.Origin() {

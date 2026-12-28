@@ -377,6 +377,12 @@ Check the channel process in request details for two executions of one request. 
 
 In the copied diagnostics, the first execution shows `delta` / `upstream_missing` with decision `continuation_recovery`. Successful recovery shows `full` / `restored`. To investigate upstream history loss, compare rejected deltas as a share of all deltas by channel and prior input token range. Include both executions in latency measurements. Adjust retention and capacity for frequent local expiry or eviction based on idle times and available memory. A larger local cache cannot prevent upstream history loss.
 
+When both sides use WS, two consecutive explicit delta refusals followed by successful full recovery each time make AxonHub prefer full history for the next four turns. Request details show “Full history selected after repeated upstream continuation refusals”. Copied diagnostics show `adaptive_full` in `execution.transfer.history`.
+
+The fifth turn tries a delta with the real request, not a separate probe. A successful delta restores normal operation. Each further refusal followed by successful recovery increases the interval to eight and then sixteen full turns, capped at sixteen. If the snapshot is incomplete or full history is estimated to exceed the peer's advertised message limit, AxonHub still prefers a delta on an available original connection.
+
+The interval follows the last response on the same client connection, stream and upstream identity. A successful full restoration after losing the upstream socket counts as a full turn. `verified` confirms WS generation. To verify incremental continuation, check that the execution completed using `delta`.
+
 Open **Admin → Request Handling → Forwarding → Responses WebSocket**. Each change saves only the selected setting. The instance checks for updates on incoming requests and keepalives. Existing connections reset their timers when the instance reads a new interval.
 
 - **Local conversation cache** is on by default. For example, upload an image, then send just the tool result and the previous response ID. For a stateless Responses HTTP channel, the gateway restores the image and tool call, removes the ID and sends full input. Turning off caching leaves WS and live native continuation available. If restoration is required but unavailable, resend full input without the ID.

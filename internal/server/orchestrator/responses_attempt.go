@@ -39,6 +39,7 @@ type responsesContinuation struct {
 	lane                 *shared.ResponsesLane
 	firstOrigin          *shared.ResponsesOrigin
 	recoveryOrigin       *shared.ResponsesOrigin
+	adaptiveFull         bool
 	owner                *shared.ResponsesRecord
 	capture              *responsesCompletion
 }
@@ -70,6 +71,7 @@ func prepareResponsesAttemptBodyWithRequest(ctx context.Context, p *PersistentOu
 	c.releaseRetention()
 	c.snapshotBody = nil
 	c.pageAdapted = false
+	c.adaptiveFull = false
 	c.parent = nil
 	c.replaceInputAtCommit = false
 	c.lane = shared.GetResponsesLane(ctx)
@@ -91,6 +93,15 @@ func prepareResponsesAttemptBodyWithRequest(ctx context.Context, p *PersistentOu
 			target.origin.Format == string(llm.APIFormatOpenAIResponseWebSocket) &&
 			originMatches(c.owner.Origin, target.origin) && (c.lane != nil && c.lane.CanContinue(*c.owner) ||
 			c.lane == nil && c.owner.Origin.Generation != 0)
+		if nativeContinuation && c.lane != nil && c.owner.FullTurnsLeft > 0 && c.owner.Snapshot != nil && c.lane.CacheEnabled() {
+			// Snapshot size includes item bookkeeping. Use that conservative
+			// estimate before allocating the transcript, not a fixed peer cap.
+			limit := c.owner.PeerMessageLimit
+			if limit == 0 || int64(c.owner.Snapshot.Size()+len(body)) <= limit {
+				c.adaptiveFull = true
+				nativeContinuation = false
+			}
+		}
 		if !nativeContinuation && c.lane == nil && c.owner != nil && c.owner.Snapshot == nil && c.owner.Origin.Generation != 0 {
 			if err := c.loadHTTPSnapshot(ctx); err != nil {
 				return nil, err
@@ -362,14 +373,6 @@ func prepareResponsesAttempt(ctx context.Context, p *PersistentOutboundTransform
 			c.parent = c.owner.Snapshot
 		}
 	}
-	if lane != nil && c.complete && c.owner != nil && c.owner.Snapshot != nil {
-		// Candidate selection already enforced model/project/key permissions.
-		// Only the verified, fully expanded request can release the old key binding.
-		candidate.continuationStrict = request.ResponsesMedia.Feature() != ""
-		if credentialChanged {
-			lane.RetireLeases()
-		}
-	}
 	if attempt := shared.GetResponsesAttempt(ctx); attempt != nil {
 		attempt.SetOrigin(origin)
 	}
@@ -387,6 +390,14 @@ func prepareResponsesAttempt(ctx context.Context, p *PersistentOutboundTransform
 	cloned.Messages = append(parsed.Messages, request.Messages...)
 	cloned.ProviderExtensions = parsed.ProviderExtensions
 	cloned.ResponsesMedia = parsed.ResponsesMedia
+	if lane != nil {
+		// Restored history can itself contain account-bound media even
+		// when this turn only adds text.
+		candidate.continuationStrict = request.ResponsesMedia.Feature() != "" || cloned.ResponsesMedia.Feature() != ""
+		if credentialChanged {
+			lane.RetireLeases()
+		}
+	}
 	applyRecoveredReasoning(&cloned, parsed)
 	return &cloned, nil
 }
@@ -428,10 +439,15 @@ func verifyResponsesAttempt(p *PersistentOutboundTransformer) pipeline.Middlewar
 		if model := gjson.GetBytes(request.Body, "model").String(); model != "" {
 			origin.Model = model
 		}
-		if c.recoveryOrigin != nil {
+		if c.adaptiveFull || c.recoveryOrigin != nil {
 			// Recheck the actual destination after plugin and channel overrides.
-			if !c.recoveryOrigin.SameEndpoint(origin) {
+			if c.recoveryOrigin != nil && !c.recoveryOrigin.SameEndpoint(origin) {
 				return nil, shared.ResponsesRecoveryError()
+			}
+			if c.adaptiveFull && !c.owner.Origin.SameEndpoint(origin) {
+				// An ordinary origin change also requires full history, but
+				// must not inherit the previous endpoint's refusal streak.
+				c.adaptiveFull = false
 			}
 			if id := gjson.GetBytes(request.Body, "previous_response_id"); id.Exists() {
 				if id.Type != gjson.Null && (id.Type != gjson.String || id.Str != "") {

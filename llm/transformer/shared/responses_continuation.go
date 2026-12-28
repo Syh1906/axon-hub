@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
@@ -79,9 +80,11 @@ func (o ResponsesOrigin) SameEndpoint(other ResponsesOrigin) bool {
 }
 
 type ResponsesAttempt struct {
-	historyConflict bool
-	mu              sync.Mutex
-	origin          ResponsesOrigin
+	// Negotiated per socket, not part of the upstream identity.
+	PeerMessageLimit atomic.Int64
+	historyConflict  bool
+	mu               sync.Mutex
+	origin           ResponsesOrigin
 }
 
 func (a *ResponsesAttempt) Origin() ResponsesOrigin {

@@ -15,6 +15,10 @@ type Scheduler struct {
 	executor executors.ScheduledExecutor
 	tasks    map[string]*task
 	mu       sync.RWMutex
+	handoff  handoffSlot
+	draining bool
+	running  int
+	idle     chan struct{}
 }
 
 func New(exec executors.ScheduledExecutor) *Scheduler {
@@ -29,6 +33,10 @@ func New(exec executors.ScheduledExecutor) *Scheduler {
 func (s *Scheduler) Register(ctx context.Context, spec TaskSpec, fn func(ctx context.Context)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.draining {
+		return fmt.Errorf("scheduler is draining")
+	}
 
 	if _, exists := s.tasks[spec.Name]; exists {
 		return fmt.Errorf("task %q already registered", spec.Name)
@@ -62,6 +70,10 @@ func (s *Scheduler) Register(ctx context.Context, spec TaskSpec, fn func(ctx con
 func (s *Scheduler) Reschedule(ctx context.Context, name string, newSpec TaskSpec) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.draining {
+		return fmt.Errorf("scheduler is draining")
+	}
 
 	t, exists := s.tasks[name]
 	if !exists {
@@ -130,21 +142,72 @@ func (s *Scheduler) List() []TaskInfo {
 	return result
 }
 
-// Shutdown cancels all running tasks. The executor is not shut down — the
-// caller (fx lifecycle) owns that.
-func (s *Scheduler) Shutdown(_ context.Context) {
+// BeginDrain rejects callbacks that have not yet entered, including callbacks
+// already queued in the executor. Running callbacks keep their own contexts.
+func (s *Scheduler) BeginDrain() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	for _, t := range s.tasks {
-		if t.cancelFunc != nil {
-			t.cancelFunc()
+	if !s.draining {
+		s.draining = true
+		if s.running > 0 {
+			s.idle = make(chan struct{})
 		}
 	}
 }
 
+// Shutdown stops timers and, during a handoff, waits for entered callbacks before
+// their database and executor dependencies can close. Single-instance shutdown
+// retains its fast return. The caller still owns the executor.
+func (s *Scheduler) Shutdown(ctx context.Context) error {
+	s.BeginDrain()
+	s.mu.Lock()
+	for _, t := range s.tasks {
+		if t.cancelFunc != nil {
+			t.cancelFunc()
+			t.cancelFunc = nil
+		}
+	}
+	idle := s.idle
+	wait := s.handoff.name != "" && s.running > 0
+	s.mu.Unlock()
+	if !wait {
+		return nil
+	}
+	select {
+	case <-idle:
+		return nil
+	default:
+	}
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("scheduler shutdown: waiting for running tasks: %w", ctx.Err())
+	}
+}
+
 func (s *Scheduler) schedule(ctx context.Context, t *task) error {
+	// Reschedule replaces spec while callbacks from the old timer can still run.
+	name, perInstance := t.spec.Name, t.spec.PerInstance
 	wrapped := func(ctx context.Context) {
+		s.mu.Lock()
+		if s.draining {
+			s.mu.Unlock()
+			return
+		}
+		s.running++
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.running--
+			if s.running == 0 && s.idle != nil {
+				close(s.idle)
+			}
+		}()
+		if !perInstance && !s.handoff.ownsTasks(ctx) {
+			return
+		}
 		t.mu.Lock()
 		t.lastRunAt = time.Now()
 		t.lastError = ""
@@ -157,7 +220,7 @@ func (s *Scheduler) schedule(ctx context.Context, t *task) error {
 					t.lastError = fmt.Sprintf("panic: %v", r)
 					t.mu.Unlock()
 					log.Error(ctx, "scheduler: task panicked",
-						log.String("name", t.spec.Name),
+						log.String("name", name),
 						log.Any("panic", r),
 					)
 				}
