@@ -1,3 +1,10 @@
+## [v1.0.0-rc1-fork.63] - 2026-12-28
+
+- [Responses WebSocket 续聊](docs/zh/guides/codex-integration.md#websocket-与-http-回退)支持在首帧以 409 明确拒收增量时恢复一次。串联网关不会仅凭 HTTP 错误码重发可能已执行的请求。
+- 工具调用和推理内容可作为有效输出。单次空结果不再让其他会话丢失仍有效的 WebSocket 验证结果。
+- 请求日志的「错误详情」显示上游断连阶段、关闭码及禁止重发的依据。上游 1011 断连经过两层网关后仍可识别。
+- 从 fork.62 升级无需数据库迁移或新增必填配置。连接中断和回退影响见[发布说明](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.63)。
+
 ## [v1.0.0-rc1-fork.62] - 2026-12-28
 
 - [Responses WebSocket 续聊](docs/zh/guides/codex-integration.md#websocket-与-http-回退)在上游首帧明确拒收增量且有完整输入时自动恢复一次。单个会话丢失历史不再导致其他会话回退到 HTTP。无法确认是否已执行时不重发。
