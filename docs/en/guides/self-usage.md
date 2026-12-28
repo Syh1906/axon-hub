@@ -34,6 +34,10 @@ Model-name checks compare each execution's channel model, upstream-reported mode
 
 ## Managing key groups
 
+The list shows 50 groups per page by default. Select **Default groups per page**, enter a whole number from 1 to 100 or choose 10, 20, 50, or 100, then select **Save and apply**. The list returns to the first page and keeps your filters and selected groups. To return to 50, select **Reset to default** and save.
+
+The setting applies across projects and accounts on this site in the current browser. Use the dropdown at the bottom of the list for a temporary change. Reopening the list restores the saved value. Expanded groups still show 10 keys per page.
+
 Project administrators manage recipients from **Key groups** in the project sidebar. The API keys page remains the complete key view. Groups are not login accounts and do not change member permission types or routing. Group names are unique within a project, and keys may remain ungrouped. Only project administrators may change membership because it grants group usage visibility. Deleting a group ungroups its members; destination name conflicts reject that row without deleting keys or requests.
 
 The key list supports multiple group filters and default groups, including an explicit Ungrouped option. Defaults are stored in this browser per user and project, applied immediately on save and on subsequent visits. Deleted saved groups remain visible as unavailable choices and can be explicitly removed and saved; filtering is never silently widened. Temporary filters do not overwrite defaults; cancel discards edits; clearing defaults removes filtering. Group options use query caching and refresh after mutations. Membership changes also refresh related key, request and statistics queries.

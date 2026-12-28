@@ -30,10 +30,12 @@ import { GroupValue } from '@/features/plugins/components/group-report';
 import { resolvePluginTitle } from '@/features/plugins/plugin-ui';
 import { CreateDialog } from './create-dialog';
 import { useManagedGroups, useManagementAPI, type Group, type Member } from './data';
+import { DefaultPageSize } from './default-page-size';
 import { Choice, periods } from './editors';
 import { ManageDialog, type Selection } from './manage-dialog';
 import { Members } from './members';
 import { MoveDialog } from './move-dialog';
+import { GROUP_PAGE_SIZES, readDefaultGroupPageSize } from './page-size';
 import { subscribePendingRecovery } from './pending';
 import { GroupQuickEdit, GroupToggle } from './quick-edit';
 import { PendingRecovery } from './submission';
@@ -63,7 +65,13 @@ function GroupPage() {
   const [status, setStatus] = useState('all');
   const [descending, setDescending] = useState(true);
   const [offset, setOffset] = useState(0);
-  const [limit, setLimit] = useState(20);
+  const [defaultLimit, setDefaultLimit] = useState(readDefaultGroupPageSize);
+  const [limit, setLimit] = useState(defaultLimit);
+  const pageSizes = [...new Set([...GROUP_PAGE_SIZES, defaultLimit])].sort((a, b) => a - b);
+  function changePageSize(size: number) {
+    setLimit(size);
+    setOffset(0);
+  }
   const query = useManagedGroups(debounced, status, offset, limit, descending);
   useEffect(() => {
     // Removing the last matching key can also remove its group from a search.
@@ -225,7 +233,13 @@ function GroupPage() {
                 {t('kg.batchManage')}
               </Button>
             )}
-            <div className='ml-auto flex gap-2'>
+            <div className='ml-auto flex flex-wrap gap-2'>
+              <DefaultPageSize
+                onApply={(size) => {
+                  setDefaultLimit(size);
+                  changePageSize(size);
+                }}
+              />
               <Button
                 variant='outline'
                 size='sm'
@@ -624,11 +638,8 @@ function GroupPage() {
                 <Choice
                   label={t('kg.pageSize')}
                   value={String(limit)}
-                  onChange={(v) => {
-                    setLimit(Number(v));
-                    setOffset(0);
-                  }}
-                  options={[10, 20, 50].map((n) => ({ value: String(n), label: String(n) }))}
+                  onChange={(v) => changePageSize(Number(v))}
+                  options={pageSizes.map((n) => ({ value: String(n), label: String(n) }))}
                 />
               </div>
               <Button size='sm' variant='outline' disabled={!offset} onClick={() => setOffset((n) => Math.max(0, n - limit))}>

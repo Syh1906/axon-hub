@@ -1,5 +1,13 @@
 # Fork 维护台账
 
+## rc1-fork.61 密钥分组分页设置（2026-12-28）
+
+[密钥分组列表](../frontend/src/features/key-groups/index.tsx)默认每页从 20 个分组改为 50 个。[分页设置](zh/guides/self-usage.md#管理密钥分组)保存在当前浏览器，支持 1 到 100 的整数。列表查询显式传入每页数量，保留接口省略参数时的默认值和组内密钥分页规则。从 fork.60 升级无需数据库迁移或新增配置。
+
+同步上游时，对照[分组查询](../internal/server/biz/api_key_management_query.go)核对输入范围，运行[分页偏好测试](../frontend/src/features/key-groups/page-size.test.mjs)检查回读和存储失败。保存自定义数量后应回到第一页并保留筛选和勾选。页底临时切换后，重新进入仍应按保存的数量分页。
+
+本地用 53 个空分组验证分页。默认两页分别显示 50 和 3 个分组，保存 37 后分别显示 37 和 16 个。未测试满页非空分组同时展开的性能。
+
 ## rc1-fork.59 文本请求余额检查与在途预留（2026-12-27）
 
 [精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.59)从提交 `df1e9ec6b` 发布，沿用 `v1.0.0-rc1` 基线。[分支测试](https://github.com/Syh1906/axon-hub/actions/runs/52113109279)、[构建](https://github.com/Syh1906/axon-hub/actions/runs/52113109298)、[静态检查](https://github.com/Syh1906/axon-hub/actions/runs/52113109315)和 [Go 漏洞检查](https://github.com/Syh1906/axon-hub/actions/runs/52113109352)通过。[发布流程](https://github.com/Syh1906/axon-hub/actions/runs/52114259869)已验证镜像在 PostgreSQL 17 环境中启动。唯一附件 `release.json` 记录的镜像摘要与 GHCR 上的 Linux amd64、arm64 多架构清单一致，为 `sha256:2911617f8e3fb192b2fbc134b2c03ec624405bab38653c646fb0805de3403bc2`。
