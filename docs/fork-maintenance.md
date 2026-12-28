@@ -1,12 +1,31 @@
 # Fork 维护台账
 
-## 未发布：Responses WebSocket 续聊与传输诊断
+## rc1-fork.62 Responses WebSocket 续聊与传输诊断（2026-12-28）
+
+[精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.62)从提交 [`417b4d6cb`](https://github.com/Syh1906/axon-hub/commit/417b4d6cbf52b7f195e2addd5481e28001e1ae81) 发布。[分支测试](https://github.com/Syh1906/axon-hub/actions/runs/52264384383)首次在 HTTP/2 并发上传用例失败，同一提交重跑失败任务后通过。[构建](https://github.com/Syh1906/axon-hub/actions/runs/52264384187)、[静态检查](https://github.com/Syh1906/axon-hub/actions/runs/52264384474)和 [Go 漏洞检查](https://github.com/Syh1906/axon-hub/actions/runs/52264384285)通过。
+
+[发布流程](https://github.com/Syh1906/axon-hub/actions/runs/52267861736)构建 Linux amd64、arm64 镜像，并在 PostgreSQL 17 上验证启动。唯一附件 `release.json` 的 SHA-256 与 GitHub 发布记录一致。两站按清单中的固定摘要 `sha256:19679a68af75d6ebe968d013f0b94ec700e8d2a7a5ef8bcc4637efa59635d08e` 部署。
 
 [转发行为](zh/guides/codex-integration.md#websocket-与-http-回退)增加本地缓存、空闲期限、实例容量和连接保活设置。配置随系统设置备份。WS 本地恢复限于同一客户端连接和流，HTTP 续聊独立保留历史。逐次传输数据沿用执行记录的选择信息，旧记录不补算，无需数据库迁移。
 
 同步上游时核对 [WS 入口](../internal/server/api/responses_websocket.go)的消息大小协商与分帧、[缓存回收](../internal/server/api/responses_websocket_cache_test.go)对排队请求和原生连接的保护，以及[双网关传输](../internal/server/api/responses_two_gateways_test.go)两端的字节数。检查历史缺失时没有向无状态渠道发送裸 ID。
 
 [续聊拒收恢复](../internal/server/api/responses_replay_test.go)覆盖原生 WS 和 HTTP 输入前缀匹配。同步时核对首帧明确拒收才释放首笔预算并允许同来源全量恢复一次，两次执行分别保留传输记录。带响应或用量、非首帧报错及写后断连不得重放，串联两层网关也不能丢失这一限制。续聊失败没有最终用量时不得按次结算。业务拒收、流内限流和鉴权失败不得覆盖已有的 WS 验证结果，握手和管理探针仍按原策略处理。
+
+### 云悠与泉哥部署验收
+
+云悠、泉哥依次从 fork.61 升级。下表使用新加坡时间。在途样本取自切换前 30 分钟内创建且切换时仍在等待或处理的请求。两站从重建应用到本机恢复健康期间均未记录新请求。恢复后新请求统计至复核时，不能仅凭状态判断取消原因。
+
+| 站点 | 本机恢复健康 | 重建耗时 | 切换前在途样本 | 恢复后新请求 | 复核时间 |
+| --- | --- | ---: | --- | --- | --- |
+| 云悠 | 17:47:07 | 2.477 秒 | 5 条取消 | 74 条完成、2 条失败、7 条处理中 | 17:50:36 |
+| 泉哥 | 17:49:45 | 3.497 秒 | 10 条取消 | 30 条完成、1 条取消、6 条处理中 | 17:50:36 |
+
+泉哥重建期间，云悠转发至泉哥的 2 条请求失败，均标记为可能已执行，未自动重发。另有 2 条遇到 502 后重试成功。泉哥恢复至复核时，云悠同一渠道已有 7 次执行完成。
+
+两站本机和公网健康接口均返回发布版本和提交号。各站核验 34 项首页静态资源，初始化状态、匿名鉴权和跨域预检均符合预期。应用容器重启次数为 0，PostgreSQL 未重建。生产验收使用自然流量，未主动发送计费请求。本次短时采样不足以评估上游历史丢失率和自动恢复耗时。
+
+本次无需数据库迁移，未创建数据库备份。除镜像引用外，应用配置和资源限制保持不变，未调整缓存参数。两站已更新发布清单和部署记录，清理临时配置副本，保留 fork.61 镜像用于回退。回退会失去新增的 WebSocket 设置和首帧明确拒收后的自动恢复。
 
 ## rc1-fork.61 密钥分组分页设置（2026-12-28）
 
