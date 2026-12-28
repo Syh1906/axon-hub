@@ -1,10 +1,31 @@
 # Fork 维护台账
 
-## Responses WS 续聊拒收与断连诊断（未发布）
+## rc1-fork.63 Responses WS 续聊拒收与断连诊断（2026-12-28）
+
+[精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.63)从提交 [`a387ce9b`](https://github.com/Syh1906/axon-hub/commit/a387ce9b25567016f0d73f5f5c62b6e954ce2b20) 发布。[首次分支测试](https://github.com/Syh1906/axon-hub/actions/runs/52287964012)发现下游截止先于上游计时器时首次失败记录漏记执行风险，双站用例也在执行记录完成前读取上传信息。修订后同一发布提交的[测试](https://github.com/Syh1906/axon-hub/actions/runs/52290543240)、[构建](https://github.com/Syh1906/axon-hub/actions/runs/52290543513)、[静态检查](https://github.com/Syh1906/axon-hub/actions/runs/52290543425)和 [Go 漏洞检查](https://github.com/Syh1906/axon-hub/actions/runs/52290543448)均通过。
+
+[发布流程](https://github.com/Syh1906/axon-hub/actions/runs/52291933084)构建 Linux amd64、arm64 镜像，在 PostgreSQL 17 上验证启动。唯一附件 `release.json` 的 SHA-256 与 GitHub 记录一致。两站使用清单中的固定摘要 `sha256:61670b40ff67f61012f9413c9a2fd452c96a49f977552f5e82e07db88566493d`。
+
+### 同步上游时核对
 
 - [增量恢复](../internal/server/api/responses_replay_test.go)：同步时保留首帧 400、409 和无状态码的明确拒收判断。普通 HTTP 409 不作为未执行凭据。核对恢复前后两笔预算和原上游身份。
 - [双站断连](../internal/server/api/responses_websocket_close_test.go)：写后 1011 不重放，隐藏错误文案后仍能区分上游断连。请求日志抽屉的「错误详情」使用执行失败记录中的 WS 诊断，与 HTTP 状态、正文存储和计费判据分开。
 - [渠道验证](../internal/server/api/channel_websocket_test.go)：核对工具与推理输出、单次空输出不影响原验证期限，以及关闭连接后的实际回退。参见 [Codex 接入](zh/guides/codex-integration.md#websocket-与-http-回退)。
+
+### 云悠与泉哥部署验收
+
+两站依次从 fork.62 升级。下表使用北京时间。在途样本取自切换前 30 分钟内创建且采样时仍在等待或处理的请求。新请求从各站恢复健康起统计到 20:22:53。
+
+| 站点 | 本机恢复健康 | 重建至健康 | 切换前在途样本 | 重建至健康期间新建 | 恢复后新请求 |
+| --- | --- | ---: | --- | --- | --- |
+| 云悠 | 20:18:39 | 2.620 秒 | 14 条取消 | 0 条 | 73 条完成、4 条处理中、2 条取消 |
+| 泉哥 | 20:20:04 | 3.496 秒 | 3 条失败 | 2 条完成、1 条失败 | 28 条完成、3 条处理中、1 条取消 |
+
+泉哥上述 4 条失败均为执行归属失效（`execution_owner_lost`）。系统已释放全部 4 笔预算预留，实际费用仍待核对。云悠取消的 14 条不能仅凭状态确定各自的取消原因。
+
+泉哥恢复后至 20:22:53 的自然流量中，3 次增量请求收到首帧 409 明确拒收，均无前序事件、响应或用量字段。3 次原尝试均已释放预留，随后各按原渠道、模型、端点和凭据补全历史。20:23:03 复核时，3 次恢复均已完成并结算。该窗口内两站未记录 1011，未主动发起计费请求。
+
+两站本机和公网健康接口均返回发布提交。各站核验 34 项首页资源，初始化、匿名鉴权和跨域预检通过。应用重启次数均为 0，PostgreSQL 持续运行。除镜像引用外，应用配置和资源限制保持不变。无需数据库迁移，未创建数据库备份。临时配置副本已清理，两站均保留 fork.62 供回退，自动回收了 fork.61。回退将失去首帧 409 恢复、新增的跨站防重保护和断连诊断。
 
 ## rc1-fork.62 Responses WebSocket 续聊与传输诊断（2026-12-28）
 
