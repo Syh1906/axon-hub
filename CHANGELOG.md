@@ -1,3 +1,9 @@
+## [v1.0.0-rc1-fork.64] - 2026-12-28
+
+- [Responses WebSocket 续聊](docs/zh/guides/codex-integration.md#websocket-与-http-回退)在同一上游连续两次拒收增量且恢复成功后，暂时直接发送完整历史。请求详情可区分客户端上传的增量和网关发送的全量。
+- 支持按需启用[同机双实例交接](docs/zh/development/release.md#同机双实例交接)。旧实例停止接收新生成，限时等待已接纳的轮次和后台任务完成。普通单实例不会自动启用。
+- 从 fork.63 升级无需数据库迁移或新增必填配置。首次升级仍会断开旧连接，交接条件及回退影响见[发布说明](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.64)。
+
 ## [v1.0.0-rc1-fork.63] - 2026-12-28
 
 - [Responses WebSocket 续聊](docs/zh/guides/codex-integration.md#websocket-与-http-回退)支持在首帧以 409 明确拒收增量时恢复一次。串联网关不会仅凭 HTTP 错误码重发可能已执行的请求。
