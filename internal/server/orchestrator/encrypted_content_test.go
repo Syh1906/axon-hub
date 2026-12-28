@@ -23,12 +23,18 @@ func TestEncryptedContentNeverRetriesSameChannel(t *testing.T) {
 			candidate := stickyTestCandidate(1, 0)
 			candidate.continuationBound = bound
 			candidate.Models = []biz.ChannelModelEntry{{ActualModel: "one"}, {ActualModel: "two"}}
-			candidate.Channel.Settings = &objects.ChannelSettings{RetryableStatusCodes: []int{0, 400, 502},
-				RetryableErrorPatterns: []objects.RetryableErrorPattern{{Pattern: "encrypted"}}}
-			outbound := &PersistentOutboundTransformer{state: &PersistenceState{CurrentCandidate: candidate,
-				ChannelModelsCandidates: []*ChannelModelsCandidate{candidate, stickyTestCandidate(2, 1)}}}
-			err := pipeline.WrapUpstreamError(&llm.ResponseError{StatusCode: status,
-				Detail: llm.ErrorDetail{Code: "invalid_encrypted_content", Type: "invalid_request_error", Message: "Invalid encrypted content."}})
+			candidate.Channel.Settings = &objects.ChannelSettings{
+				RetryableStatusCodes:   []int{0, 400, 502},
+				RetryableErrorPatterns: []objects.RetryableErrorPattern{{Pattern: "encrypted"}},
+			}
+			outbound := &PersistentOutboundTransformer{state: &PersistenceState{
+				CurrentCandidate:        candidate,
+				ChannelModelsCandidates: []*ChannelModelsCandidate{candidate, stickyTestCandidate(2, 1)},
+			}}
+			err := pipeline.WrapUpstreamError(&llm.ResponseError{
+				StatusCode: status,
+				Detail:     llm.ErrorDetail{Code: "invalid_encrypted_content", Type: "invalid_request_error", Message: "Invalid encrypted content."},
+			})
 			require.False(t, outbound.CanRetry(err), "bound=%v status=%d", bound, status)
 			require.True(t, outbound.HasMoreChannels(), "unknown ciphertext may still need a compatible eligible origin")
 			require.Equal(t, biz.HealthGateOutcomeNeutral, classifyHealthGateOutcome(t.Context(), err))
@@ -133,8 +139,10 @@ func TestEncryptedContentCommittedStreamRemainsNeutral(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			candidate := healthGateSelectorCandidate(1, 0, "model")
-			policy := biz.HealthGatePolicy{FailureThreshold: 1, OpenDurationSeconds: 300,
-				MaxOpenDurationSeconds: 600, ProbeSuccessThreshold: 2, UnstableWindowSeconds: 300}
+			policy := biz.HealthGatePolicy{
+				FailureThreshold: 1, OpenDurationSeconds: 300,
+				MaxOpenDurationSeconds: 600, ProbeSuccessThreshold: 2, UnstableWindowSeconds: 300,
+			}
 			gate := biz.NewHealthGate(nil)
 			state := &PersistenceState{RoutingPolicy: EffectiveRoutingPolicy{LoadBalancerStrategy: biz.LoadBalancerStrategyHealthGated}, CurrentCandidate: candidate}
 			tracker := withHealthGate(&PersistentOutboundTransformer{state: state}, gate, policy)

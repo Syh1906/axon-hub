@@ -106,6 +106,7 @@ func (m *budgetAdmission) OnOutboundRawError(ctx context.Context, cause error) {
 		log.Error(ctx, "close budget attempt", log.Cause(err))
 	}
 }
+
 func (p *PersistentOutboundTransformer) endBudgetAttempt(ctx context.Context) error {
 	if source := p.state.budgetStream; source != nil && p.state.RequestExec != nil && source.executionID == p.state.RequestExec.ID {
 		source.refusalMu.Lock()
@@ -191,6 +192,7 @@ func (e *budgetExecutor) Do(ctx context.Context, request *httpclient.Request) (*
 	}
 	return response, e.releaseUnsent(ctx, request, err)
 }
+
 func (e *budgetExecutor) DoStream(ctx context.Context, request *httpclient.Request) (streams.Stream[*httpclient.StreamEvent], error) {
 	cancel := func() {}
 	if e.attempt != nil {

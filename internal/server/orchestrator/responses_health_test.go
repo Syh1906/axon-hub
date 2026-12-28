@@ -240,8 +240,10 @@ func TestResponsesContinuationDoesNotAdvanceCredentialDisableCompensation(t *tes
 	entity, err = entity.Update().SetCredentials(objects.ChannelCredentials{APIKeys: []string{"key1", "key2"}}).
 		SetPolicies(objects.ChannelPolicies{
 			APIKeyAutoDisableMode: objects.APIKeyAutoDisableModeCustom,
-			APIKeyAutoDisableRules: []objects.APIKeyAutoDisableRule{{StatusCodes: []int{400, 401, 500, 502}, Times: 2,
-				Action: objects.APIKeyAutoDisableActionTemporary, DisableDurationMinutes: lo.ToPtr(30)}},
+			APIKeyAutoDisableRules: []objects.APIKeyAutoDisableRule{{
+				StatusCodes: []int{400, 401, 500, 502}, Times: 2,
+				Action: objects.APIKeyAutoDisableActionTemporary, DisableDurationMinutes: lo.ToPtr(30),
+			}},
 		}).Save(ctx)
 	require.NoError(t, err)
 	service := biz.NewChannelServiceForTest(client)
@@ -259,8 +261,10 @@ func TestResponsesContinuationDoesNotAdvanceCredentialDisableCompensation(t *tes
 	saved, err := client.Channel.Get(ctx, entity.ID)
 	require.NoError(t, err)
 	require.Empty(t, saved.DisabledAPIKeys)
-	maybeEvaluateChannelAPIKeyRulesOnFailure(ctx, outbound, &httpclient.Error{StatusCode: http.StatusInternalServerError,
-		Body: []byte(`{"error":{"code":"previous_response_not_found","message":"actual HTTP failure"}}`)})
+	maybeEvaluateChannelAPIKeyRulesOnFailure(ctx, outbound, &httpclient.Error{
+		StatusCode: http.StatusInternalServerError,
+		Body:       []byte(`{"error":{"code":"previous_response_not_found","message":"actual HTTP failure"}}`),
+	})
 	saved, err = client.Channel.Get(ctx, entity.ID)
 	require.NoError(t, err)
 	require.Empty(t, saved.DisabledAPIKeys, "neutral continuations must not contribute to the threshold")

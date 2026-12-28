@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -58,8 +59,19 @@ func TestResponsesRecoveryAfterConfiguredCredentialRotation(t *testing.T) {
 				// When the production transform resolves the old route's credential.
 				wire, err := p.TransformRequest(ctx, req)
 				if !history {
-					require.ErrorContains(t, err, "绑定的上游凭据当前不可用")
+					require.Nil(t, wire)
 					require.True(t, selected[0].continuationStrict)
+					if live {
+						require.ErrorContains(t, err, "绑定的上游凭据当前不可用")
+					} else {
+						// Without a live socket or a snapshot, missing history
+						// takes precedence over the previously detected key error.
+						require.ErrorIs(t, err, shared.ErrResponsesContinuationUnavailable)
+						var refusal *httpclient.Error
+						require.ErrorAs(t, err, &refusal)
+						require.Equal(t, http.StatusBadRequest, refusal.StatusCode)
+						require.Equal(t, "previous_response_not_found", gjson.GetBytes(refusal.Body, "error.code").Str)
+					}
 					return
 				}
 				require.NoError(t, err)

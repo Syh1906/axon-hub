@@ -471,6 +471,7 @@ func TestResponsesWebSocketRejectedParentIsLaneLocal(t *testing.T) {
 
 type delayedHistoryStream struct {
 	streams.Stream[*httpclient.StreamEvent]
+
 	lane    *shared.ResponsesLane
 	release <-chan struct{}
 }

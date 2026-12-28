@@ -519,7 +519,8 @@ func (d *responsesWebSocketDispatcher) wait() {
 
 func runResponsesWebSocketPings(ctx context.Context, conn interface {
 	WriteControl(int, []byte, time.Time) error
-}, done <-chan struct{}, cache *responsesWebSocketCache) {
+}, done <-chan struct{}, cache *responsesWebSocketCache,
+) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			log.Error(ctx, "Panic while sending Responses WebSocket pings", log.Any("panic", recovered))

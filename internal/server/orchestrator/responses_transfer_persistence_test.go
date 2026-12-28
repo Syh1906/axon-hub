@@ -73,8 +73,10 @@ func TestResponsesTransferLateHTTP2UploadAfterHandshakeFallback(t *testing.T) {
 	exec := newTransferAttempt(ctx, db)
 	exec.Selection.Transfer.ClientMode = "full"
 	commitHistory := exec.Selection.ObserveResponsesHistory()
-	request := &httpclient.Request{URL: upgrade.URL, Method: http.MethodPost, Body: body, ContentType: "application/json", TransportTrace: new(httpclient.TransportTrace),
-		ResponsesWebSocket: &httpclient.ResponsesWebSocketPolicy{HTTPURL: server.URL}, ZstdEndpoints: []string{server.URL}}
+	request := &httpclient.Request{
+		URL: upgrade.URL, Method: http.MethodPost, Body: body, ContentType: "application/json", TransportTrace: new(httpclient.TransportTrace),
+		ResponsesWebSocket: &httpclient.ResponsesWebSocketPolicy{HTTPURL: server.URL}, ZstdEndpoints: []string{server.URL},
+	}
 	request.OnTransportSelected = func(protocol, reason string) {
 		exec.Selection.UpstreamTransport, exec.Selection.TransportFallbackReason = protocol, reason
 	}

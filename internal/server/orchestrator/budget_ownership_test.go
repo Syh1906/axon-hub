@@ -111,6 +111,7 @@ func (s *lostBudgetOwnerStream) Next() bool {
 	}
 	return false
 }
+
 func (s *lostBudgetOwnerStream) Current() *httpclient.StreamEvent {
 	return &httpclient.StreamEvent{Data: []byte(`{"id":"live-budget","choices":[{"index":0,"delta":{"content":"partial"}}]}`)}
 }

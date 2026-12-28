@@ -33,6 +33,7 @@ type responsesSettingsLoad struct {
 
 type responsesCachePolicy struct {
 	biz.ResponsesWebSocketSettings
+
 	revision    uint64
 	refreshAt   time.Time
 	pingChanged chan struct{}
@@ -303,12 +304,20 @@ type idleResponsesLanes []*responsesWebSocketLane
 
 func (h idleResponsesLanes) Len() int           { return len(h) }
 func (h idleResponsesLanes) Less(i, j int) bool { return h[i].last.Before(h[j].last) }
-func (h idleResponsesLanes) Swap(i, j int)      { h[i], h[j] = h[j], h[i]; h[i].index = i; h[j].index = j }
+func (h idleResponsesLanes) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].index, h[j].index = i, j
+}
+
 func (h *idleResponsesLanes) Push(v any) {
-	l := v.(*responsesWebSocketLane)
+	l, ok := v.(*responsesWebSocketLane)
+	if !ok {
+		panic("idle Responses heap requires a WebSocket lane")
+	}
 	l.index = len(*h)
 	*h = append(*h, l)
 }
+
 func (h *idleResponsesLanes) Pop() any {
 	i := len(*h) - 1
 	l := (*h)[i]

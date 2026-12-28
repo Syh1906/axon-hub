@@ -576,9 +576,12 @@ func TestResponsesHTTPMatchedPrefixRecovery(t *testing.T) {
 		stream bool
 		mode   string
 	}{
-		{false, "matched_prefix"}, {true, "matched_prefix"},
-		{false, "null_previous"}, {true, "null_previous"},
-		{false, "explicit_previous"}, {true, "explicit_previous"},
+		{false, "matched_prefix"},
+		{true, "matched_prefix"},
+		{false, "null_previous"},
+		{true, "null_previous"},
+		{false, "explicit_previous"},
+		{true, "explicit_previous"},
 	} {
 		t.Run(fmt.Sprintf("%s/stream_%t", tc.mode, tc.stream), func(t *testing.T) {
 			var calls, connections, posts atomic.Int32

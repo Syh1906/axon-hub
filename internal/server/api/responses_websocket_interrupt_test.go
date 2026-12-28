@@ -338,6 +338,7 @@ func TestResponsesWebSocketInterruptIsolatesLanesAndDiscardsOnlyPartialItems(t *
 
 type interruptDeliveryStream struct {
 	*responsesWebSocketDeliveryStream
+
 	ctx      context.Context
 	phase    string
 	entered  chan struct{}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -119,7 +120,7 @@ func TestStreamDeliveryWebSocketTimeoutBeforeWriteIsLaneLocal(t *testing.T) {
 		}
 		return orchestrator.ChatCompletionResult{ChatCompletion: &httpclient.Response{Body: []byte(`{"id":"next","status":"completed","output":[]}`)}}, nil
 	}, func(_ context.Context, err error) *httpclient.Error {
-		if err != context.DeadlineExceeded {
+		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("wrong timeout reason: %v", err)
 		}
 		return &httpclient.Error{StatusCode: http.StatusGatewayTimeout}

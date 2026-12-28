@@ -117,8 +117,10 @@ func TestResponsesProcessPersistsEarlyMediaRejection(t *testing.T) {
 				current = audio
 			}
 			if cause != "missing owner" {
-				lane.Remember(shared.ResponsesRecord{ID: "parent", Origin: origin,
-					Snapshot: shared.NewResponsesSnapshot(nil, []json.RawMessage{json.RawMessage(parent)}, nil)})
+				lane.Remember(shared.ResponsesRecord{
+					ID: "parent", Origin: origin,
+					Snapshot: shared.NewResponsesSnapshot(nil, []json.RawMessage{json.RawMessage(parent)}, nil),
+				})
 			}
 			body := []byte(`{"model":"gpt-6.3-astra","stream":true,"previous_response_id":"parent","input":[` + current + `]}`)
 			lane.BeginUpload(len(body), "delta", true)
@@ -145,9 +147,11 @@ func TestResponsesEarlyRestoredMediaRejection(t *testing.T) {
 	const model = "gpt-6.3-astra"
 	for _, cause := range []string{"credential", "endpoint", "protocol", "missing file", "unrestored", "recovery"} {
 		t.Run(cause, func(t *testing.T) {
-			raw := &httpclient.Request{URL: "https://example.invalid/v1/responses", APIFormat: string(llm.APIFormatOpenAIResponse), Headers: http.Header{},
+			raw := &httpclient.Request{
+				URL: "https://example.invalid/v1/responses", APIFormat: string(llm.APIFormatOpenAIResponse), Headers: http.Header{},
 				Auth: &httpclient.AuthConfig{Type: httpclient.AuthTypeBearer, APIKey: "fixture"},
-				Body: []byte(`{"model":"gpt-6.3-astra","previous_response_id":"old","input":[{"role":"user","content":[{"type":"input_audio","file_id":"file-A"}]}]}`)}
+				Body: []byte(`{"model":"gpt-6.3-astra","previous_response_id":"old","input":[{"role":"user","content":[{"type":"input_audio","file_id":"file-A"}]}]}`),
+			}
 			origin := shared.ResponsesOrigin{Model: model, ChannelID: 1, Format: raw.APIFormat, Endpoint: raw.URL, Auth: responses.ContinuationAuthIdentity(raw)}
 			if cause == "recovery" {
 				raw.APIFormat = string(llm.APIFormatOpenAIResponseWebSocket)
@@ -160,8 +164,10 @@ func TestResponsesEarlyRestoredMediaRejection(t *testing.T) {
 			}
 			ch := &biz.Channel{Channel: &ent.Channel{ID: 1, Settings: &objects.ChannelSettings{}}}
 			ch.Settings.TransformOptions.ResponsesAudio = cause != "protocol" && cause != "recovery"
-			p := &PersistentOutboundTransformer{state: &PersistenceState{ResponsesContinuation: turn,
-				CurrentCandidate: &ChannelModelsCandidate{Channel: ch, Models: []biz.ChannelModelEntry{{ActualModel: model}}}}}
+			p := &PersistentOutboundTransformer{state: &PersistenceState{
+				ResponsesContinuation: turn,
+				CurrentCandidate:      &ChannelModelsCandidate{Channel: ch, Models: []biz.ChannelModelEntry{{ActualModel: model}}},
+			}}
 			if cause == "recovery" {
 				delta, err := prepareResponsesAttemptBody(ctx, p, responsesAttemptTarget{origin: origin, forwardsID: true})
 				require.NoError(t, err)

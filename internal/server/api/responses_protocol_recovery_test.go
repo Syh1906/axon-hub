@@ -172,6 +172,10 @@ func testResponsesProtocolRecovery(t *testing.T, recoveryMode string) {
 	require.Contains(t, string(sent), "plugin-2")
 	if recoveryMode == "cache_disabled" {
 		require.EqualValues(t, 1, connections.Load())
+		// The client can read the terminal before Deliver commits its ID.
+		require.Eventually(t, func() bool {
+			return lane.Record().ID == "resp-2"
+		}, 3*time.Second, 5*time.Millisecond)
 		require.Nil(t, lane.Record().Snapshot)
 		require.Equal(t, "disabled", lane.HistoryReason("resp-2"))
 		require.Zero(t, handlers.responsesCache.used.Load())
