@@ -229,6 +229,38 @@ func TestWebSocketStreamReportsContextCancellationWhileReadBlocks(t *testing.T) 
 	require.ErrorIs(t, stream.Err(), context.Canceled)
 }
 
+// Model the interval after the downstream deadline fired but before the
+// execution context's timer has delivered cancellation to the socket.
+type pendingDeadlineContext struct{ context.Context }
+
+func (pendingDeadlineContext) Deadline() (time.Time, bool) { return time.Unix(1, 0), true }
+
+func TestWebSocketDeadlineBeforeExecutionCancellation(t *testing.T) {
+	for _, seen := range []bool{false, true} {
+		phase := "awaiting_event"
+		if seen {
+			phase = "streaming"
+		}
+		t.Run(phase, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(webSocketTestContext())
+			defer cancel()
+			var failure *httpclient.WebSocketFailure
+			stream := &webSocketStream{
+				ctx: pendingDeadlineContext{ctx}, done: make(chan struct{}), sawEvent: seen,
+				evidence: webSocketEvidence{policy: &httpclient.ResponsesWebSocketPolicy{
+					ObserveFailure: func(f *httpclient.WebSocketFailure) { failure = f },
+				}},
+			}
+			require.NoError(t, stream.Close())
+			cancel()
+			require.False(t, stream.Next())
+			require.ErrorIs(t, stream.Err(), context.DeadlineExceeded)
+			require.ErrorIs(t, stream.Err(), httpclient.ErrRequestMayHaveExecuted)
+			require.Equal(t, &httpclient.WebSocketFailure{Phase: phase, SeenEvent: seen, Reason: "response_timeout"}, failure)
+		})
+	}
+}
+
 func TestWebSocketStreamReportsContextCancellationWhenAlreadyClosed(t *testing.T) {
 	ctx, cancel := context.WithCancel(webSocketTestContext())
 	stream := &webSocketStream{ctx: ctx, done: make(chan struct{})}

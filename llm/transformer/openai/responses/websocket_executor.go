@@ -1640,10 +1640,20 @@ func (s *webSocketStream) finish(evict bool) {
 		s.mu.Lock()
 		s.closed = true
 		timedOut := false
-		if ctxErr := s.ctx.Err(); ctxErr != nil && !s.terminal {
-			cause := context.Cause(s.ctx)
-			timedOut = errors.Is(ctxErr, context.DeadlineExceeded) || errors.Is(cause, pipeline.ErrStreamFirstEventTimeout) || errors.Is(cause, pipeline.ErrNonStreamResponseTimeout)
-			s.err = ctxErr
+		if !s.terminal {
+			var cause error
+			if ctxErr := s.ctx.Err(); ctxErr != nil {
+				s.err = ctxErr
+				cause = context.Cause(s.ctx)
+				timedOut = errors.Is(ctxErr, context.DeadlineExceeded) || errors.Is(cause, pipeline.ErrStreamFirstEventTimeout) || errors.Is(cause, pipeline.ErrNonStreamResponseTimeout)
+			} else if s.err == nil {
+				// The downstream timer can close the socket before the execution
+				// context's independent timer fires at the same deadline.
+				if deadline, ok := s.ctx.Deadline(); ok && !time.Now().Before(deadline) {
+					cause = context.DeadlineExceeded
+					timedOut = true
+				}
+			}
 			if timedOut {
 				s.err = errors.Join(httpclient.ErrRequestMayHaveExecuted, cause)
 			}

@@ -25,6 +25,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/budgetcharge"
 	"github.com/looplj/axonhub/internal/ent/channel"
 	"github.com/looplj/axonhub/internal/ent/request"
+	"github.com/looplj/axonhub/internal/ent/requestexecution"
 	"github.com/looplj/axonhub/internal/ent/usagelog"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
@@ -210,6 +211,32 @@ func TestResponsesTwoGatewaysWebSocketToHTTP(t *testing.T) {
 		require.Contains(t, string(body), `"type":"function_call"`)
 		require.False(t, gjson.GetBytes(body, "previous_response_id").Exists())
 		require.EqualValues(t, 3, posts.Load())
+		// A WS terminal can arrive before either gateway closes its stream.
+		// Late HTTP upload evidence and usage are persisted during finalization.
+		for _, siteDB := range []*ent.Client{innerDB, db} {
+			turns := siteDB.Request.Query().Order(request.ByID()).AllX(ctx)
+			require.Len(t, turns, 3)
+			ids := []int{turns[1].ID, turns[2].ID}
+			require.Eventually(t, func() bool {
+				settled, err := siteDB.Request.Query().Where(request.IDIn(ids...), request.StatusEQ(request.StatusCompleted)).Count(ctx)
+				if err != nil || settled != len(ids) {
+					return false
+				}
+				completed, err := siteDB.RequestExecution.Query().Where(
+					requestexecution.RequestIDIn(ids...), requestexecution.StatusEQ(requestexecution.StatusCompleted),
+				).Count(ctx)
+				if err != nil || completed != len(ids) {
+					return false
+				}
+				rows, err := siteDB.UsageLog.Query().Where(usagelog.RequestIDIn(ids...)).Count(ctx)
+				return err == nil && rows == len(ids)
+			}, 5*time.Second, 10*time.Millisecond)
+			for _, turn := range turns[1:] {
+				usage := siteDB.UsageLog.Query().Where(usagelog.RequestIDEQ(turn.ID)).OnlyX(ctx)
+				require.EqualValues(t, 100, usage.PromptTokens)
+				require.EqualValues(t, 5, usage.CompletionTokens)
+			}
+		}
 		outerRows := db.RequestExecution.Query().Order(ent.Asc("id")).AllX(ctx)
 		require.Len(t, outerRows, 3)
 		for _, row := range outerRows {
@@ -251,25 +278,6 @@ func TestResponsesTwoGatewaysWebSocketToHTTP(t *testing.T) {
 		require.Len(t, innerTurns, 3)
 		secondBytes := gjson.GetBytes(innerTurns[2].RequestBody, "_axon_payload.size").Int()
 		require.True(t, secondBytes > 0 && secondBytes < 4096, "middle hop should receive only the new tool output")
-		for _, siteDB := range []*ent.Client{innerDB, db} {
-			turns := siteDB.Request.Query().Order(request.ByID()).AllX(ctx)
-			require.Len(t, turns, 3)
-			// The WS terminal can reach the client before stream.Close settles usage.
-			ids := []int{turns[1].ID, turns[2].ID}
-			require.Eventually(t, func() bool {
-				settled, err := siteDB.Request.Query().Where(request.IDIn(ids...), request.StatusEQ(request.StatusCompleted)).Count(ctx)
-				if err != nil || settled != len(ids) {
-					return false
-				}
-				rows, err := siteDB.UsageLog.Query().Where(usagelog.RequestIDIn(ids...)).Count(ctx)
-				return err == nil && rows == len(ids)
-			}, 5*time.Second, 10*time.Millisecond)
-			for _, turn := range turns[1:] {
-				usage := siteDB.UsageLog.Query().Where(usagelog.RequestIDEQ(turn.ID)).OnlyX(ctx)
-				require.EqualValues(t, 100, usage.PromptTokens)
-				require.EqualValues(t, 5, usage.CompletionTokens)
-			}
-		}
 		t.Logf("second turn: inner ingress %d bytes, final HTTP JSON %d bytes, zstd body %d bytes, business posts %d", secondBytes, len(body), wire, posts.Load()-1)
 	})
 }
