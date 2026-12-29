@@ -38,7 +38,7 @@ func TestPeerOfferReadFailureSkipsThreadAndTracePersistence(t *testing.T) {
 		requestContext = contexts.WithProjectID(requestContext, owner.ID)
 		c.Request = c.Request.WithContext(shared.WithSessionScope(requestContext, "api_key:fixture"))
 		c.Next()
-	}, WithInferenceBody(payload), WithThread(tracing.Config{}, biz.NewThreadService(db, traceService)), WithTrace(tracing.Config{TraceHeader: "AH-Trace-Id", ExtraTraceBodyFields: []string{"trace_id"}}, traceService))
+	}, WithInferenceBody(payload), WithThread(tracing.Config{}, biz.NewThreadService(db, traceService)), WithTrace(tracing.Config{TraceHeader: "Ah-Trace-Id", ExtraTraceBodyFields: []string{"trace_id"}}, traceService))
 	router.POST("/v1/chat/completions", func(c *gin.Context) {
 		_, err := httpclient.ReadHTTPRequest(c.Request)
 		if err != nil {
@@ -62,8 +62,8 @@ func TestPeerOfferReadFailureSkipsThreadAndTracePersistence(t *testing.T) {
 			request.Body = http.MaxBytesReader(httptest.NewRecorder(), request.Body, 1)
 		}
 		request.Header.Set(httpclient.PeerOffer, strings.Repeat("a", 64))
-		request.Header.Set("AH-Thread-Id", "failed-thread-"+mode)
-		request.Header.Set("AH-Trace-Id", "failed-trace-"+mode)
+		request.Header.Set("Ah-Thread-Id", "failed-thread-"+mode)
+		request.Header.Set("Ah-Trace-Id", "failed-trace-"+mode)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, request)
 		want := http.StatusBadRequest
@@ -81,8 +81,8 @@ func TestPeerOfferReadFailureSkipsThreadAndTracePersistence(t *testing.T) {
 	// The same authenticated services and headers must be capable of writing
 	// conversation state, rather than passing because the fixture is inert.
 	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"fixture"}`))
-	request.Header.Set("AH-Thread-Id", "valid-thread")
-	request.Header.Set("AH-Trace-Id", "valid-trace")
+	request.Header.Set("Ah-Thread-Id", "valid-thread")
+	request.Header.Set("Ah-Trace-Id", "valid-trace")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, request)
 	require.Equal(t, http.StatusNoContent, w.Code)
@@ -96,6 +96,7 @@ func TestPeerOfferReadFailureSkipsThreadAndTracePersistence(t *testing.T) {
 
 type bodyAdmissionReadObserver struct {
 	io.ReadCloser
+
 	reads *atomic.Int32
 }
 

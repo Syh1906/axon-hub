@@ -16,8 +16,19 @@ func TestWebSocketDialFailureClassification(t *testing.T) {
 		status  int
 		counted bool
 	}{
-		{"network_error", 0, true}, {"timeout", 0, true}, {"other", 502, true}, {"other", 503, true}, {"other", 504, true}, {"bad_request", 400, true},
-		{"other", 500, false}, {"other", 400, false}, {"upgrade_rejected", 501, false}, {"upgrade_rejected", 404, false}, {"auth_error", 401, false}, {"auth_error", 403, false}, {"rate_limited", 429, false},
+		{"network_error", 0, true},
+		{"timeout", 0, true},
+		{"other", 502, true},
+		{"other", 503, true},
+		{"other", 504, true},
+		{"bad_request", 400, true},
+		{"other", 500, false},
+		{"other", 400, false},
+		{"upgrade_rejected", 501, false},
+		{"upgrade_rejected", 404, false},
+		{"auth_error", 401, false},
+		{"auth_error", 403, false},
+		{"rate_limited", 429, false},
 	} {
 		t.Run(tc.reason+"/"+time.Duration(tc.status).String(), func(t *testing.T) {
 			s := new(ChannelService)

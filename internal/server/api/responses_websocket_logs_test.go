@@ -268,6 +268,7 @@ func TestResponsesWebSocketControlTimeoutDoesNotCaptureDisconnect(t *testing.T) 
 
 type responsesBlockingPingConn struct {
 	net.Conn
+
 	started chan<- struct{}
 	release <-chan struct{}
 }
@@ -282,6 +283,7 @@ func (c *responsesBlockingPingConn) Write(p []byte) (int, error) {
 
 type responsesBlockingPingWriter struct {
 	http.ResponseWriter
+
 	started chan<- struct{}
 	release <-chan struct{}
 }

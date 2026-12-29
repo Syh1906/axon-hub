@@ -39,6 +39,7 @@ type WebSocketScope struct {
 
 type wsSample struct {
 	wsProtocolEvidence
+
 	dial wsDialProtection
 
 	started       time.Time

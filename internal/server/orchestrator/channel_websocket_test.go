@@ -43,7 +43,7 @@ func TestChannelWebSocketRealDialProtection(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet {
 					posts.Add(1)
-					w.WriteHeader(200)
+					w.WriteHeader(http.StatusOK)
 					return
 				}
 				gets.Add(1)

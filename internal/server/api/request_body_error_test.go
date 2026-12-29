@@ -202,6 +202,7 @@ func TestBodyIngressDictionaryMissPreservesPeerAcknowledgment(t *testing.T) {
 
 type bodyIngressWriteObserver struct {
 	gin.ResponseWriter
+
 	writes *atomic.Int32
 }
 

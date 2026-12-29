@@ -3,8 +3,8 @@ package orchestrator
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
-	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -178,9 +178,16 @@ func (t *executionTransport) record(ctx context.Context, failed bool) {
 	slowUpload := timings.UploadMs != nil && *timings.UploadMs >= 2000
 	poolChanged := timings.PoolAction != "" && timings.PoolAction != "http1_preferred"
 	ws := timings.WebSocket
-	sampleWS := ws != nil && (ws.CheckoutMs >= 2000 || ws.Write != nil && ws.Write.DurationUs >= 2_000_000 ||
-		ws.Dial != nil && ws.Dial.Outcome != "accepted" || rand.IntN(32) == 0)
-	info := failed || sampleWS || largeRequest || slowUpload || timings.PoolRecovery != "" || poolChanged
+	info := failed || largeRequest || slowUpload || timings.PoolRecovery != "" || poolChanged
+	if ws != nil && !info {
+		info = ws.CheckoutMs >= 2000 || ws.Write != nil && ws.Write.DurationUs >= 2_000_000 ||
+			ws.Dial != nil && ws.Dial.Outcome != "accepted"
+		if !info {
+			var sample [1]byte
+			_, _ = rand.Read(sample[:])
+			info = sample[0]%32 == 0
+		}
+	}
 	// Transport completion can precede decoding or aggregate-response failure.
 	// Permit a debug record to become visible at info once, without duplicates.
 	if t.recorded && (t.recordedInfo || !info) {

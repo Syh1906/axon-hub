@@ -2,7 +2,6 @@ package biz
 
 import (
 	"context"
-	stdsql "database/sql"
 	"encoding/json"
 	"os"
 	"testing"
@@ -11,8 +10,11 @@ import (
 	"entgo.io/ent/dialect"
 	"entgo.io/ent/dialect/sql"
 	"github.com/go-sql-driver/mysql"
-	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+
+	stdsql "database/sql"
 
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/ent"
@@ -261,6 +263,7 @@ func TestWebSocketEvidenceRealDialectColdReload(t *testing.T) {
 
 type webSocketProbeReadHook struct {
 	dialect.Driver
+
 	before func()
 }
 

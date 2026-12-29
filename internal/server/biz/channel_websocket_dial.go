@@ -11,6 +11,7 @@ import (
 
 type wsProtocolEvidence struct {
 	ChannelWebSocketEvidence
+
 	protocol string
 }
 
