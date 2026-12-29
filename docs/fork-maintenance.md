@@ -1,16 +1,58 @@
 # Fork 维护台账
 
-## Responses WS 故障隔离与推理上传（未发布）
+## rc1-fork.65 Responses WS 故障隔离与推理上传（2026-12-29）
+
+[精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.65)从提交 [`6ab7fea1`](https://github.com/Syh1906/axon-hub/commit/6ab7fea1974fad61a65b2b6c8a487396e15815b7) 发布。[首次静态检查](https://github.com/Syh1906/axon-hub/actions/runs/52438065600)报告的 15 项问题修正后，发布提交的[测试](https://github.com/Syh1906/axon-hub/actions/runs/52440543324)、[构建](https://github.com/Syh1906/axon-hub/actions/runs/52440543339)、[静态检查](https://github.com/Syh1906/axon-hub/actions/runs/52440543373)和 [Go 漏洞检查](https://github.com/Syh1906/axon-hub/actions/runs/52440544059)均通过。
+
+[发布流程](https://github.com/Syh1906/axon-hub/actions/runs/52441757874)构建 Linux amd64、arm64 镜像，在 PostgreSQL 17 上验证启动。唯一附件 `release.json` 的 SHA-256 与 GitHub 记录一致。两站使用清单中的固定摘要 `sha256:2f2318ab6f9d5ebd605588616fd0b3c54d2de960953001d488d9e75ac7a7910b`。
+
+### 同步上游时核对
 
 - [连接池](../llm/transformer/openai/responses/websocket_pool_fault_test.go)：同步上游时，在 Linux 下用 `-race` 验证停读的 TLS 连接不阻塞其他会话、读错后旧租约不能再写、回收只归还一次历史预算。写后结果未知时不得改走 HTTP 或备用渠道。
 - [能力与新建保护](../internal/server/biz/channel_websocket_dial.go)：协议拒绝与临时拨号失败分开。核对[三方言回查](../internal/server/biz/channel_websocket_sql_test.go)不会越过过期的拒绝记录恢复更早的验证。
 - [续聊与计费](../internal/server/orchestrator/execution_safety_test.go)：写前超限保留父响应，缩小输入后仍可复用。含有可能执行证据时不得撤销派发。排查跨站请求见 [Codex 接入](zh/guides/codex-integration.md#客户端-ws-与渠道-ws)。
 - [推理上传](../internal/server/api/request_body_error_test.go)：核对追踪开关、压缩和配额拒绝不改变各协议的错误格式。字典缺失仍用 409 和缺失确认头，客户端取消不写 499。
 
-## Responses WS 连续拒收与发版交接（未发布）
+### 泉哥与云悠部署验收
+
+泉哥、云悠依次从 fork.64 单实例重建。两站各等待约 30 秒后仍有在途请求。下表使用北京时间，在途样本取自切换前 30 分钟内创建且采样时仍在等待或处理的请求。恢复后新请求统计至 11:46:53。
+
+| 站点 | 本机恢复健康 | 重建至健康 | 切换前在途样本 | 重建至健康期间新建 | 恢复后新请求 |
+| --- | --- | ---: | --- | --- | --- |
+| 泉哥 | 11:42:31 | 36.904 秒 | 9 条取消 | 4 条完成、3 条取消 | 144 条完成、9 条处理中、2 条取消 |
+| 云悠 | 11:44:52 | 7.635 秒 | 2 条完成、37 条取消、1 条失败 | 9 条完成、1 条失败 | 154 条完成、37 条处理中 |
+
+云悠两条失败请求的关联执行分别记录为客户端取消和网关错误。不能仅凭切换窗口认定所有取消和失败都由重建引起。重建至健康的耗时不等于实际停机时长。
+
+两站本机和公网均返回发布提交，34 项首页资源、初始化、匿名鉴权和跨域预检均通过。应用重启次数均为 0，运行配置与升级前一致，PostgreSQL 容器未重建。无需数据库迁移，未创建数据库备份。验收只统计自然业务流量，未主动发起计费请求。即时验收不代表长期稳定性结论。
+
+两站 Nginx 为 400、408、499 和 5xx 启用独立异常日志，不记录请求正文、路径、查询参数、客户端 IP 或认证头。各站以回环中断上传验证 400 写入，正常 200 不写入。日志每日轮转，每小时检查 100 MB 阈值，压缩保留 14 份。代理和应用超时未调整。
+
+两站均清理了临时配置副本，保留 fork.64 供回退，自动回收 fork.63。回退应用到 fork.64 会失去本版连接故障隔离、写前超限保留父响应和上传错误分类修复，不会撤销独立的 Nginx 日志配置。
+
+## rc1-fork.64 Responses WS 连续拒收与发版交接（2026-12-28）
+
+[精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.64)从提交 [`ecec722e`](https://github.com/Syh1906/axon-hub/commit/ecec722e94769728caa7604323ad3aa2f65a68a6) 发布。同一提交的[测试](https://github.com/Syh1906/axon-hub/actions/runs/52308464321)、[构建](https://github.com/Syh1906/axon-hub/actions/runs/52308464289)、[静态检查](https://github.com/Syh1906/axon-hub/actions/runs/52308464403)和 [Go 漏洞检查](https://github.com/Syh1906/axon-hub/actions/runs/52308464301)均通过。
+
+[发布流程](https://github.com/Syh1906/axon-hub/actions/runs/52310326635)构建并验证 Linux amd64、arm64 镜像。唯一附件 `release.json` 的 SHA-256 与两站部署收据一致。两站使用清单中的固定摘要 `sha256:d378970b73d0178f1c981ac950ae6db063ca2ea1f4f8414c8160113329421eb8`。
+
+### 同步上游时核对
 
 - [续聊](zh/guides/codex-integration.md#websocket-与-http-回退)：保留按已交付响应隔离的 4／8／16 轮全量间隔。同步上游时用[多流用例](../internal/server/api/responses_adaptive_test.go)核对实际发帧、工具历史、独立流与单次结算。HTTP 入口不参与退避。
 - [发版交接](zh/development/release.md#同机双实例交接)：保留升级前登记、已接纳轮次排空和超时强制取消的先后关系。核对[交接配置](../docker-compose.handoff.yml)的独立端口、缓存目录、共享任务归属和迁移禁用条件。新旧实例不能迁移已建立的物理连接。
+
+### 云悠与泉哥部署验收
+
+云悠、泉哥依次从 fork.63 升级。下表使用北京时间，按各站部署收据分别统计至验收时，恢复后新请求的观察时长不同。
+
+| 站点 | 本机恢复健康 | 重建至健康 | 切换前在途样本 | 重建至健康期间新建 | 恢复后新请求 | 验收时间 |
+| --- | --- | ---: | --- | --- | --- | --- |
+| 云悠 | 22:24:04 | 2.132 秒 | 0 条 | 0 条 | 0 条 | 22:24:10 |
+| 泉哥 | 22:52:49 | 8.022 秒 | 1 条取消 | 0 条 | 15 条完成、2 条处理中 | 22:54:34 |
+
+两站本机和公网健康检查、34 项首页资源、初始化、匿名鉴权和跨域预检均通过。泉哥直接重建应用，升级前后运行配置指纹不同，验收时运行配置与 Compose 声明一致。两站 Compose 文件均未改动，应用重启次数均为 0，PostgreSQL 容器未重建。
+
+本次升级无需数据库迁移，未创建数据库备份。验收后两站均清理了临时配置副本，当时保留 fork.63 供回退。回退到 fork.63 会失去连续拒收后的自适应退避和同机双实例交接能力。
 
 ## rc1-fork.63 Responses WS 续聊拒收与断连诊断（2026-12-28）
 
