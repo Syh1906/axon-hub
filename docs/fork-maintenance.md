@@ -10,7 +10,7 @@
 
 - 分组报销与严谨未计价口径：`requests` 新增可空三态字段 `billing_dispatched`（`true` 已派发、`false` 确证未派发、`NULL` 历史/未知保守留待核验），经 `BudgetService.UpdateDispatch`、`budgetExecutor`、`RequestService.MarkRequestUndispatched` 与 `RecoverAttempt`（仅唯一 `StatusPrepared` 执行）写入，并纳入 `consumptionStatisticFields["Request"]` 与在线备份/恢复；统计与归档（`billing_version = 2`，免计费归档 `pricing_complete = NULL`，渠道快照升至版本 7 并退场 `fork.31` 快升路径）排除 `billing_dispatched = FALSE` 与无账单 `openai/alpha_search` 的未计价误报；分组月度摘要与月榜透传 `priced`（`pricedRequestCount`）。核对[派发测试](../internal/server/orchestrator/budget_test.go)、[统计三态与失效测试](../internal/server/biz/consumption_pricing_test.go)、[备份恢复测试](../internal/server/backup/restore_test.go)及[插件报表测试](../internal/server/plugin/group_report_test.go)。
 - 密钥归属权限与批量管理：`DeleteAPIKeys`、`ApplyKeyManagement`、`PreviewKeyManagement` 及单钥预算写操作均按主库权威用户校验创建者本人或系统 Owner（同步 OIDC `syncUserInfo` 后失效 `UserCache`），`noauth` 密钥全线禁写；`internal/server/gql/transaction.go` 按请求级字段跳过 `applyKeyManagement` 外层事务并拒绝混用，行内 `FOR UPDATE` 提交后去重失效已提交密钥缓存。修复 `allowedIps` 空值、拆分 `modelMappings` 读写与导入校验，保留 `Role.scopes` 更新存在性语义，收敛前端 GraphQL 安全错误分类。核对[删除测试](../internal/server/biz/api_key_delete_test.go)、[双向旧缓存测试](../internal/server/biz/api_key_management_test.go)、[事务分类测试](../internal/server/gql/graphql_skip_tx_test.go)与[HTTP 行隔离测试](../internal/server/gql/apply_key_management_http_test.go)。
-- Responses WS 超时、探活与推理期限：核对[嵌套计时测试](../llm/pipeline/websocket_phase_timeout_test.go)、[双站测试](../internal/server/api/responses_two_gateways_timeout_test.go)、[探活](../llm/transformer/openai/responses/websocket_heartbeat_network_test.go)（含 `TestWebSocketProgressDuringUploadFinalize` 尾帧发送期进度保序）、[礼貌关闭](../llm/transformer/openai/responses/websocket_graceful_network_test.go)、[各健康策略](../internal/server/orchestrator/responses_health_websocket_test.go)与[推理入口](../internal/server/middleware/inference_deadline_test.go)。渠道探活默认关闭，握手预算可按渠道切回旧值。
+- Responses WS 超时、探活与推理期限：核对[嵌套计时测试](../llm/pipeline/websocket_phase_timeout_test.go)、[双站测试](../internal/server/api/responses_two_gateways_timeout_test.go)、[探活](../llm/transformer/openai/responses/websocket_heartbeat_network_test.go)、[尾帧发送期进度保序](../llm/transformer/openai/responses/websocket_heartbeat_state_test.go)（`TestWebSocketProgressDuringUploadFinalize`）、[礼貌关闭](../llm/transformer/openai/responses/websocket_graceful_network_test.go)、[各健康策略](../internal/server/orchestrator/responses_health_websocket_test.go)与[推理入口](../internal/server/middleware/inference_deadline_test.go)。渠道探活默认关闭，握手预算可按渠道切回旧值。
 - [跨协议模型目录](zh/api-reference/openai-api.md#跨协议模型目录)（[Issue #11](https://github.com/Syh1906/axon-hub/issues/11)）：用[目录测试](../internal/server/api/billing_receipt_and_catalog_test.go)核对默认返回仅支持 Messages 或 Gemini 模型的输入类型与推理能力，混合路由仅返回各渠道映射后均支持的推理档位。
 
 ### 云悠与泉哥部署验收
@@ -24,7 +24,9 @@
 
 两站升级后均实测确认 `requests.billing_dispatched` 列已自动添加（`boolean`、可空），恢复后的全部自然业务请求均已正常写入派发标记。本机与公网健康接口均返回发布提交，35 项首页资源、初始化、匿名鉴权（401）和跨域预检（204）均通过；应用重启次数均为 0，PostgreSQL 容器未重建，核心资产计数（云悠 52 渠道 / 54 模型 / 2 项目 / 8 密钥；泉哥 33 渠道 / 35 模型 / 1 项目 / 31 密钥）保持一致，未创建数据库备份，未主动发起计费请求。
 
-两站均已清理临时配置副本并写入收据，保留 fork.65 供回退，解锁后 `axonhub-disk@images.service` 自动回收 fork.64（云悠释放 260,800,512 字节、泉哥释放 268,206,080 字节）。回退到 fork.65 仅需切换回已保留的 fork.65 镜像摘要（新增可空列不影响旧版运行，但会失去本版账务派发标记、密钥管理与 WS 探活修复）。泉哥已安装的 `syh1906.group-reimbursement` 当前仍为 `0.2.0`（启用态），待站点所有者在后台「插件 → 插件市场」正式登录后升级至 `0.3.0`。
+两站均已清理临时配置副本并写入收据，保留 fork.65 供回退，解锁后 `axonhub-disk@images.service` 自动回收 fork.64（云悠释放 260,800,512 字节、泉哥释放 268,206,080 字节）。保留的 fork.65 镜像只能回退应用进程，不会撤销 `requests.billing_dispatched` 新增列及已写入的账务与归档数据，本流程未建立数据库恢复点（应用回退亦会失去本版账务派发标记、密钥管理与 WS 探活修复）。
+
+泉哥已于 20:26:24 在站点所有者正式登录后的后台「插件 → 插件市场」将 `syh1906.group-reimbursement` 从 `0.2.0` 升级至 `0.3.0`（数据库 `plugins` 表确认 `version = 0.3.0`、`enabled = true`，4/4 权限完整且运行正常）。实测「消耗排行榜 → 本月 → 密钥分组」返回 27 个分组由 `0.3.0` 插件生成的 `groupReport`（「可报销额度」「超额费用」），已配置额度的分组均正常展示实际金额。
 
 ## rc1-fork.65 Responses WS 故障隔离与推理上传（2026-12-29）
 
