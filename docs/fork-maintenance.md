@@ -1,5 +1,9 @@
 # Fork 维护台账
 
+## 跨协议模型目录（未发布）
+
+- [Issue #11](https://github.com/Syh1906/axon-hub/issues/11)：同步上游时用[目录测试](../internal/server/api/billing_receipt_and_catalog_test.go)核对[跨协议模型目录](zh/api-reference/openai-api.md#跨协议模型目录)默认返回仅支持 Messages 或 Gemini 的模型已声明的输入类型和推理能力。混合路由只返回各渠道映射后都能传递的推理档位，普通 OpenAI 列表仍只看 Chat Completions 和 Responses。
+
 ## rc1-fork.65 Responses WS 故障隔离与推理上传（2026-12-29）
 
 [精简正式版](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.65)从提交 [`6ab7fea1`](https://github.com/Syh1906/axon-hub/commit/6ab7fea1974fad61a65b2b6c8a487396e15815b7) 发布。[首次静态检查](https://github.com/Syh1906/axon-hub/actions/runs/52438065600)报告的 15 项问题修正后，发布提交的[测试](https://github.com/Syh1906/axon-hub/actions/runs/52440543324)、[构建](https://github.com/Syh1906/axon-hub/actions/runs/52440543339)、[静态检查](https://github.com/Syh1906/axon-hub/actions/runs/52440543373)和 [Go 漏洞检查](https://github.com/Syh1906/axon-hub/actions/runs/52440544059)均通过。

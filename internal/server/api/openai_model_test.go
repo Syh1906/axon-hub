@@ -17,7 +17,7 @@ import (
 )
 
 func extendedTestModel(m *ent.Model, include map[string]bool) OpenAIModel {
-	return convertModelToOpenAIExtended(context.Background(), biz.ModelFacade{ID: m.ModelID, ConfiguredModel: m}, include)
+	return convertModelToOpenAIExtended(context.Background(), biz.ModelFacade{ID: m.ModelID, ConfiguredModel: m}, openAIModelSelection{fields: include})
 }
 
 func TestConvertModelToOpenAIExtended_ModalityPrices(t *testing.T) {

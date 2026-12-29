@@ -25,13 +25,18 @@ func TestDiscoveryUsesOnlyClientVisibleEffortMappings(t *testing.T) {
 		TransformOptions: objects.TransformOptions{ReasoningEffortMapping: []llm.ReasoningEffortMapping{{From: "high", To: "unlisted"}}},
 	}}}
 	m := biz.ModelFacade{ID: "alias", TargetID: "target", ConfiguredModel: &ent.Model{Type: model.TypeChat, ModelCard: card}, Connections: []*biz.ModelChannelConnection{native, restricted}}
-	result := convertModelToOpenAIExtended(ctx, m, nil)
-	require.Nil(t, result.Reasoning)
-	require.Empty(t, result.SupportedReasoningLevels)
+	selections := []openAIModelSelection{{}, {catalog: true}}
+	for _, selection := range selections {
+		result := convertModelToOpenAIExtended(ctx, m, selection)
+		require.Nil(t, result.Reasoning)
+		require.Empty(t, result.SupportedReasoningLevels)
+	}
 	card.Reasoning.SupportDeclared = true
-	result = convertModelToOpenAIExtended(ctx, m, nil)
-	require.NotNil(t, result.Reasoning)
-	require.False(t, *result.Reasoning)
+	for _, selection := range selections {
+		result := convertModelToOpenAIExtended(ctx, m, selection)
+		require.NotNil(t, result.Reasoning)
+		require.False(t, *result.Reasoning)
+	}
 	card.Reasoning.Supported = true
 	require.Equal(t, []string{"low"}, modelDiscoveryRoutes(ctx, m, llm.APIFormatOpenAIResponse).reasoningLevels(card))
 	require.Equal(t, []string{"low", "high"}, modelDiscoveryRoutes(ctx, m, llm.APIFormatAnthropicMessage).reasoningLevels(card))
@@ -126,6 +131,10 @@ func TestAnthropicDiscoveryRequiresCompleteNativeCapabilities(t *testing.T) {
 		ollama.Connections = []*biz.ModelChannelConnection{{Channel: &ent.Channel{ID: 4, Status: channel.StatusEnabled, Type: channel.TypeOllama}, Models: []biz.ChannelModelEntry{{ActualModel: "local"}}}}
 		routes := modelDiscoveryRoutes(t.Context(), ollama, llm.APIFormatOpenAIResponse)
 		require.Empty(t, routes.reasoningLevels(card))
+		ollama.Connections = append(ollama.Connections, m.Connections...)
+		row := convertModelToOpenAIExtended(t.Context(), ollama, openAIModelSelection{catalog: true})
+		require.NotEmpty(t, row.SupportedProtocols)
+		require.Empty(t, row.SupportedReasoningLevels)
 	})
 	m.Connections = append(m.Connections, &biz.ModelChannelConnection{Models: []biz.ChannelModelEntry{{ActualModel: "converted"}}, Channel: &ent.Channel{ID: 3, Status: channel.StatusEnabled, Type: channel.TypeOpenai}})
 	require.Nil(t, anthropicModel(t.Context(), m).Capabilities)

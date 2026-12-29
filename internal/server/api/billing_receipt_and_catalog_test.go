@@ -171,9 +171,8 @@ func TestModelDeliverableProtocols_IncludesProtocolsEndpointsAndPricing(t *testi
 		},
 	}
 
-	extended := convertModelToOpenAIExtended(context.Background(), facade, map[string]bool{
-		"protocols": true,
-		"pricing":   true,
+	extended := convertModelToOpenAIExtended(context.Background(), facade, openAIModelSelection{
+		fields: map[string]bool{"protocols": true, "pricing": true},
 	})
 	require.Equal(t, []string{"chat_completions", "responses"}, extended.SupportedProtocols)
 	require.Equal(t, []string{"/v1/chat/completions", "/v1/responses"}, extended.SupportedEndpoints)
@@ -184,6 +183,143 @@ func TestModelDeliverableProtocols_IncludesProtocolsEndpointsAndPricing(t *testi
 	require.NotNil(t, extended.Pricing.Input)
 	require.InDelta(t, 0.5, *extended.Pricing.Input, 1e-9)
 	require.InDelta(t, 1.5, extended.Pricing.Output, 1e-9)
+}
+
+func TestListModelsCrossProtocolDiscovery(t *testing.T) {
+	db, channels, system, router, ctx := setupOpenAIRetrieveTest(t)
+	addChannel := func(kind channel.Type, ids []string, restrict string) *ent.Channel {
+		t.Helper()
+		return db.Channel.Create().SetName(string(kind)).SetType(kind).
+			SetBaseURL("https://example.invalid").SetCredentials(objects.ChannelCredentials{}).
+			SetSupportedModels(ids).SetDefaultTestModel(ids[0]).SetStatus(channel.StatusEnabled).
+			SetSettings(&objects.ChannelSettings{
+				ProtocolPolicy:   &objects.ChannelProtocolPolicy{SameProtocolOnly: true},
+				TransformOptions: objects.TransformOptions{ReasoningEffortMapping: []llm.ReasoningEffortMapping{{From: restrict, To: "unlisted"}}},
+			}).SaveX(ctx)
+	}
+	messages := addChannel(channel.TypeAnthropic, []string{"messages-only", "mixed"}, "high")
+	gemini := addChannel(channel.TypeGemini, []string{"gemini-only"}, "high")
+	openai := addChannel(channel.TypeOpenai, []string{"mixed"}, "medium")
+	// SameProtocolOnly excludes the Ollama outbound for all four client protocols.
+	excluded := addChannel(channel.TypeOllama, []string{"mixed"}, "low")
+	channels.SetEnabledChannelsForTest([]*biz.Channel{{Channel: messages}, {Channel: gemini}, {Channel: openai}, {Channel: excluded}})
+
+	price := decimal.RequireFromString("0.5")
+	addModel := func(id string, sources ...*ent.Channel) *ent.Model {
+		t.Helper()
+		settings := &objects.ModelSettings{}
+		for _, ch := range sources {
+			settings.Associations = append(settings.Associations, &objects.ModelAssociation{
+				Type: "channel_model", ChannelModel: &objects.ChannelModelAssociation{ChannelID: ch.ID, ModelID: id},
+			})
+		}
+		return db.Model.Create().SetDeveloper("fixture").SetName(id).SetModelID(id).SetType(model.TypeChat).
+			SetGroup("chat").SetIcon("test").SetStatus(model.StatusEnabled).SetSettings(settings).
+			SetModelCard(&objects.ModelCard{
+				Modalities:       objects.ModelCardModalities{Input: []string{"text", "image"}},
+				Reasoning:        objects.ModelCardReasoning{Supported: true},
+				ReasoningEfforts: []string{"low", "medium", "high"},
+				Limit:            objects.ModelCardLimit{Context: 1000, Output: 100},
+				Price: &objects.ModelPrice{Items: []objects.ModelPriceItem{
+					{ItemCode: objects.PriceItemCodeUsage, Pricing: objects.Pricing{Mode: objects.PricingModeUsagePerUnit, UsagePerUnit: &price}},
+				}},
+			}).SaveX(ctx)
+	}
+	addModel("messages-only", messages)
+	geminiModel := addModel("gemini-only", gemini)
+	addModel("mixed", openai, messages, excluded)
+
+	get := func(query string) map[string]OpenAIModel {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/models"+query, nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		var list struct{ Data []OpenAIModel }
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &list))
+		require.Len(t, list.Data, 3, query)
+		rows := make(map[string]OpenAIModel)
+		for _, row := range list.Data {
+			rows[row.ID] = row
+		}
+		return rows
+	}
+	const fields = "context_length,max_output_tokens,input_modalities,reasoning,supported_reasoning_levels,capabilities,modalities"
+	for _, tc := range []struct{ query, wantName string }{
+		{"?include_protocols=1", ""},
+		{"?include_protocols=1&include=" + fields, ""},
+		{"?include_protocols=true&include=all", "gemini-only"},
+	} {
+		rows := get(tc.query)
+		require.Equal(t, tc.wantName, rows["gemini-only"].Name, tc.query)
+		require.Equal(t, []string{"messages"}, rows["messages-only"].SupportedProtocols)
+		require.Equal(t, []string{"gemini"}, rows["gemini-only"].SupportedProtocols)
+		require.Contains(t, rows["mixed"].SupportedProtocols, "messages")
+		require.Contains(t, rows["mixed"].SupportedProtocols, "chat_completions")
+		for _, row := range rows {
+			require.Equal(t, []string{"text", "image"}, row.InputModalities, row.ID)
+			require.NotNil(t, row.Reasoning, row.ID)
+			require.True(t, *row.Reasoning, row.ID)
+			require.Equal(t, 1000, row.ContextLength)
+		}
+		require.Equal(t, []string{"low", "medium"}, rows["messages-only"].SupportedReasoningLevels)
+		require.Equal(t, []string{"low", "medium"}, rows["gemini-only"].SupportedReasoningLevels)
+		require.Equal(t, []string{"low"}, rows["mixed"].SupportedReasoningLevels)
+	}
+	row := get("?include_protocols=1&include=reasoning")["messages-only"]
+	require.Equal(t, []string{"messages"}, row.SupportedProtocols)
+	require.NotNil(t, row.Reasoning)
+	require.True(t, *row.Reasoning)
+	require.NotNil(t, row.Pricing)
+	require.NotNil(t, row.Pricing.Input)
+	require.Equal(t, 0.5, *row.Pricing.Input)
+	require.Nil(t, row.InputModalities)
+	require.Nil(t, row.SupportedReasoningLevels)
+	require.Zero(t, row.ContextLength)
+	require.Nil(t, row.Capabilities)
+	require.Nil(t, row.Modalities)
+
+	for _, query := range []string{"", "?include=all", "?include=protocols," + fields} {
+		rows := get(query)
+		for _, id := range []string{"messages-only", "gemini-only"} {
+			require.Nil(t, rows[id].InputModalities, query)
+			require.Nil(t, rows[id].Reasoning, query)
+			require.Nil(t, rows[id].SupportedReasoningLevels, query)
+		}
+		require.Equal(t, []string{"low", "high"}, rows["mixed"].SupportedReasoningLevels, query)
+	}
+	for _, id := range []string{"messages-only", "gemini-only", "mixed"} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/models/"+id+"?include=all&include_protocols=1", nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		var detail OpenAIModel
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &detail))
+		require.Equal(t, id, detail.Name)
+		if id == "mixed" {
+			require.Equal(t, []string{"low", "high"}, detail.SupportedReasoningLevels)
+		} else {
+			require.Nil(t, detail.InputModalities)
+			require.Nil(t, detail.Reasoning)
+			require.Nil(t, detail.SupportedReasoningLevels)
+		}
+	}
+	require.NoError(t, system.SetModelSettings(ctx, biz.SystemModelSettings{DefaultModelAPIIncludeAll: true}))
+	full := get("?include_protocols=1")["gemini-only"]
+	require.Equal(t, "gemini-only", full.Name)
+	require.Equal(t, []string{"low", "medium"}, full.SupportedReasoningLevels)
+	require.Nil(t, get("")["gemini-only"].Reasoning)
+
+	geminiModel.Settings.Associations[0].When = &objects.ModelAssociationWhen{
+		Enabled:   true,
+		Condition: &objects.Condition{Type: objects.ConditionTypeCondition, Field: "stream", Operator: "eq", Value: true},
+	}
+	db.Model.UpdateOne(geminiModel).SetSettings(geminiModel.Settings).ExecX(ctx)
+	conditional := get("?include_protocols=1")["gemini-only"]
+	require.Empty(t, conditional.SupportedProtocols)
+	require.Equal(t, []string{"gemini"}, conditional.ConditionalProtocols)
+	require.Equal(t, []string{"text", "image"}, conditional.InputModalities)
+	require.NotNil(t, conditional.Reasoning)
+	require.True(t, *conditional.Reasoning)
+	require.Equal(t, []string{"low", "medium"}, conditional.SupportedReasoningLevels)
 }
 
 func TestListModelsPublishesOnlyPublicProtocolConditions(t *testing.T) {
@@ -202,7 +338,11 @@ func TestListModelsPublishesOnlyPublicProtocolConditions(t *testing.T) {
 		}}}
 	}
 	m := db.Model.Create().SetDeveloper("fixture").SetName("Chat").SetModelID("chat").SetType(model.TypeChat).
-		SetGroup("pilot").SetIcon("test").SetModelCard(&objects.ModelCard{Limit: objects.ModelCardLimit{Context: 1000, Output: 100}}).
+		SetGroup("pilot").SetIcon("test").
+		SetModelCard(&objects.ModelCard{
+			Limit:      objects.ModelCardLimit{Context: 1000, Output: 100},
+			Modalities: objects.ModelCardModalities{Input: []string{"text"}},
+		}).
 		SetStatus(model.StatusEnabled).SetSettings(configure(stream)).SaveX(ctx)
 	get := func() OpenAIModel {
 		t.Helper()
@@ -215,6 +355,7 @@ func TestListModelsPublishesOnlyPublicProtocolConditions(t *testing.T) {
 		require.Len(t, list.Data, 1)
 		row := list.Data[0]
 		require.Equal(t, "Chat", row.Name)
+		require.Equal(t, []string{"text"}, row.InputModalities)
 		require.Contains(t, row.ConditionalProtocols, "chat_completions")
 		require.NotContains(t, row.SupportedProtocols, "chat_completions")
 		return row

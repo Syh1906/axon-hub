@@ -30,11 +30,10 @@ type ModelDiscoveryFields struct {
 	ProtocolConditions       map[string][]objects.Condition `json:"protocol_conditions,omitempty"`
 }
 
-type deliverableProtocolSummary struct {
-	Protocols            []string
-	Endpoints            []string
-	ConditionalProtocols []string
-	ProtocolConditions   map[string][]objects.Condition
+type discoveryProtocol struct {
+	format   llm.APIFormat
+	protocol string
+	endpoint string
 }
 
 // Never publish channel routing headers or values in a public model listing.
@@ -65,69 +64,102 @@ func publicProtocolCondition(c *objects.Condition) bool {
 	return false
 }
 
-func modelDeliverableProtocols(ctx context.Context, m biz.ModelFacade) deliverableProtocolSummary {
-	// InspectMatchedProtocolRoutes probes chat requests. Shared channel endpoints
-	// do not establish chat support for embeddings, images or other model types.
-	if m.ConfiguredModel.Type != model.TypeChat || m.ConfiguredModel.ModelCard == nil {
-		return deliverableProtocolSummary{}
+func (out *ModelDiscoveryFields) addProtocol(spec discoveryProtocol, routes []*orchestrator.ProtocolRoute) {
+	var conditions []objects.Condition
+	conditional := false
+	for _, route := range routes {
+		switch route.State {
+		case "native", "converted":
+			out.SupportedProtocols = append(out.SupportedProtocols, spec.protocol)
+			out.SupportedEndpoints = append(out.SupportedEndpoints, spec.endpoint)
+			return
+		case "conditional":
+			conditional = true
+			if publicProtocolCondition(route.Condition) {
+				conditions = append(conditions, *route.Condition)
+			}
+		}
 	}
+	if conditional {
+		out.ConditionalProtocols = append(out.ConditionalProtocols, spec.protocol)
+		if len(conditions) > 0 {
+			if out.ProtocolConditions == nil {
+				out.ProtocolConditions = make(map[string][]objects.Condition)
+			}
+			out.ProtocolConditions[spec.protocol] = conditions
+		}
+	}
+}
 
-	type probeSpec struct {
-		format   llm.APIFormat
-		protocol string
-		endpoint string
-	}
-	specs := []probeSpec{
-		{format: llm.APIFormatOpenAIChatCompletion, protocol: "chat_completions", endpoint: "/v1/chat/completions"},
-		{format: llm.APIFormatOpenAIResponse, protocol: "responses", endpoint: "/v1/responses"},
-		{format: llm.APIFormatAnthropicMessage, protocol: "messages", endpoint: "/v1/messages"},
-		{format: llm.APIFormatGeminiContents, protocol: "gemini", endpoint: "/v1beta/models"},
-	}
-	matches := m.DiscoveryMatches()
-	var out deliverableProtocolSummary
-	for _, spec := range specs {
-		routes := orchestrator.InspectMatchedProtocolRoutes(ctx, m.TargetID, spec.format, matches)
-		hasUnconditional := false
-		hasConditional := false
-		var conditions []objects.Condition
-		for _, route := range routes {
-			switch route.State {
-			case "native", "converted":
-				hasUnconditional = true
-			case "conditional":
-				hasConditional = true
-				if publicProtocolCondition(route.Condition) {
-					conditions = append(conditions, *route.Condition)
-				}
+func openAIModelDiscovery(ctx context.Context, m biz.ModelFacade, selection openAIModelSelection) ModelDiscoveryFields {
+	var out ModelDiscoveryFields
+	wantInput := selection.includes("input_modalities")
+	wantReasoning := selection.includes("reasoning")
+	wantLevels := selection.includes("supported_reasoning_levels")
+	wantFields := wantInput || wantReasoning || wantLevels
+	var eligible discoveryRoutes
+	// Probing chat endpoints cannot establish support for other model types.
+	if m.ConfiguredModel.Type == model.TypeChat {
+		wantProtocols := selection.includes("protocols")
+		if !wantFields && !wantProtocols {
+			return out
+		}
+		matches := m.DiscoveryMatches()
+		var channels map[int]*ent.Channel
+		if wantFields {
+			eligible, channels = newDiscoveryRoutes(m)
+		}
+		for _, spec := range []discoveryProtocol{
+			{llm.APIFormatOpenAIChatCompletion, "chat_completions", "/v1/chat/completions"},
+			{llm.APIFormatOpenAIResponse, "responses", "/v1/responses"},
+			{llm.APIFormatAnthropicMessage, "messages", "/v1/messages"},
+			{llm.APIFormatGeminiContents, "gemini", "/v1beta/models"},
+		} {
+			openAI := spec.format == llm.APIFormatOpenAIChatCompletion || spec.format == llm.APIFormatOpenAIResponse
+			collect := wantFields && (selection.catalog || openAI)
+			if !wantProtocols && !collect {
+				continue
+			}
+			routes := orchestrator.InspectMatchedProtocolRoutes(ctx, m.TargetID, spec.format, matches)
+			if wantProtocols {
+				out.addProtocol(spec, routes)
+			}
+			if collect {
+				eligible.add(routes, channels)
 			}
 		}
-		if hasUnconditional {
-			out.Protocols = append(out.Protocols, spec.protocol)
-			out.Endpoints = append(out.Endpoints, spec.endpoint)
-		} else if hasConditional {
-			out.ConditionalProtocols = append(out.ConditionalProtocols, spec.protocol)
-			if len(conditions) > 0 {
-				if out.ProtocolConditions == nil {
-					out.ProtocolConditions = make(map[string][]objects.Condition)
-				}
-				out.ProtocolConditions[spec.protocol] = conditions
-			}
+		if len(eligible.channels) == 0 {
+			return out
 		}
+	}
+	card := m.ConfiguredModel.ModelCard
+	if wantInput {
+		out.InputModalities = card.Modalities.Input
+	}
+	if wantReasoning {
+		out.Reasoning = declaredReasoning(card)
+	}
+	if wantLevels {
+		out.SupportedReasoningLevels = eligible.reasoningLevels(card)
 	}
 	return out
 }
 
+func declaredReasoning(card *objects.ModelCard) *bool {
+	if card.Reasoning.Supported || card.Reasoning.SupportDeclared {
+		return &card.Reasoning.Supported
+	}
+	return nil
+}
+
 func (r discoveryRoutes) fields(card *objects.ModelCard) ModelDiscoveryFields {
-	fields := ModelDiscoveryFields{
+	return ModelDiscoveryFields{
 		ContextLength:            card.Limit.Context,
 		MaxOutputTokens:          card.Limit.Output,
 		InputModalities:          card.Modalities.Input,
+		Reasoning:                declaredReasoning(card),
 		SupportedReasoningLevels: r.reasoningLevels(card),
 	}
-	if card.Reasoning.Supported || card.Reasoning.SupportDeclared {
-		fields.Reasoning = &card.Reasoning.Supported
-	}
-	return fields
 }
 
 func modelDiscoveryFields(ctx context.Context, m biz.ModelFacade, formats ...llm.APIFormat) ModelDiscoveryFields {
@@ -145,26 +177,35 @@ func modelDiscoveryFields(ctx context.Context, m biz.ModelFacade, formats ...llm
 	return routes.fields(card)
 }
 
-func modelDiscoveryRoutes(ctx context.Context, m biz.ModelFacade, formats ...llm.APIFormat) discoveryRoutes {
+func newDiscoveryRoutes(m biz.ModelFacade) (discoveryRoutes, map[int]*ent.Channel) {
 	channels := make(map[int]*ent.Channel, len(m.Connections))
 	for _, conn := range m.Connections {
 		channels[conn.Channel.ID] = conn.Channel
 	}
-	result := discoveryRoutes{nativeMessages: true, forwardsEffort: true}
+	return discoveryRoutes{nativeMessages: true, forwardsEffort: true}, channels
+}
+
+func (r *discoveryRoutes) add(routes []*orchestrator.ProtocolRoute, channels map[int]*ent.Channel) {
+	for _, route := range routes {
+		if route.State == "excluded" {
+			continue
+		}
+		// Effort mappings belong to the channel, but retry models can use different outbounds.
+		if ch := channels[route.ChannelID]; ch != nil {
+			r.channels = append(r.channels, ch)
+			delete(channels, route.ChannelID)
+		}
+		r.nativeMessages = r.nativeMessages && route.APIFormat == llm.APIFormatAnthropicMessage.String()
+		// The Ollama chat outbound has no request option for reasoning effort.
+		r.forwardsEffort = r.forwardsEffort && route.APIFormat != llm.APIFormatOllamaChat.String()
+	}
+}
+
+func modelDiscoveryRoutes(ctx context.Context, m biz.ModelFacade, formats ...llm.APIFormat) discoveryRoutes {
+	result, channels := newDiscoveryRoutes(m)
 	matches := m.DiscoveryMatches()
 	for _, format := range formats {
-		for _, route := range orchestrator.InspectMatchedProtocolRoutes(ctx, m.TargetID, format, matches) {
-			if route.State == "excluded" {
-				continue
-			}
-			if ch := channels[route.ChannelID]; ch != nil {
-				result.channels = append(result.channels, ch)
-				delete(channels, route.ChannelID)
-			}
-			result.nativeMessages = result.nativeMessages && route.APIFormat == llm.APIFormatAnthropicMessage.String()
-			// The Ollama chat outbound has no request option for reasoning effort.
-			result.forwardsEffort = result.forwardsEffort && route.APIFormat != llm.APIFormatOllamaChat.String()
-		}
+		result.add(orchestrator.InspectMatchedProtocolRoutes(ctx, m.TargetID, format, matches), channels)
 	}
 	return result
 }

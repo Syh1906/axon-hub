@@ -660,12 +660,14 @@ AxonHub provides an enhanced `/v1/models` endpoint that lists available models w
 
 **Endpoints:**
 - `GET /v1/models` - List available models
+- `GET /v1/models/{model}` - Retrieve one model
 
 ### Query Parameters
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `include` | string | ❌ | Comma-separated list of fields to include, or "all" for all extended fields |
+| `include` | string | No | Comma-separated list of fields to include, or `all` for all extended fields |
+| `include_protocols` | boolean | No | Applies only to `GET /v1/models`. Set to `1` or `true` (case-insensitive) for the [cross-protocol model catalog](#cross-protocol-model-catalog) |
 
 ### Available Fields for Include
 
@@ -679,10 +681,28 @@ AxonHub provides an enhanced `/v1/models` endpoint that lists available models w
 | `capabilities` | object | Model capabilities (vision, tool_call, reasoning) |
 | `input_modalities` | string array | Input types declared on the registered model card |
 | `reasoning` | boolean | Declared reasoning support; unknown support is omitted |
-| `supported_reasoning_levels` | string array | Configured effort levels that all eligible Chat and Responses routes can forward after channel mapping. Omitted if a selected outbound uses Ollama Chat, which cannot forward effort levels |
+| `supported_reasoning_levels` | string array | Configured effort levels that all [matching routes](#cross-protocol-model-catalog) visible to the calling key can forward after channel mapping. Omitted if any route uses Ollama Chat, which cannot forward effort levels |
+| `protocols` | field group | `supported_protocols` and `supported_endpoints` list unconditional protocols and endpoints. `conditional_protocols` lists protocols available only under certain conditions. `protocol_conditions` lists the public conditions |
 | `pricing` | object | Pricing information (input, output, cache_read, cache_write) |
 | `icon` | string | Model icon URL |
 | `type` | string | Model type (`chat`, `embedding`, `image_generation`, `rerank`, `video_generation`) |
+
+### Cross-Protocol Model Catalog
+
+`GET /v1/models?include_protocols=1` lists only chat models with a model card and at least one matching route on a channel visible to the calling key. Conditional routes count. A listing does not guarantee inference permission, sufficient quota, or live upstream availability.
+
+| Protocol ID | Endpoint |
+| --- | --- |
+| `chat_completions` | `/v1/chat/completions` |
+| `responses` | `/v1/responses` |
+| `messages` | `/v1/messages` |
+| `gemini` | `/v1beta/models` |
+
+Chat models need a matching route to report `input_modalities`, `reasoning`, and `supported_reasoning_levels`. The catalog checks all four protocols. Ordinary lists and single-model requests check only Chat Completions and Responses for these fields, even with `protocols` or `include=all` selected. `GET /v1/models/{model}` ignores `include_protocols`.
+
+- By default, the catalog includes protocols, available pricing, context and output limits, `capabilities`, `modalities`, and the three discovery fields above when known.
+- The catalog returns all available extended fields with `include=all`, or when `include` is omitted and full model information is enabled by default.
+- With an explicit field list, the catalog adds only protocols and available pricing to the selection. For example, `?include_protocols=1&include=reasoning` omits input types and effort levels.
 
 ### Default model list
 

@@ -617,12 +617,14 @@ AxonHub 提供增强的 `/v1/models` 端点，可列出可用模型并选择性�
 
 **端点：**
 - `GET /v1/models` - 列出可用模型
+- `GET /v1/models/{model}` - 查询单个模型
 
 ### 查询参数
 
 | 参数 | 类型 | 必填 | 描述 |
 |-----------|------|----------|-------------|
-| `include` | 字符串 | ❌ | 要包含的字段列表，以逗号分隔，或使用 "all" 包含所有扩展字段 |
+| `include` | 字符串 | 否 | 用逗号分隔字段名，或传 `all` 选择全部扩展字段 |
+| `include_protocols` | 布尔值 | 否 | 仅 `GET /v1/models` 支持。传 `1` 或 `true`（不区分大小写）获取[跨协议模型目录](#跨协议模型目录) |
 
 ### 可用字段
 
@@ -636,10 +638,28 @@ AxonHub 提供增强的 `/v1/models` 端点，可列出可用模型并选择性�
 | `capabilities` | 对象 | 模型能力（vision, tool_call, reasoning） |
 | `input_modalities` | 字符串数组 | 模型卡声明的输入类型 |
 | `reasoning` | 布尔值 | 已声明的推理支持；旧卡未明确关闭时省略未知值 |
-| `supported_reasoning_levels` | 字符串数组 | 当前密钥可用的 Chat 和 Responses 路线经渠道映射后均能传递的已配置档位。有路线使用无法传递档位的 Ollama Chat 出口时省略 |
+| `supported_reasoning_levels` | 字符串数组 | 经渠道映射后，当前密钥的所有[匹配路由](#跨协议模型目录)都能传递的已配置推理档位。任一路由使用无法传递档位的 Ollama Chat 出口时省略 |
+| `protocols` | 字段组 | `supported_protocols` 和 `supported_endpoints` 列出无条件可用的协议和端点。`conditional_protocols` 列出仅在特定条件下可用的协议，`protocol_conditions` 列出可公开的条件 |
 | `pricing` | 对象 | 定价信息（input, output, cache_read, cache_write） |
 | `icon` | 字符串 | 模型图标 URL |
 | `type` | 字符串 | 模型类型（`chat`、`embedding`、`image_generation`、`rerank`、`video_generation`） |
+
+### 跨协议模型目录
+
+`GET /v1/models?include_protocols=1` 只列出有模型卡、且在当前密钥可见的渠道中至少有一条匹配路由的聊天模型。条件路由也计入。目录不保证账号有推理权限、配额充足或上游实时可用。
+
+| 协议标识 | 端点 |
+| --- | --- |
+| `chat_completions` | `/v1/chat/completions` |
+| `responses` | `/v1/responses` |
+| `messages` | `/v1/messages` |
+| `gemini` | `/v1beta/models` |
+
+聊天模型的 `input_modalities`、`reasoning` 和 `supported_reasoning_levels` 需要有匹配路由才会返回。跨协议目录检查以上四种协议。普通列表和单模型详情只检查 Chat Completions 和 Responses，即使选择 `protocols` 或 `include=all` 也一样。`GET /v1/models/{model}` 忽略 `include_protocols`。
+
+- 目录默认返回协议、可用的定价、上下文长度、输出上限、`capabilities`、`modalities` 和上述三项已知能力。
+- 传 `include=all`，或开启「/v1/models 默认返回完整模型信息」且省略 `include` 时，目录返回全部可用的扩展字段。
+- 显式选择字段时，目录只额外附带协议和可用的定价。例如 `?include_protocols=1&include=reasoning` 不会附带输入类型和推理档位。
 
 ### 默认模型列表
 

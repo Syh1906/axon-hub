@@ -707,10 +707,17 @@ func convertModelFacadeToOpenAIModel(m biz.ModelFacade) OpenAIModel {
 	}
 }
 
-// convertModelToOpenAIExtended transforms an ent.Model to OpenAIModel with extended metadata fields.
-// It safely handles absent model cards and unconfigured pricing.
-// A nil include set requests all extended fields. Alias metadata comes from its admitted target.
-func convertModelToOpenAIExtended(ctx context.Context, visible biz.ModelFacade, include map[string]bool) OpenAIModel {
+type openAIModelSelection struct {
+	fields  map[string]bool // nil selects all extended fields.
+	catalog bool            // Only include_protocols opts into cross-protocol discovery.
+}
+
+func (s openAIModelSelection) includes(field string) bool {
+	return s.fields == nil || s.fields[field] || (s.catalog && (field == "protocols" || field == "pricing"))
+}
+
+// Alias metadata comes from its admitted target.
+func convertModelToOpenAIExtended(ctx context.Context, visible biz.ModelFacade, selection openAIModelSelection) OpenAIModel {
 	m := visible.ConfiguredModel
 	result := OpenAIModel{
 		ID:      visible.ID,
@@ -719,17 +726,7 @@ func convertModelToOpenAIExtended(ctx context.Context, visible biz.ModelFacade, 
 		OwnedBy: m.Developer,
 	}
 
-	// Helper function to check if a field should be included
-	shouldInclude := func(field string) bool {
-		if include == nil {
-			return true // all fields included
-		}
-		return include[field]
-	}
-
-	// Always include basic fields (ID, Object, Created, OwnedBy) - they're set above
-
-	// Optional fields
+	shouldInclude := selection.includes
 	if shouldInclude("name") {
 		result.Name = m.Name
 	}
@@ -745,20 +742,8 @@ func convertModelToOpenAIExtended(ctx context.Context, visible biz.ModelFacade, 
 		}
 	}
 
-	if m.ModelCard != nil && (shouldInclude("input_modalities") || shouldInclude("reasoning") || shouldInclude("supported_reasoning_levels")) {
-		fields := modelDiscoveryFields(ctx, visible, llm.APIFormatOpenAIChatCompletion, llm.APIFormatOpenAIResponse)
-		if shouldInclude("input_modalities") {
-			result.InputModalities = fields.InputModalities
-		}
-		if shouldInclude("reasoning") {
-			result.Reasoning = fields.Reasoning
-		}
-		if shouldInclude("supported_reasoning_levels") {
-			result.SupportedReasoningLevels = fields.SupportedReasoningLevels
-		}
-	}
 	if m.ModelCard != nil {
-		// Modalities, Capabilities, ContextLength, MaxOutputTokens, Pricing come from ModelCard
+		result.ModelDiscoveryFields = openAIModelDiscovery(ctx, visible, selection)
 		if shouldInclude("modalities") {
 			input := m.ModelCard.Modalities.Input
 			if input == nil {
@@ -802,13 +787,6 @@ func convertModelToOpenAIExtended(ctx context.Context, visible biz.ModelFacade, 
 			}
 			result.Pricing = &pricing
 		}
-	}
-	if shouldInclude("protocols") {
-		summary := modelDeliverableProtocols(ctx, visible)
-		result.SupportedProtocols = summary.Protocols
-		result.SupportedEndpoints = summary.Endpoints
-		result.ConditionalProtocols = summary.ConditionalProtocols
-		result.ProtocolConditions = summary.ProtocolConditions
 	}
 	return result
 }
@@ -896,7 +874,7 @@ func (handlers *OpenAIHandlers) RetrieveModel(c *gin.Context) {
 		return
 	}
 
-	result := convertModelToOpenAIExtended(ctx, visibleModel, include)
+	result := convertModelToOpenAIExtended(ctx, visibleModel, openAIModelSelection{fields: include})
 	c.JSON(http.StatusOK, result)
 }
 
@@ -913,10 +891,10 @@ func (handlers *OpenAIHandlers) ListModels(c *gin.Context) {
 	include, needFullData := parseOpenAIModelInclude(includeParam, handlers.SystemService.ModelSettingsOrDefault(ctx).DefaultModelAPIIncludeAll)
 	if includeProtocols {
 		if include == nil && !needFullData {
-			include = map[string]bool{"protocols": true, "pricing": true, "context_length": true, "max_output_tokens": true, "capabilities": true, "modalities": true}
-		} else if include != nil {
-			include["protocols"] = true
-			include["pricing"] = true
+			include = map[string]bool{
+				"context_length": true, "max_output_tokens": true, "capabilities": true, "modalities": true,
+				"input_modalities": true, "reasoning": true, "supported_reasoning_levels": true,
+			}
 		}
 		needFullData = true
 	}
@@ -951,12 +929,13 @@ func (handlers *OpenAIHandlers) ListModels(c *gin.Context) {
 			return row
 		})
 	} else {
+		selection := openAIModelSelection{fields: include, catalog: includeProtocols}
 		openaiModels = make([]OpenAIModel, 0, len(visibleModels))
 		for _, m := range visibleModels {
 			if includeProtocols && (m.ConfiguredModel == nil || m.ConfiguredModel.ModelCard == nil) {
 				continue
 			}
-			row := convertModelToOpenAIExtended(ctx, m, include)
+			row := convertModelToOpenAIExtended(ctx, m, selection)
 			if includeProtocols && len(row.SupportedProtocols) == 0 && len(row.ConditionalProtocols) == 0 {
 				continue
 			}
