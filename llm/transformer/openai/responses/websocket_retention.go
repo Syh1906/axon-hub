@@ -35,7 +35,7 @@ func (pc *pooledWebSocketConn) rememberTurn(input []json.RawMessage, responseID 
 	}
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
-	if pc.closed {
+	if pc.unusable || pc.closed {
 		return false
 	}
 	pc.lastResponseID = strings.TrimSpace(responseID)

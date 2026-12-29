@@ -1,5 +1,12 @@
 # Fork 维护台账
 
+## Responses WS 故障隔离与推理上传（未发布）
+
+- [连接池](../llm/transformer/openai/responses/websocket_pool_fault_test.go)：同步上游时，在 Linux 下用 `-race` 验证停读的 TLS 连接不阻塞其他会话、读错后旧租约不能再写、回收只归还一次历史预算。写后结果未知时不得改走 HTTP 或备用渠道。
+- [能力与新建保护](../internal/server/biz/channel_websocket_dial.go)：协议拒绝与临时拨号失败分开。核对[三方言回查](../internal/server/biz/channel_websocket_sql_test.go)不会越过过期的拒绝记录恢复更早的验证。
+- [续聊与计费](../internal/server/orchestrator/execution_safety_test.go)：写前超限保留父响应，缩小输入后仍可复用。含有可能执行证据时不得撤销派发。排查跨站请求见 [Codex 接入](zh/guides/codex-integration.md#客户端-ws-与渠道-ws)。
+- [推理上传](../internal/server/api/request_body_error_test.go)：核对追踪开关、压缩和配额拒绝不改变各协议的错误格式。字典缺失仍用 409 和缺失确认头，客户端取消不写 499。
+
 ## Responses WS 连续拒收与发版交接（未发布）
 
 - [续聊](zh/guides/codex-integration.md#websocket-与-http-回退)：保留按已交付响应隔离的 4／8／16 轮全量间隔。同步上游时用[多流用例](../internal/server/api/responses_adaptive_test.go)核对实际发帧、工具历史、独立流与单次结算。HTTP 入口不参与退避。

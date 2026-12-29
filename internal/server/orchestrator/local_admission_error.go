@@ -14,10 +14,12 @@ import (
 // plugin overload stops failover and precedes creation of this attempt's record;
 // channel queue/RPM rejection may fail over and has a record to finish.
 func isLocalAdmissionError(err error) bool {
-	if errors.Is(err, httpclient.ErrRequestNotSent) {
-		if rejection, ok := errors.AsType[*llm.ResponseError](err); ok && rejection.Detail.Code == "no_compatible_endpoint" {
-			return true
-		}
+	if httpclient.IsLocalWebSocketRejection(err) {
+		return true
+	}
+	if rejection, ok := errors.AsType[*llm.ResponseError](err); ok && rejection.Detail.Code == "no_compatible_endpoint" &&
+		errors.Is(err, httpclient.ErrRequestNotSent) && !errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
+		return true
 	}
 	return isChannelQueueError(err) || isLocalRPMExhaustedError(err) || isPluginOverloaded(err) || isChannelCooldownError(err) || biz.IsBudgetDenied(err) || CompactionRetryAfter(err) > 0
 }

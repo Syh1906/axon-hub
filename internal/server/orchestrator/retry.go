@@ -15,7 +15,7 @@ import (
 )
 
 func isRetryableError(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
 		return false
 	}
 
@@ -24,7 +24,7 @@ func isRetryableError(err error) bool {
 }
 
 func isRetryableErrorForChannel(err error, ch *biz.Channel) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
 		return false
 	}
 	if isRetryableTransportError(err) {

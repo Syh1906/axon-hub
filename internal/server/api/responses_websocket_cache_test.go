@@ -324,7 +324,7 @@ func TestResponsesCachePingIntervalChangesOnLiveConnection(t *testing.T) {
 		pings := make(responsesPingRecorder, 1)
 		done := make(chan struct{})
 		defer close(done)
-		go runResponsesWebSocketPings(t.Context(), pings, done, c)
+		go runResponsesWebSocketPings(t.Context(), pings, done, c, nil)
 		synctest.Wait()
 		next := *c.policy.Load()
 		next.PingSeconds = 15

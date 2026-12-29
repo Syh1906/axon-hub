@@ -519,11 +519,16 @@ func extractExecutionErrorInfo(err error, secret string) *biz.ExecutionErrorInfo
 	if err == nil {
 		return nil
 	}
-	failure := &objects.RequestExecutionFailure{Source: "gateway", MayHaveExecuted: errors.Is(err, httpclient.ErrRequestMayHaveExecuted)}
+	failure := &objects.RequestExecutionFailure{
+		Source: "gateway", MayHaveExecuted: errors.Is(err, httpclient.ErrRequestMayHaveExecuted), ConfirmedUnsent: transportConfirmedUnsent(err),
+	}
 	info := &biz.ExecutionErrorInfo{Failure: failure}
 	if ruled, ok := errors.AsType[*ReplyRuleError](err); ok {
 		if ruled.Original != nil {
-			return extractExecutionErrorInfo(ruled.Original, secret)
+			original := extractExecutionErrorInfo(ruled.Original, secret)
+			original.Failure.MayHaveExecuted = original.Failure.MayHaveExecuted || failure.MayHaveExecuted
+			original.Failure.ConfirmedUnsent = !original.Failure.MayHaveExecuted && (original.Failure.ConfirmedUnsent || failure.ConfirmedUnsent)
+			return original
 		}
 		info.StatusCode = &ruled.UpstreamStatus
 		failure.Source = "upstream_http"

@@ -7,7 +7,18 @@ import (
 
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/objects"
+	"github.com/looplj/axonhub/internal/server/middleware"
+	"github.com/looplj/axonhub/llm/transformer"
 )
+
+func writeRequestBodyError(c *gin.Context, err error, inbound transformer.Inbound) {
+	failure := middleware.RequestBodyResponse(c, err)
+	if failure == nil {
+		return
+	}
+	httpErr := inbound.TransformError(c.Request.Context(), failure)
+	c.Data(httpErr.StatusCode, "application/json", httpErr.Body)
+}
 
 // JSONError returns a JSON error response and adds the error to gin context for access logging.
 func JSONError(c *gin.Context, status int, err error) {

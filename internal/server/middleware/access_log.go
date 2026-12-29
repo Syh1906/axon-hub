@@ -8,6 +8,7 @@ import (
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/tracing"
+	"github.com/looplj/axonhub/llm/httpclient"
 )
 
 // AccessLog returns a middleware that logs access information for each request.
@@ -32,7 +33,8 @@ func AccessLog() gin.HandlerFunc {
 
 		// Only log if there are errors or status >= 400
 		status := c.Writer.Status()
-		if status < 400 && len(errMsgs) == 0 {
+		bodyCanceled, canceled := ctx.Value(requestBodyCanceledKey{}).(httpclient.RequestBodyFailure)
+		if !canceled && status < 400 && len(errMsgs) == 0 {
 			return
 		}
 
@@ -56,6 +58,15 @@ func AccessLog() gin.HandlerFunc {
 			fields = append(fields, log.Strings("errors", errMsgs))
 		}
 
+		if canceled {
+			fields = append(fields,
+				log.String("request_body_stage", string(bodyCanceled.Stage)),
+				log.String("request_body_error", bodyCanceled.Code),
+				log.Bool("request_body_canceled", true),
+			)
+			log.Info(ctx, "[ACCESS]", fields...)
+			return
+		}
 		log.Error(ctx, "[ACCESS]", fields...)
 	}
 }

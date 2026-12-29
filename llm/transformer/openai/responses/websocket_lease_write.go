@@ -3,8 +3,8 @@ package responses
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -12,6 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/tidwall/gjson"
 
+	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/transformer/shared"
 )
@@ -96,59 +97,192 @@ func (frame webSocketErrorFrame) decision(delta, seen bool) string {
 	}
 }
 
+type webSocketWriteState uint8
+
+const (
+	writeIdle webSocketWriteState = iota
+	writeBusiness
+	writeControl
+)
+
 type webSocketMessageWriter struct {
-	io.Writer
-	bytes int
+	ctx      context.Context
+	lease    *webSocketLease
+	previous string
+	onWrite  func()
+	timing   *httpclient.WebSocketTimings
+	deadline time.Time
 }
 
-func (w *webSocketMessageWriter) Write(p []byte) (int, error) {
-	n, err := w.Writer.Write(p)
-	w.bytes += n
-	return n, err
-}
-
-func (l *webSocketLease) write(ctx context.Context, payload webSocketCreatePayload, onWrite func()) (int, error) {
-	if l.pooled != nil {
-		l.pooled.mu.Lock()
-		defer l.pooled.mu.Unlock()
-		if l.pooled.closed || l.pooled.generation != l.generation {
-			return 0, shared.ResponsesRecoveryError()
-		}
-		if id := explicitPreviousResponseID(payload); id != "" && id != l.pooled.lastResponseID {
-			return 0, shared.ResponsesRecoveryError()
-		}
-		l.frames = make(chan pooledWebSocketFrame)
-		l.pooled.readerLease = l
-	}
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	stop := context.AfterFunc(ctx, func() { _ = l.conn.Close() })
-	defer stop()
+func (l *webSocketLease) write(ctx context.Context, payload webSocketCreatePayload, onWrite func(), timing *httpclient.WebSocketTimings) (int, error) {
 	deadline := time.Now().Add(30 * time.Second)
-	if expires, ok := ctx.Deadline(); ok && expires.Before(deadline) {
-		deadline = expires
+	if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
+		deadline = end
 	}
-	if err := l.conn.SetWriteDeadline(deadline); err != nil {
+	w := webSocketMessageWriter{ctx: ctx, lease: l, previous: explicitPreviousResponseID(payload), onWrite: onWrite, timing: timing, deadline: deadline}
+	encoder := json.NewEncoder(&w)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(payload); err != nil {
 		return 0, err
 	}
-	if onWrite != nil {
-		onWrite()
+	return timing.Write.Submitted, nil
+}
+
+// encoding/json.Encoder calls Write once with the complete value and trailing
+// newline. Check that actual encoding without allocating a second copy.
+func (w *webSocketMessageWriter) Write(p []byte) (int, error) {
+	l, timing := w.lease, w.timing
+	measure := &httpclient.WebSocketWriteTiming{Submitted: len(p)}
+	timing.Write = measure
+	timing.PeerMessageLimit = l.peerMessageLimit
+	if pc := l.pooled; pc != nil {
+		timing.PeerMessageLimit = pc.peerMessageLimit
+		timing.Generation, timing.ConnectionID = l.generation, pc.connectionID
+	}
+	if limit := timing.PeerMessageLimit; limit > 0 && int64(len(p)) > limit {
+		timing.Reason = "message_too_large"
+		return 0, &llm.ResponseError{StatusCode: http.StatusRequestEntityTooLarge, Cause: httpclient.ErrWebSocketMessageTooLarge,
+			Detail: llm.ErrorDetail{Type: "invalid_request_error", Code: "websocket_message_too_large", Message: "The request exceeds the upstream WebSocket message limit."}}
+	}
+	if pc := l.pooled; pc != nil {
+		if err := w.claim(pc); err != nil {
+			return 0, err
+		}
+		defer pc.releaseWrite()
+	}
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if !time.Now().Before(w.deadline) {
+		return 0, context.DeadlineExceeded
+	}
+	if err := l.conn.SetWriteDeadline(w.deadline); err != nil {
+		return 0, err
+	}
+	start := time.Now()
+	if finish := measureWebSocketTCP(l.conn.NetConn(), start, measure); finish != nil {
+		defer finish()
+	}
+	stop := context.AfterFunc(w.ctx, l.cancelWrite)
+	defer stop()
+	if w.onWrite != nil {
+		w.onWrite()
 	}
 	writer, err := l.conn.NextWriter(websocket.TextMessage)
 	if err != nil {
-		return 0, fmt.Errorf("%w: failed to open response.create writer: %w", httpclient.ErrRequestMayHaveExecuted, err)
+		return 0, l.writeError(err)
 	}
-	counted := webSocketMessageWriter{Writer: writer}
-	encoder := json.NewEncoder(&counted)
-	encoder.SetEscapeHTML(false)
-	err = encoder.Encode(payload)
-	closeErr := writer.Close()
-	if err == nil {
+	// Gorilla flushes a full client frame on the *next* byte. Keep the
+	// buffered tail out of progress, including on a later partial failure.
+	frameSize := l.owner.socketDialer().WriteBufferSize
+	if frameSize <= 0 {
+		frameSize = 4096 // Gorilla's defaultWriteBufferSize when no size was configured.
+	}
+	for offset := 0; offset < len(p); {
+		end := min(len(p), measure.Flushed+frameSize+1)
+		if _, err = writer.Write(p[offset:end]); err != nil {
+			break
+		}
+		offset = end
+		if end > measure.Flushed+frameSize {
+			measure.Flushed += frameSize
+			recordFlush(measure, start)
+		}
+	}
+	if closeErr := writer.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		return 0, fmt.Errorf("%w: failed to write response.create: %w", httpclient.ErrRequestMayHaveExecuted, err)
+		measure.DurationUs = time.Since(start).Microseconds()
+		return 0, l.writeError(err)
 	}
-	return counted.bytes, nil
+	measure.Flushed = len(p)
+	recordFlush(measure, start)
+	measure.DurationUs = measure.LastFlushUs
+	return len(p), nil
+}
+
+func (l *webSocketLease) writeError(err error) error {
+	if pc := l.pooled; pc != nil {
+		pc.mu.Lock()
+		closed, _ := pc.readErr.(*websocket.CloseError)
+		pc.mu.Unlock()
+		if closed != nil {
+			err = errors.Join(closed, err)
+		}
+	}
+	return fmt.Errorf("%w: failed to write response.create: %w", httpclient.ErrRequestMayHaveExecuted, err)
+}
+
+func recordFlush(m *httpclient.WebSocketWriteTiming, start time.Time) {
+	m.LastFlushUs = time.Since(start).Microseconds()
+	if m.FirstFlushUs == nil {
+		m.FirstFlushUs = new(m.LastFlushUs)
+	}
+}
+
+func (w *webSocketMessageWriter) claim(pc *pooledWebSocketConn) error {
+	for {
+		pc.mu.Lock()
+		if pc.unusable || pc.closed || pc.generation != w.lease.generation || (w.previous != "" && w.previous != pc.lastResponseID) {
+			pc.mu.Unlock()
+			return shared.ResponsesRecoveryError()
+		}
+		if pc.writeState == writeIdle {
+			pc.writeState = writeBusiness
+			w.lease.frames = make(chan pooledWebSocketFrame)
+			pc.readerLease = w.lease
+			w.timing.AgeMs = time.Since(pc.createdAt).Milliseconds()
+			if pc.used {
+				w.timing.IdleMs = time.Since(pc.lastUsedAt).Milliseconds()
+			}
+			w.timing.ReuseCount = pc.turnSeq
+			pc.turnSeq++
+			w.timing.TurnSeq = pc.turnSeq
+			pc.mu.Unlock()
+			return nil
+		}
+		if pc.writeReady == nil {
+			pc.writeReady = make(chan struct{})
+		}
+		ready := pc.writeReady
+		pc.mu.Unlock()
+		select {
+		case <-ready:
+		case <-pc.readerDone:
+			return shared.ResponsesRecoveryError()
+		case <-w.ctx.Done():
+			return w.ctx.Err()
+		case <-time.After(time.Until(w.deadline)):
+			return context.DeadlineExceeded
+		}
+	}
+}
+
+func (pc *pooledWebSocketConn) releaseWrite() {
+	pc.mu.Lock()
+	pc.writeState = writeIdle
+	if pc.writeReady != nil {
+		close(pc.writeReady)
+		pc.writeReady = nil
+	}
+	pc.mu.Unlock()
+}
+
+func (l *webSocketLease) cancelWrite() {
+	defer recoverWebSocketWorker("write cancellation")
+	if l.pooled == nil {
+		l.release(true)
+		return
+	}
+	pc := l.pooled
+	pc.mu.Lock()
+	current := pc.readerLease == l && pc.writeState == writeBusiness && pc.generation == l.generation
+	if current {
+		pc.unusable = true
+	}
+	pc.mu.Unlock()
+	if current {
+		l.owner.evict(pc)
+	}
 }

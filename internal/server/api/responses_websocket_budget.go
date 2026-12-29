@@ -28,8 +28,9 @@ func (s *responsesWebSocketSession) releaseWarmup() {
 }
 
 func (s *responsesWebSocketSession) releaseConsumedWarmup() {
-	if s.warmupID == "" {
+	if s.consumingWarmup {
 		s.releaseWarmup()
+		s.consumingWarmup = false
 	}
 }
 

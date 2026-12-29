@@ -211,17 +211,17 @@ func (p *PeerDictionaries) Receive(r *http.Request, h http.Header, scope string,
 	rawScope, err := hex.DecodeString(offer)
 	if scope == "" || err != nil || len(rawScope) != 32 {
 		if encoded {
-			return errors.New("gateway dictionary coding is unavailable")
+			return bodyError(RequestBodyEncoding, errors.New("gateway dictionary coding is unavailable"))
 		}
 		return nil
 	}
 	if p == nil {
 		if encoded && len(base) == 64 {
 			h.Set(PeerMiss, base)
-			return ErrPeerDictionaryMiss
+			return bodyError(RequestBodyEncoding, ErrPeerDictionaryMiss)
 		}
 		if encoded {
-			return errors.New("gateway dictionary coding is unavailable")
+			return bodyError(RequestBodyEncoding, errors.New("gateway dictionary coding is unavailable"))
 		}
 		return nil
 	}
@@ -230,23 +230,24 @@ func (p *PeerDictionaries) Receive(r *http.Request, h http.Header, scope string,
 	if encoded {
 		entry := p.get(key)
 		if base == "" || len(base) != 64 {
-			return errors.New("invalid gateway dictionary ID")
+			return bodyError(RequestBodyEncoding, errors.New("invalid gateway dictionary ID"))
 		}
 		if entry.id != base {
 			h.Set(PeerMiss, base)
-			return ErrPeerDictionaryMiss
+			return bodyError(RequestBodyEncoding, ErrPeerDictionaryMiss)
 		}
-		decoder, err := zstd.NewReader(io.LimitReader(r.Body, int64(maxRequestBodySize)+1), zstd.WithDecoderDictRaw(1, entry.data), zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(maxRequestBodySize)))
+		source := &bodySource{Reader: io.LimitReader(r.Body, int64(maxRequestBodySize)+1), chunked: slices.Contains(r.TransferEncoding, "chunked")}
+		decoder, err := zstd.NewReader(source, zstd.WithDecoderDictRaw(1, entry.data), zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(maxRequestBodySize)))
 		if err != nil {
-			return err
+			return source.decodeError(err)
 		}
 		body, err = readLimited(lease.Reader(decoder, 0), maxRequestBodySize)
 		decoder.Close()
 		if err != nil {
-			return err
+			return source.decodeError(err)
 		}
 		if peerHash(body) != digest {
-			return errors.New("gateway request digest mismatch")
+			return bodyError(RequestBodyDecode, errors.New("gateway request digest mismatch"))
 		}
 		r.Header.Del("Content-Encoding")
 		r.Header.Del("Content-Length")
@@ -255,12 +256,7 @@ func (p *PeerDictionaries) Receive(r *http.Request, h http.Header, scope string,
 	} else {
 		body, err = InspectBudgetedBody(r, lease)
 		if err != nil {
-			// An offer is optional on an ordinary body. Its cached read error
-			// will be rendered by the normal protocol handler.
-			if errors.Is(err, ErrBodyBudget) {
-				return err
-			}
-			return nil
+			return err
 		}
 	}
 	if len(body) >= peerMin {

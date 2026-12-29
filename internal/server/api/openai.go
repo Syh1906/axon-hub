@@ -443,8 +443,7 @@ func (handlers *OpenAIHandlers) CreateSpeech(c *gin.Context) {
 
 	genericReq, err := httpclient.ReadHTTPRequest(c.Request)
 	if err != nil {
-		httpErr := handlers.SpeechHandlers.ChatCompletionOrchestrator.Inbound.TransformError(ctx, err)
-		c.JSON(httpErr.StatusCode, json.RawMessage(httpErr.Body))
+		writeRequestBodyError(c, err, handlers.SpeechHandlers.ChatCompletionOrchestrator.Inbound)
 		return
 	}
 
@@ -523,8 +522,7 @@ func (handlers *OpenAIHandlers) CreateVideo(c *gin.Context) {
 
 	genericReq, err := httpclient.ReadHTTPRequest(c.Request)
 	if err != nil {
-		httpErr := handlers.VideoHandlers.ChatCompletionOrchestrator.Inbound.TransformError(ctx, err)
-		c.JSON(httpErr.StatusCode, json.RawMessage(httpErr.Body))
+		writeRequestBodyError(c, err, handlers.VideoHandlers.ChatCompletionOrchestrator.Inbound)
 		return
 	}
 

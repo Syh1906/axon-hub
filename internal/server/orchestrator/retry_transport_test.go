@@ -57,6 +57,8 @@ func TestRetryTransportClassification(t *testing.T) {
 		{"HTTP 503", &httpclient.Error{StatusCode: http.StatusServiceUnavailable}, true},
 		{"classified reset 502", ClassifyUpstreamTransportError(reset), true},
 		{"ordinary error", errors.New("invalid request"), false},
+		{"contradictory HTTP 503", errors.Join(httpclient.ErrRequestNotSent, httpclient.ErrRequestMayHaveExecuted, &httpclient.Error{StatusCode: http.StatusServiceUnavailable}), false},
+		{"contradictory transport reset", errors.Join(httpclient.ErrRequestNotSent, httpclient.ErrRequestMayHaveExecuted, reset), false},
 		{"nil", nil, false},
 	}
 	for _, tc := range cases {

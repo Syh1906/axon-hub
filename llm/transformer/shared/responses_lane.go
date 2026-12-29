@@ -72,6 +72,7 @@ type ResponsesLane struct {
 	reason           string
 	lostWarmupID     string
 	lostWarmupReason string
+	warmupReserved   int
 	uploadBytes      int
 	uploadMode       string
 	cacheDisabled    bool
@@ -109,6 +110,29 @@ func (l *ResponsesLane) CacheEnabled() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return !l.cacheDisabled
+}
+
+// SetWarmupReservation lends an already charged warmup to the merged turn.
+// RememberReserved consumes it only on commit. A rejected turn can take it
+// back without competing for capacity with another stream on the connection.
+func (l *ResponsesLane) SetWarmupReservation(size int) {
+	l.mu.Lock()
+	l.warmupReserved = size
+	l.mu.Unlock()
+}
+
+func (l *ResponsesLane) WarmupReservation() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.warmupReserved
+}
+
+func (l *ResponsesLane) TakeWarmupReservation() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	size := l.warmupReserved
+	l.warmupReserved = 0
+	return size
 }
 
 func (l *ResponsesLane) ForgetWarmup(id, reason string) {
@@ -172,6 +196,8 @@ func (l *ResponsesLane) Remember(record ResponsesRecord) {
 func (l *ResponsesLane) RememberReserved(record ResponsesRecord, reserved int, reason string) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	reserved += l.warmupReserved
+	l.warmupReserved = 0
 	if l.closed {
 		l.budget.Replace(reserved, 0)
 		return ""

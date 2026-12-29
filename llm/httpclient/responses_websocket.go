@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -24,9 +25,24 @@ type ResponsesWebSocketPolicy struct {
 	// is proven unavailable. It is called at most once, before any frame write.
 	RestoreBeforeWrite func(context.Context, *Request) error
 	HandshakeTimeout   time.Duration
-	Observe            func(WebSocketObservation)
+	// BeginDial is called only for a new production connection. Its receipt
+	// belongs to this one handshake, not the potentially much longer turn.
+	BeginDial func(context.Context) (func(WebSocketObservation), error)
+	Observe   func(WebSocketObservation)
 	// Failed business frames are not necessarily evidence about route health.
 	ObserveFailure func(*WebSocketFailure)
+}
+
+var (
+	ErrWebSocketDialProtected   = errors.New("new WebSocket connections temporarily suspended")
+	ErrWebSocketMessageTooLarge = errors.New("response.create exceeds peer message limit")
+)
+
+// IsLocalWebSocketRejection identifies the two pre-write admission failures.
+// A possibly executed request must never inherit their recovery exemptions.
+func IsLocalWebSocketRejection(err error) bool {
+	return !errors.Is(err, ErrRequestMayHaveExecuted) && errors.Is(err, ErrRequestNotSent) &&
+		(errors.Is(err, ErrWebSocketDialProtected) || errors.Is(err, ErrWebSocketMessageTooLarge))
 }
 
 const ErrCodeUpstreamWebSocketClosed1011 = "upstream_websocket_closed_1011"

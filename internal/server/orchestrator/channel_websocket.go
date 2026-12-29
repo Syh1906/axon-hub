@@ -91,16 +91,22 @@ func (p *TestChannelOrchestrator) VerifyChannelWebSocket(ctx context.Context, id
 	if err != nil {
 		return nil, err
 	}
-	if reuse || len(ch.GetEnabledAPIKeys()) <= 1 {
+	if reuse {
 		result, err := p.channelService.LoadWebSocketEvidence(ctx, ch, actual)
 		if err != nil {
 			return nil, err
 		}
-		if result.Reason == "rate_limited" && result.ExpiresAt != nil && time.Now().Before(*result.ExpiresAt) && len(ch.GetEnabledAPIKeys()) <= 1 {
+		if result.State == "verified" {
 			return &result, nil
 		}
-		if reuse && result.State == "verified" {
-			return &result, nil
+	}
+	if len(ch.GetEnabledAPIKeys()) <= 1 {
+		limited, err := p.channelService.LoadWebSocketProbeRateLimit(ctx, ch, actual)
+		if err != nil {
+			return nil, err
+		}
+		if limited != nil {
+			return limited, nil
 		}
 	}
 	run := func() (*biz.ChannelWebSocketEvidence, error) {
@@ -228,7 +234,7 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 	}
 	raw.ResponsesWebSocket = policy
 	sel.WebSocketProfile, sel.WebSocketEndpoint, sel.WebSocketIdentity = key.Profile, key.EndpointRef, key.CredentialRef
-	started := time.Now()
+	started, executionID := execution.CreatedAt, execution.ID
 	source := "traffic"
 	if probe != nil {
 		source = "probe"
@@ -246,7 +252,7 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 		if observation.Reason == "verified" {
 			observation.Handshake = handshake
 		}
-		result := service.RecordWebSocketObservation(key, mappedModel, endpoint, credential, source, started, observation)
+		result := service.RecordWebSocketObservation(key, mappedModel, endpoint, credential, source, started, executionID, observation)
 		storeEvidence(&result)
 		if probe != nil {
 			probe.record(result)
@@ -255,6 +261,9 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 	if probe != nil {
 		_, policy.HandshakeTimeout = service.WebSocketDecision(key)
 		return nil
+	}
+	policy.BeginDial = func(dialCtx context.Context) (func(httpclient.WebSocketObservation), error) {
+		return service.BeginWebSocketDial(dialCtx, key)
 	}
 	c := p.state.ResponsesContinuation
 	if c != nil && c.recoveryOrigin != nil {
@@ -269,7 +278,7 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 	if httpClient {
 		switch mode {
 		case objects.ResponsesTransportPreferWS:
-			policy.HTTPReason, policy.HandshakeTimeout = service.WebSocketTrafficDecision(ctx, key)
+			policy.HTTPReason, policy.HandshakeTimeout = service.WebSocketTrafficDecision(key)
 		case objects.ResponsesTransportWSOnly:
 			_, policy.HandshakeTimeout = service.WebSocketDecision(key)
 		default:
@@ -360,12 +369,15 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 		}
 	}
 	if c != nil && !c.complete && c.lane != nil && c.owner != nil && c.previous == c.owner.ID && gjson.GetBytes(raw.Body, "previous_response_id").String() == c.previous {
-		if attempt := shared.GetResponsesAttempt(ctx); attempt != nil && originMatches(c.owner.Origin, attempt.Origin()) && c.lane.CanContinue(*c.owner) {
+		if attempt := shared.GetResponsesAttempt(ctx); attempt != nil && originMatches(c.owner.Origin, attempt.Origin()) &&
+			c.owner.Origin.Generation != 0 && c.owner.Origin.Generation == attempt.Origin().Generation && c.lane.CanContinue(*c.owner) {
+			policy.HTTPReason = ""
+			_, policy.HandshakeTimeout = service.WebSocketDecision(key)
 			return nil
 		}
 	}
 	if !httpClient && mode != objects.ResponsesTransportWSOnly {
-		policy.HTTPReason, policy.HandshakeTimeout = service.WebSocketTrafficDecision(ctx, key)
+		policy.HTTPReason, policy.HandshakeTimeout = service.WebSocketTrafficDecision(key)
 	}
 	return nil
 }

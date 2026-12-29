@@ -5,7 +5,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strings"
 
+	"github.com/gorilla/websocket"
 	"github.com/looplj/axonhub/llm/httpclient"
 )
 
@@ -28,6 +30,25 @@ func (pc *pooledWebSocketConn) observeProgress(data string) error {
 	return nil
 }
 
+func (pc *pooledWebSocketConn) closeHandler(reply func(int, string) error) func(int, string) error {
+	return func(code int, text string) error {
+		// Publish before Gorilla replies. Its default handler waits on the
+		// same socket writer that a large response.create can be blocking.
+		closed := &websocket.CloseError{Code: code}
+		if code == websocket.CloseTryAgainLater && strings.EqualFold(strings.TrimSpace(text), "no available account") {
+			closed.Text = "no available account"
+		}
+		pc.mu.Lock()
+		pc.unusable, pc.readErr = true, closed
+		writing := pc.writeState == writeBusiness
+		pc.mu.Unlock()
+		if writing {
+			return nil
+		}
+		return reply(code, "")
+	}
+}
+
 func (e *WebSocketExecutor) readPooledSocket(pc *pooledWebSocketConn) {
 	defer close(pc.readerExited)
 	defer func() {
@@ -44,8 +65,12 @@ func (e *WebSocketExecutor) readPooledSocket(pc *pooledWebSocketConn) {
 			err = errors.New("unsolicited upstream WebSocket message between responses")
 		}
 		if err != nil {
-			pc.readErr = err
-			pc.closeLocked()
+			if pc.readErr == nil {
+				pc.readErr = err
+			}
+			// Fence checkout before dropping pc.mu. The deferred eviction
+			// needs the executor lock first; it owns network teardown.
+			pc.unusable = true
 			pc.mu.Unlock()
 			return
 		}

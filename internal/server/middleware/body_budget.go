@@ -1,13 +1,13 @@
 package middleware
 
 import (
-	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 
+	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm/httpclient"
 )
@@ -46,24 +46,20 @@ func WithInferenceBody(payload *biz.RequestPayloadService) gin.HandlerFunc {
 			err = payload.ReceiveDictionaries.Receive(r, c.Writer.Header(), biz.PeerDictionaryScope(r.Context()), lease)
 		}
 		if err == nil && lease != nil && (r.ContentLength < 0 || r.Header.Get("Content-Encoding") != "") {
-			// The cached read error belongs to the protocol handler. Only local
-			// admission failure needs a response here.
-			if _, readErr := httpclient.InspectBudgetedBody(r, lease); errors.Is(readErr, httpclient.ErrBodyBudget) {
-				err = readErr
-			}
+			_, err = httpclient.InspectBudgetedBody(r, lease)
 		}
 		if err != nil {
-			status := http.StatusBadRequest
-			switch {
-			case errors.Is(err, httpclient.ErrBodyBudget):
-				status = http.StatusServiceUnavailable
-			case errors.Is(err, httpclient.ErrPeerDictionaryMiss):
-				status = http.StatusConflict
-			case errors.Is(err, httpclient.ErrRequestBodyTooLarge):
-				status = http.StatusRequestEntityTooLarge
+			// Only POST inference routes consume the common body failure. DELETE
+			// video handlers do not read a body and must not execute after a reject.
+			if r.Method != http.MethodPost {
+				if failure := RequestBodyResponse(c, err); failure != nil {
+					c.AbortWithStatusJSON(failure.StatusCode, objects.ErrorResponse{Error: objects.Error{
+						Type: http.StatusText(failure.StatusCode), Message: failure.Detail.Message,
+					}})
+				}
+				return
 			}
-			AbortWithError(c, status, err)
-			return
+			c.Request = r.WithContext(httpclient.WithRequestBodyFailure(r.Context(), err))
 		}
 		c.Next()
 	}

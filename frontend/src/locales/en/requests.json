@@ -365,6 +365,7 @@
   "requests.diagnostics.transfer.history.rejected": "History restoration failed validation",
   "requests.diagnostics.transportReasons.websocket_handshake_failed": "The upstream WS handshake failed.",
   "requests.diagnostics.transportReasons.websocket_discovery_in_progress": "Another request is trying upstream WS for this model.",
+  "requests.diagnostics.transportReasons.websocket_dial_protected": "After repeated connection failures, new WS connections are temporarily paused.",
   "requests.diagnostics.transportReasons.websocket_not_enabled": "WS is not enabled on this channel.",
   "requests.diagnostics.transportReasons.connection_uses_http_fallback": "This connection uses HTTP fallback.",
   "requests.diagnostics.transportReasons.websocket_unverified": "Upstream WS support has not been verified.",

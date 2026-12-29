@@ -3,6 +3,7 @@ package responses
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -35,7 +36,11 @@ func TestHandshakeBadRequestFallbackScope(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := &httpclient.Request{ResponsesWebSocket: tc.policy}
 			response := &httpclient.Error{StatusCode: http.StatusBadRequest, Body: []byte(tc.body)}
-			require.Equal(t, tc.want, executor.mayFallback(t.Context(), req, &webSocketHandshakeError{cause: response}))
+			failure := &webSocketHandshakeError{cause: response}
+			require.False(t, executor.mayFallback(t.Context(), req, failure))
+			unsent := errors.Join(httpclient.ErrRequestNotSent, failure)
+			require.Equal(t, tc.want, executor.mayFallback(t.Context(), req, unsent))
+			require.False(t, executor.mayFallback(t.Context(), req, errors.Join(httpclient.ErrRequestMayHaveExecuted, unsent)))
 			require.False(t, executor.mayFallback(t.Context(), req, response))
 		})
 	}

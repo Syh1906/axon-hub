@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
+	"time"
 
 	"github.com/tidwall/gjson"
 
@@ -50,7 +50,7 @@ func (e *transportExecutor) Do(ctx context.Context, r *httpclient.Request) (*htt
 		return result, err
 	}
 	e.downgrade(ctx, r)
-	reportTransport(r, TransportHTTP, "websocket_handshake_failed")
+	reportTransport(r, TransportHTTP, webSocketFallbackReason(err))
 	return e.doHTTP(ctx, r)
 }
 
@@ -67,7 +67,7 @@ func (e *transportExecutor) DoStream(ctx context.Context, r *httpclient.Request)
 		return result, err
 	}
 	e.downgrade(ctx, r)
-	reportTransport(r, TransportHTTP, "websocket_handshake_failed")
+	reportTransport(r, TransportHTTP, webSocketFallbackReason(err))
 	return e.streamHTTP(ctx, r)
 }
 
@@ -135,17 +135,35 @@ func (e *transportExecutor) nativeExecutor(r *httpclient.Request) *WebSocketExec
 	return e.ws
 }
 
+func dialProtectionDelay(err error) time.Duration {
+	if delay, ok := errors.AsType[interface {
+		error
+		RetryAfter() time.Duration
+	}](err); ok {
+		return delay.RetryAfter()
+	}
+	return 0
+}
+
+func webSocketFallbackReason(err error) string {
+	if !errors.Is(err, httpclient.ErrWebSocketDialProtected) {
+		return "websocket_handshake_failed"
+	}
+	if dialProtectionDelay(err) > 0 {
+		return "websocket_dial_protected"
+	}
+	return "websocket_discovery_in_progress"
+}
+
 func (e *transportExecutor) mayFallback(ctx context.Context, r *httpclient.Request, err error) bool {
 	policy := r.ResponsesWebSocket
-	if policy != nil {
-		if policy.Probe || policy.NativeOnly || policy.HTTPDisabled {
-			return false
-		}
-		if policy.RestoreBeforeWrite != nil && (!errors.Is(err, httpclient.ErrRequestNotSent) || errors.Is(err, httpclient.ErrRequestMayHaveExecuted)) {
-			return false
-		}
+	if ctx.Err() != nil || !errors.Is(err, httpclient.ErrRequestNotSent) || errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
+		return false
 	}
-	return canFallbackWebSocket(ctx, err, policy)
+	if policy != nil && (policy.Probe || policy.NativeOnly || policy.HTTPDisabled) {
+		return false
+	}
+	return errors.Is(err, httpclient.ErrWebSocketDialProtected) || canFallbackWebSocket(ctx, err, policy)
 }
 
 func (e *transportExecutor) downgraded(ctx context.Context, r *httpclient.Request) bool {
@@ -239,12 +257,9 @@ func canFallbackWebSocket(ctx context.Context, err error, policy *httpclient.Res
 	// Authentication, rate limits and ordinary parameter errors retain their semantics.
 	switch upstream.StatusCode {
 	case http.StatusBadRequest:
-		// Only the Upgrade GET has been sent. Preserve detailed upstream errors.
-		body := strings.TrimSpace(string(upstream.Body))
-		return policy != nil && policy.HTTPURL != "" && (body == "" || body == http.StatusText(http.StatusBadRequest))
-	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusUpgradeRequired,
-		http.StatusNotImplemented, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return policy != nil && policy.HTTPURL != "" && plainBadRequest(upstream)
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return true
 	}
-	return upstream.StatusCode == http.StatusOK && strings.Contains(strings.ToLower(upstream.Headers.Get("Content-Type")), "json")
+	return isUpgradeRejection(upstream)
 }

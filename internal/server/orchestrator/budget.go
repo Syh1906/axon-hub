@@ -259,7 +259,8 @@ func (e *budgetExecutor) releaseUnsent(ctx context.Context, request *httpclient.
 }
 
 func transportConfirmedUnsent(err error) bool {
-	return errors.Is(err, httpclient.ErrRequestNotSent) || errors.Is(err, httpclient.ErrContinuationUnavailable) || errors.Is(err, httpclient.ErrContinuationRestoreFailed)
+	return !errors.Is(err, httpclient.ErrRequestMayHaveExecuted) &&
+		(errors.Is(err, httpclient.ErrRequestNotSent) || errors.Is(err, httpclient.ErrContinuationUnavailable) || errors.Is(err, httpclient.ErrContinuationRestoreFailed))
 }
 
 type budgetStream struct {

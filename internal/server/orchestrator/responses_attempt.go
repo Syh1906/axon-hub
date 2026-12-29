@@ -35,6 +35,7 @@ type responsesContinuation struct {
 	complete             bool
 	retain               bool
 	retentionBytes       int
+	warmupCredit         int
 	replaceInputAtCommit bool
 	lane                 *shared.ResponsesLane
 	firstOrigin          *shared.ResponsesOrigin
@@ -157,11 +158,13 @@ func prepareResponsesAttemptBodyWithRequest(ctx context.Context, p *PersistentOu
 		// The lane already owns any expanded prefix. Reserve only the submitted
 		// turn here; captureAttemptBody checks the actual rewritten input.
 		size := len(responsesRawField(c.original, "input"))
-		if size > 64<<20 || !c.lane.Budget().Replace(0, size) {
+		c.warmupCredit = c.lane.WarmupReservation()
+		extra := max(0, size-c.warmupCredit)
+		if size > 64<<20 || !c.lane.Budget().Replace(0, extra) {
 			c.retain = false
 			c.capture.reason = "capacity"
 		} else {
-			c.retentionBytes = size
+			c.retentionBytes = extra
 			c.capture.budget = c.lane.Budget()
 		}
 	}
@@ -204,7 +207,7 @@ func loadResponsesContinuationOwner(ctx context.Context, c *responsesContinuatio
 func (p *PersistentOutboundTransformer) PrepareContinuationRecovery(ctx context.Context) (bool, error) {
 	s := p.state
 	c := s.ResponsesContinuation
-	if c == nil || currentWSProbe(ctx) != nil {
+	if c == nil || c.recoveryOrigin != nil || currentWSProbe(ctx) != nil {
 		return false, nil
 	}
 	if s.BudgetStop != nil {
@@ -540,7 +543,8 @@ func (c *responsesContinuation) captureAttemptBody(body []byte) {
 				retainedBytes = rawResponseSessionValuesSize(suffix)
 			}
 		}
-		if len(input) > 64<<20 || !c.lane.Budget().Replace(c.retentionBytes, retainedBytes) {
+		extra := max(0, retainedBytes-c.warmupCredit)
+		if len(input) > 64<<20 || !c.lane.Budget().Replace(c.retentionBytes, extra) {
 			c.releaseRetention()
 			c.input = nil
 			// A rewritten full input still exists in the outgoing request. Do
@@ -552,9 +556,13 @@ func (c *responsesContinuation) captureAttemptBody(body []byte) {
 				c.capture.metadataOnly = true
 			}
 		} else {
-			c.retentionBytes = retainedBytes
+			c.retentionBytes = extra
 			if c.complete && c.parent != nil {
 				c.input = items
+			} else if c.warmupCredit > 0 {
+				// The original warmup must survive a local refusal. Avoid keeping
+				// a second copy of that input for the lifetime of the stream.
+				c.replaceInputAtCommit = true
 			} else {
 				c.input = responseSessionInputItems(input)
 			}

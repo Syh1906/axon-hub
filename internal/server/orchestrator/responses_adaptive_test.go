@@ -55,16 +55,24 @@ func TestResponsesAdaptiveBackoffCountsDeliveredTurns(t *testing.T) {
 	next(true, false, false)
 	for _, count := range []int{4, 8, 16, 16} {
 		next(true, false, false)
+		require.EqualValues(t, count, lane.Record().FullTurnsLeft)
+		refusals := lane.Record().RecoveredRefusals
 		for i := range count {
 			next(false, true, i == 1)
 		}
 		// Losing the socket just as the probe is due cannot count as
 		// a successful probe or cause the next refusal to restart at four.
 		next(false, true, true)
+		require.Equal(t, refusals, lane.Record().RecoveredRefusals, "socket loss and local restoration must not count as another refusal")
 	}
 	next(false, false, false)
+	require.Zero(t, lane.Record().RecoveredRefusals)
+	require.Zero(t, lane.Record().FullTurnsLeft)
 	next(true, false, false)
+	require.EqualValues(t, 1, lane.Record().RecoveredRefusals)
+	require.Zero(t, lane.Record().FullTurnsLeft)
 	next(false, false, false)
+	require.Zero(t, lane.Record().RecoveredRefusals)
 }
 
 func TestResponsesAdaptiveFullRequiresReplayableParent(t *testing.T) {

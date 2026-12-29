@@ -428,6 +428,19 @@ func (p *pipeline) Prepare(ctx context.Context, request *httpclient.Request) (*l
 	return llmRequest, nil
 }
 
+// A provider transformer sees only the HTTP response. Preserve the transport's
+// delivery verdict even when the transformer constructs an unrelated error.
+func (p *pipeline) transformDispatchError(ctx context.Context, response *httpclient.Error, cause error) error {
+	converted := p.Outbound.TransformError(ctx, response)
+	switch {
+	case errors.Is(cause, httpclient.ErrRequestMayHaveExecuted):
+		return WrapUpstreamError(afterUnsafeDispatch(converted))
+	case errors.Is(cause, httpclient.ErrRequestNotSent):
+		return WrapUpstreamError(fmt.Errorf("%w: %w", httpclient.ErrRequestNotSent, converted))
+	}
+	return WrapUpstreamError(converted)
+}
+
 func afterUnsafeDispatch(err error) error {
 	if errors.Is(err, httpclient.ErrRequestMayHaveExecuted) || errors.Is(err, shared.ErrUpstreamContinuationRejected) {
 		return err
@@ -490,13 +503,23 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 		if _, stopped := errors.AsType[*DispatchStoppedError](err); stopped {
 			return nil, err
 		}
+		if errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
+			p.notifyRetryStopped(ctx, "upstream_outcome_unknown")
+			if llmRequest.RequestType == llm.RequestTypeVideo {
+				return nil, &llm.ResponseError{StatusCode: 502, Cause: err, Detail: llm.ErrorDetail{
+					Code: llm.ErrCodeVideoCreateOutcomeUnknown, Type: "upstream_error",
+					Message: "The provider may have accepted the video task. Do not resubmit automatically.",
+				}}
+			}
+			return nil, err
+		}
 		// A recovery execution must report its own outcome; neither another
 		// recovery nor an ordinary retry may replay it after a second failure.
 		if continuationRecoveries > 0 {
 			p.notifyRetryStopped(ctx, continuationStopReason(ctx, err, "retry_limit"))
 			return nil, err
 		}
-		if errors.Is(err, shared.ErrUpstreamContinuationRejected) && !errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
+		if errors.Is(err, shared.ErrUpstreamContinuationRejected) {
 			if recovery, ok := p.Outbound.(ContinuationRecovery); ok && ctx.Err() == nil {
 				prepared, preparationErr := recovery.PrepareContinuationRecovery(ctx)
 				if preparationErr != nil {
@@ -521,16 +544,6 @@ func (p *pipeline) ProcessPrepared(ctx context.Context, llmRequest *llm.Request,
 		lastErr = err
 		if errors.Is(lastErr, httpclient.ErrContinuationUnavailable) || errors.Is(lastErr, httpclient.ErrContinuationRestoreFailed) {
 			p.notifyRetryStopped(ctx, "continuation_unavailable")
-			return nil, lastErr
-		}
-		if errors.Is(lastErr, httpclient.ErrRequestMayHaveExecuted) {
-			p.notifyRetryStopped(ctx, "upstream_outcome_unknown")
-			if llmRequest.RequestType == llm.RequestTypeVideo {
-				return nil, &llm.ResponseError{StatusCode: 502, Cause: lastErr, Detail: llm.ErrorDetail{
-					Code: llm.ErrCodeVideoCreateOutcomeUnknown, Type: "upstream_error",
-					Message: "The provider may have accepted the video task. Do not resubmit automatically.",
-				}}
-			}
 			return nil, lastErr
 		}
 		if llmRequest.RequestType == llm.RequestTypeVideo && IsUpstreamError(lastErr) && !errors.Is(lastErr, httpclient.ErrRequestNotSent) {

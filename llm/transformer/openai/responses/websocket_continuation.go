@@ -17,7 +17,7 @@ func (pc *pooledWebSocketConn) canContinue(id string, generation uint64, now tim
 
 // Caller holds pc.mu.
 func (pc *pooledWebSocketConn) liveForContinuation(now time.Time, idleTTL, maxLifetime time.Duration) bool {
-	return !pc.closed && pc.used &&
+	return !pc.unusable && !pc.closed && pc.used &&
 		(maxLifetime <= 0 || now.Sub(pc.createdAt) < maxLifetime) &&
 		(idleTTL <= 0 || now.Sub(pc.lastUsedAt) < idleTTL)
 }
@@ -64,8 +64,11 @@ func (e *WebSocketExecutor) acquireContinuation(ctx context.Context, request *ht
 	case pc.inFlight <- struct{}{}:
 		pc.mu.Lock()
 		live := pc.liveForContinuation(time.Now(), e.idleTTL, e.maxLifetime)
-		matches := pc.lastResponseID == id
+		matches := pc.lastResponseID == id && (generation == 0 || pc.generation == generation)
 		used := pc.used
+		if live && matches {
+			pc.closeTrace = request.TransportTrace
+		}
 		pc.mu.Unlock()
 		if !live || !matches {
 			// A stale ID does not invalidate a healthy socket owned by a newer turn.
@@ -74,6 +77,8 @@ func (e *WebSocketExecutor) acquireContinuation(ctx context.Context, request *ht
 			return nil, shared.ResponsesRecoveryError()
 		}
 		return &webSocketLease{conn: pc.conn, owner: e, pooled: pc, reused: true, generation: pc.generation}, nil
+	case <-pc.readerDone:
+		return nil, shared.ResponsesRecoveryError()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

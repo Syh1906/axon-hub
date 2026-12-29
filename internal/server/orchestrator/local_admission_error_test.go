@@ -27,11 +27,13 @@ import (
 func localAdmissionCases() map[string]error {
 	ch := &biz.Channel{Channel: &ent.Channel{ID: 42, Name: "test"}}
 	return map[string]error{
-		"disabled endpoint": &llm.ResponseError{StatusCode: 422, Detail: llm.ErrorDetail{Code: "no_compatible_endpoint"}, Cause: httpclient.ErrRequestNotSent},
-		"queue full":        asChannelQueueError(ch, ErrChannelQueueFull),
-		"queue timeout":     asChannelQueueError(ch, ErrChannelQueueTimeout),
-		"rpm":               newLocalRPMExhaustedError(ch, 1),
-		"plugin":            NewPluginOverloadedError(&llm.ResponseError{StatusCode: http.StatusTooManyRequests}),
+		"disabled endpoint":    &llm.ResponseError{StatusCode: 422, Detail: llm.ErrorDetail{Code: "no_compatible_endpoint"}, Cause: httpclient.ErrRequestNotSent},
+		"websocket protection": &llm.ResponseError{StatusCode: http.StatusServiceUnavailable, Detail: llm.ErrorDetail{Code: "websocket_dial_protected"}, Cause: errors.Join(httpclient.ErrRequestNotSent, httpclient.ErrWebSocketDialProtected)},
+		"websocket size limit": &llm.ResponseError{StatusCode: http.StatusRequestEntityTooLarge, Detail: llm.ErrorDetail{Code: "websocket_message_too_large"}, Cause: errors.Join(httpclient.ErrRequestNotSent, httpclient.ErrWebSocketMessageTooLarge)},
+		"queue full":           asChannelQueueError(ch, ErrChannelQueueFull),
+		"queue timeout":        asChannelQueueError(ch, ErrChannelQueueTimeout),
+		"rpm":                  newLocalRPMExhaustedError(ch, 1),
+		"plugin":               NewPluginOverloadedError(&llm.ResponseError{StatusCode: http.StatusTooManyRequests}),
 	}
 }
 
@@ -45,6 +47,9 @@ func TestLocalAdmissionErrorClassification(t *testing.T) {
 	}
 	for _, err := range []error{
 		nil, context.Canceled, errors.New("network failure"), httpclient.ErrRequestNotSent,
+		httpclient.ErrWebSocketDialProtected, httpclient.ErrWebSocketMessageTooLarge,
+		errors.Join(httpclient.ErrRequestNotSent, httpclient.ErrRequestMayHaveExecuted, httpclient.ErrWebSocketDialProtected),
+		errors.Join(httpclient.ErrRequestNotSent, httpclient.ErrRequestMayHaveExecuted, httpclient.ErrWebSocketMessageTooLarge),
 		&llm.ResponseError{Detail: llm.ErrorDetail{Code: "no_compatible_endpoint"}},
 		&httpclient.Error{StatusCode: 429}, &llm.ResponseError{StatusCode: 429},
 	} {

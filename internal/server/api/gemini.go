@@ -86,8 +86,7 @@ func (handlers *GeminiHandlers) GenerateContent(c *gin.Context) {
 	c.Request = c.Request.WithContext(contexts.WithStreamFormat(c.Request.Context(), llm.APIFormatGeminiContents))
 	raw, err := httpclient.ReadHTTPRequest(c.Request)
 	if err != nil {
-		httpErr := handlers.ChatCompletionHandlers.ChatCompletionOrchestrator.Inbound.TransformError(c.Request.Context(), err)
-		c.Data(httpErr.StatusCode, "application/json", httpErr.Body)
+		writeRequestBodyError(c, err, handlers.ChatCompletionHandlers.ChatCompletionOrchestrator.Inbound)
 		return
 	}
 	if !handlers.bindCacheReference(c, raw.Body) {

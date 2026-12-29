@@ -8,6 +8,7 @@ import (
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/internal/tracing"
+	"github.com/looplj/axonhub/llm/httpclient"
 )
 
 // WithThread is a middleware that extracts the X-Thread-ID header and
@@ -20,6 +21,10 @@ func WithThread(config tracing.Config, threadService *biz.ThreadService) gin.Han
 	}
 
 	return func(c *gin.Context) {
+		if httpclient.RequestBodyFailureFromContext(c.Request.Context()) != nil {
+			c.Next()
+			return
+		}
 		threadID := c.GetHeader(threadHeader)
 		if threadID == "" {
 			c.Next()

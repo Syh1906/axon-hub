@@ -26,6 +26,9 @@ func MaxRequestBodySize() int { return maxRequestBodySize }
 var ErrRequestBodyTooLarge = errors.New("request body too large")
 
 func ReadHTTPRequest(rawReq *http.Request) (*Request, error) {
+	if err := RequestBodyFailureFromContext(rawReq.Context()); err != nil {
+		return nil, err
+	}
 	req := inboundRequest(rawReq)
 
 	if prepared, ok := inspectedBody(rawReq); ok {
@@ -44,7 +47,7 @@ func ReadHTTPRequest(rawReq *http.Request) (*Request, error) {
 	body, err := readLimited(rawReq.Body, maxRequestBodySize)
 	req.BodyReadAt = time.Now()
 	if err != nil {
-		return nil, fmt.Errorf("failed to read request body: %w", err)
+		return nil, fmt.Errorf("failed to read request body: %w", requestBodyReadError(rawReq, err))
 	}
 
 	if len(body) > 0 {
@@ -108,6 +111,9 @@ func inspectedBody(r *http.Request) (*inspectedRequestBody, bool) {
 func InspectRequestBody(r *http.Request) ([]byte, error) { return InspectBudgetedBody(r, nil) }
 
 func InspectBudgetedBody(r *http.Request, lease *BodyLease) ([]byte, error) {
+	if err := RequestBodyFailureFromContext(r.Context()); err != nil {
+		return nil, err
+	}
 	if body, ok := inspectedBody(r); ok {
 		return body.decoded, body.err
 	}
@@ -116,7 +122,7 @@ func InspectBudgetedBody(r *http.Request, lease *BodyLease) ([]byte, error) {
 	}
 	wire, err := readLimited(lease.Reader(r.Body, 0), maxRequestBodySize)
 	if err != nil {
-		err = fmt.Errorf("failed to read request body: %w", err)
+		err = fmt.Errorf("failed to read request body: %w", requestBodyReadError(r, err))
 	}
 	readAt := time.Now()
 	encoding := r.Header.Get("Content-Encoding")
@@ -135,7 +141,8 @@ func decodeRequestBody(body []byte, headers http.Header) ([]byte, error) {
 	return decodeBudgetedBody(body, headers, nil)
 }
 
-func decodeBudgetedBody(body []byte, headers http.Header, lease *BodyLease) ([]byte, error) {
+func decodeBudgetedBody(body []byte, headers http.Header, lease *BodyLease) (decodedBody []byte, failure error) {
+	defer func() { failure = bodyError(RequestBodyDecode, failure) }()
 	contentEncoding := headers.Get("Content-Encoding")
 	if contentEncoding == "" {
 		return body, nil
@@ -200,7 +207,7 @@ func decodeBudgetedBody(body []byte, headers http.Header, lease *BodyLease) ([]b
 		return decoded, nil
 
 	default:
-		return nil, fmt.Errorf("unsupported content encoding: %s", contentEncoding)
+		return nil, bodyError(RequestBodyEncoding, errors.New("unsupported content encoding"))
 	}
 }
 

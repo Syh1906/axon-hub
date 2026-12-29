@@ -15,6 +15,7 @@ import (
 	"github.com/looplj/axonhub/internal/pkg/xerrors"
 	"github.com/looplj/axonhub/internal/scopes"
 	"github.com/looplj/axonhub/internal/server/biz"
+	"github.com/looplj/axonhub/internal/server/middleware"
 	"github.com/looplj/axonhub/internal/server/orchestrator"
 	"github.com/looplj/axonhub/internal/server/plugin"
 	"github.com/looplj/axonhub/llm"
@@ -218,17 +219,10 @@ func (handlers *PlaygroundHandlers) ChatCompletion(c *gin.Context) {
 
 	genericReq, err := httpclient.ReadHTTPRequest(c.Request)
 	if err != nil {
-		log.Error(ctx, "Error reading HTTP request", log.Cause(err))
-		c.JSON(http.StatusBadRequest, PlaygroundResponseError{
-			Error: struct {
-				Code    int    `json:"code,omitempty"`
-				Message string `json:"message"`
-			}{
-				Code:    http.StatusBadRequest,
-				Message: err.Error(),
-			},
-		})
-
+		if failure := middleware.RequestBodyResponse(c, err); failure != nil {
+			response := handlers.HandleError(failure)
+			c.JSON(response.Status, response)
+		}
 		return
 	}
 

@@ -164,6 +164,7 @@ type executionTransport struct {
 	requestID, executionID, channelID int
 	bytes                             int
 	optimization                      *requestpayload.Optimization
+	history                           string
 }
 
 func (t *executionTransport) record(ctx context.Context, failed bool) {
@@ -176,7 +177,9 @@ func (t *executionTransport) record(ctx context.Context, failed bool) {
 	timings := t.trace.Snapshot()
 	slowUpload := timings.UploadMs != nil && *timings.UploadMs >= 2000
 	poolChanged := timings.PoolAction != "" && timings.PoolAction != "http1_preferred"
-	sampleWS := timings.WebSocket != nil && (timings.WebSocket.CheckoutMs >= 2000 || rand.IntN(32) == 0)
+	ws := timings.WebSocket
+	sampleWS := ws != nil && (ws.CheckoutMs >= 2000 || ws.Write != nil && ws.Write.DurationUs >= 2_000_000 ||
+		ws.Dial != nil && ws.Dial.Outcome != "accepted" || rand.IntN(32) == 0)
 	info := failed || sampleWS || largeRequest || slowUpload || timings.PoolRecovery != "" || poolChanged
 	// Transport completion can precede decoding or aggregate-response failure.
 	// Permit a debug record to become visible at info once, without duplicates.
@@ -187,6 +190,23 @@ func (t *executionTransport) record(ctx context.Context, failed bool) {
 	fields := []log.Field{log.Int("axon_request_id", t.requestID), log.Int("execution_id", t.executionID), log.Int("channel_id", t.channelID), log.Int("request_bytes", t.bytes), log.Any("transport", timings)}
 	if t.optimization != nil {
 		fields = append(fields, log.Any("image_optimization", t.optimization))
+	}
+	if ws != nil {
+		history := t.history
+		switch {
+		case ws.Restored:
+			history = "restored_before_write"
+		case ws.Payload == "delta":
+			history = "native"
+		}
+		if history != "" {
+			fields = append(fields, log.String("ws_history", history))
+		}
+		scope := "connection"
+		if ws.Dial != nil && (ws.Dial.Outcome == "protected" || ws.Dial.Outcome == "upgrade_rejected") {
+			scope = "upstream_identity"
+		}
+		fields = append(fields, log.String("ws_scope", scope))
 	}
 	if info {
 		log.Info(ctx, "上游请求分段计时", fields...)
@@ -201,6 +221,14 @@ func attachExecutionTransport(state *PersistenceState, request *httpclient.Reque
 		d.trace = request.TransportTrace
 	}
 	record := &executionTransport{trace: request.TransportTrace, requestID: state.Request.ID, executionID: state.RequestExec.ID, channelID: state.RequestExec.ChannelID, bytes: len(request.Body)}
+	if c := state.ResponsesContinuation; c != nil {
+		switch {
+		case c.recoveryOrigin != nil:
+			record.history = "rejection_recovery"
+		case c.adaptiveFull:
+			record.history = "adaptive_full"
+		}
+	}
 	if raw := request.Metadata[optimizationMetadataKey]; raw != "" {
 		var stats requestpayload.Optimization
 		if json.Unmarshal([]byte(raw), &stats) == nil {

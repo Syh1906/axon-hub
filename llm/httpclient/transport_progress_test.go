@@ -14,6 +14,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestTransportTraceWebSocketRedialPreservesCloseAndIsolatesAttempts(t *testing.T) {
+	tr := new(TransportTrace)
+	tr.RecordWebSocket(WebSocketTimings{ConnectionID: "retired", Write: &WebSocketWriteTiming{Submitted: 123}})
+	tr.RecordWebSocketClose(WebSocketCloseTiming{Reason: "read_error", RawClose: true, DurationUs: 9})
+	before := tr.Snapshot().WebSocket
+	tr.RecordWebSocketDial(WebSocketDialTiming{Outcome: "protected", ProtectedMs: 9000})
+	tr.RecordWebSocket(WebSocketTimings{Restored: true})
+	after := tr.Snapshot().WebSocket
+	require.Equal(t, "retired", before.ConnectionID)
+	require.Nil(t, before.Dial)
+	require.Equal(t, "read_error", after.Close.Reason)
+	require.Equal(t, "protected", after.Dial.Outcome)
+	require.Empty(t, after.ConnectionID)
+	require.Nil(t, after.Write)
+	tr.RecordWebSocket(WebSocketTimings{Dial: &WebSocketDialTiming{Outcome: "accepted"}, Close: &WebSocketCloseTiming{Reason: "unpooled"}})
+	latest := tr.Snapshot().WebSocket
+	require.Equal(t, "accepted", latest.Dial.Outcome)
+	require.Equal(t, "unpooled", latest.Close.Reason)
+}
+
 func TestExpectContinueConfirmsOnlyTransmittedBodies(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/reject" {

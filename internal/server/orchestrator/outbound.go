@@ -1219,7 +1219,7 @@ func (p *PersistentOutboundTransformer) NextChannel(ctx context.Context) error {
 // It implements the pipeline.ChannelRetryable interface, it just check the error is retryable, the
 // pipeline will ensure the maxSameChannelRetries is not exceeded.
 func (p *PersistentOutboundTransformer) CanRetry(err error) bool {
-	if p.state.BudgetStop != nil {
+	if errors.Is(err, httpclient.ErrRequestMayHaveExecuted) || p.state.BudgetStop != nil {
 		return false
 	}
 	if biz.IsBudgetDenied(err) {

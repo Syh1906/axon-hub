@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -76,14 +75,9 @@ func (handlers *ChatCompletionHandlers) WithStreamWriter(writer StreamWriter) *C
 }
 
 func (handlers *ChatCompletionHandlers) ChatCompletion(c *gin.Context) {
-	ctx := c.Request.Context()
-
-	// Use ReadHTTPRequest to parse the request
 	genericReq, err := httpclient.ReadHTTPRequest(c.Request)
 	if err != nil {
-		httpErr := handlers.ChatCompletionOrchestrator.Inbound.TransformError(ctx, err)
-		c.JSON(httpErr.StatusCode, json.RawMessage(httpErr.Body))
-
+		writeRequestBodyError(c, err, handlers.ChatCompletionOrchestrator.Inbound)
 		return
 	}
 

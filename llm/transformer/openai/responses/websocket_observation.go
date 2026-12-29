@@ -21,14 +21,14 @@ func reportWebSocketFailure(policy *httpclient.ResponsesWebSocketPolicy, stage s
 	switch {
 	case errors.As(err, &response):
 		result.Status = response.StatusCode
-		switch response.StatusCode {
-		case http.StatusBadRequest:
+		switch {
+		case response.StatusCode == http.StatusBadRequest:
 			result.Reason = "handshake_bad_request"
-		case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented, http.StatusUpgradeRequired:
+		case stage == "handshake" && isUpgradeRejection(response):
 			result.Reason = "upgrade_rejected"
-		case http.StatusUnauthorized, http.StatusForbidden:
+		case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
 			result.Reason = "auth_error"
-		case http.StatusTooManyRequests:
+		case response.StatusCode == http.StatusTooManyRequests:
 			result.Reason = "rate_limited"
 			result.RetryAfter, _ = httpclient.ParseRetryAfter(err)
 		}

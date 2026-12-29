@@ -12,6 +12,35 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestBodyBudgetQueuedClientCancellationPreservesCause(t *testing.T) {
+	budget := NewBodyBudget(LargeBodyThreshold)
+	held, err := budget.Admit(t.Context(), LargeBodyThreshold)
+	require.NoError(t, err)
+	defer held.Release()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	timer := time.AfterFunc(20*time.Millisecond, func() {
+		defer func() {
+			if cause := recover(); cause != nil {
+				t.Errorf("cancel queued upload panicked: %v", cause)
+			}
+		}()
+		cancel()
+	})
+	defer timer.Stop()
+	lease, err := budget.Admit(ctx, LargeBodyThreshold)
+	require.Nil(t, lease)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotErrorIs(t, err, ErrBodyBudget)
+	failure := ClassifyRequestBodyError(ctx, err)
+	require.True(t, failure.Canceled)
+	require.Equal(t, RequestBodyAdmission, failure.Stage)
+	held.Release()
+	lease, err = budget.Admit(t.Context(), LargeBodyThreshold)
+	require.NoError(t, err)
+	lease.Release()
+}
+
 func TestBodyBudgetSharesHTTPTurnsAndGrowingBodies(t *testing.T) {
 	const m = LargeBodyThreshold
 	b := NewBodyBudget(2 * m)
@@ -20,7 +49,8 @@ func TestBodyBudgetSharesHTTPTurnsAndGrowingBodies(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err = b.Admit(ctx, m)
-	require.ErrorIs(t, err, ErrBodyBudget)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotErrorIs(t, err, ErrBodyBudget)
 	small, err := b.Admit(t.Context(), 64)
 	require.NoError(t, err)
 	small.Release()

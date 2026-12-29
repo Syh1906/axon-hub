@@ -150,6 +150,9 @@ func (m *replyRuleMiddleware) applyError(ctx context.Context, stage replyrule.St
 }
 
 func (m *replyRuleMiddleware) errorOverride(ctx context.Context, s replyrule.Sample, err error, raw *httpclient.Error) *llm.ResponseError {
+	if httpclient.IsLocalWebSocketRejection(err) {
+		return nil
+	}
 	s.Status = ExtractStatusCodeFromError(err)
 	s.Error = ExtractErrorMessage(err)
 	if raw == nil {

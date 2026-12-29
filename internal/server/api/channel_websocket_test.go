@@ -299,7 +299,7 @@ func TestOrdinaryChannelTestFinalizesStreamAndJSON(t *testing.T) {
 	}
 }
 
-func TestVerifiedChannelLosesWebSocketUsesSavedHTTPForNextTurn(t *testing.T) {
+func TestVerifiedChannelConnectionFailureDoesNotDisableOtherSessions(t *testing.T) {
 	var frames, posts atomic.Int32
 	const terminal = `{"type":"response.completed","response":{"id":"proof","object":"response","model":"synthetic-model","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]}}`
 	ws := responsesIntegrationServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -349,9 +349,12 @@ func TestVerifiedChannelLosesWebSocketUsesSavedHTTPForNextTurn(t *testing.T) {
 	require.Contains(t, []string{"error", "response.failed"}, turn())
 	require.EqualValues(t, 2, frames.Load())
 	require.Zero(t, posts.Load())
-	require.Equal(t, "response.completed", turn())
-	require.EqualValues(t, 2, frames.Load())
-	require.EqualValues(t, 1, posts.Load())
+	require.Contains(t, []string{"error", "response.failed"}, turn())
+	require.EqualValues(t, 3, frames.Load())
+	require.Zero(t, posts.Load())
+	v, err = tester.WebSocketEvidence(ctx, id, "synthetic-model")
+	require.NoError(t, err)
+	require.Equal(t, "verified", v.State)
 }
 
 func TestWebSocketTrafficEmptyOutputKeepsVerifiedRouteAcrossSessionsAndReload(t *testing.T) {
@@ -430,25 +433,25 @@ func TestWebSocketTrafficEmptyOutputKeepsVerifiedRouteAcrossSessionsAndReload(t 
 		row, err := db.RequestExecution.Query().Order(ent.Desc("id")).First(ctx)
 		return err == nil && row.Selection != nil && row.Selection.WebSocketEvidence != nil && row.Selection.WebSocketEvidence.Reason == "connection_closed"
 	}, 3*time.Second, 5*time.Millisecond)
-	require.Equal(t, "unavailable", load().State)
-	require.Equal(t, "proof", gjson.Get(turn(), "response.id").Str)
-	require.EqualValues(t, 4, frames.Load())
-	require.EqualValues(t, 1, posts.Load())
+	require.Equal(t, "verified", load().State)
+	require.Contains(t, []string{"error", "response.failed"}, gjson.Get(turn(), "type").Str)
+	require.EqualValues(t, 5, frames.Load())
+	require.Zero(t, posts.Load())
 
-	// A newer session-local outcome cannot resurrect an older verification
-	// after an actual transport failure, including on the management cold path.
+	// Session-local outcomes preserve the latest decisive protocol conclusion
+	// in both the live cache and management cold reads.
 	selection := latest.Selection
 	ch, err := service.GetChannel(ctx, id.ID)
 	require.NoError(t, err)
 	key := biz.WebSocketScope{ChannelID: id.ID, Profile: ch.WebSocketProfile(), Model: "synthetic-model", EndpointRef: selection.WebSocketEndpoint, CredentialRef: selection.WebSocketIdentity}
-	empty := service.RecordWebSocketObservation(key, key.Model, upstream.URL, "", "traffic", time.Now(), httpclient.WebSocketObservation{Stage: "model", Reason: "empty_output"})
+	empty := service.RecordWebSocketObservation(key, key.Model, upstream.URL, "", "traffic", time.Now(), latest.ID+1, httpclient.WebSocketObservation{Stage: "model", Reason: "empty_output"})
 	selection.WebSocketEvidence = &empty
 	db.RequestExecution.Create().SetRequestID(latest.RequestID).SetProjectID(latest.ProjectID).SetChannelID(id.ID).
 		SetModelID(latest.ModelID).SetRequestBody([]byte(`{}`)).SetStatus(latest.Status).SetSelection(selection).SaveX(ctx)
-	require.NotEqual(t, "verified", load().State)
+	require.Equal(t, "verified", load().State)
 }
 
-func TestWebSocketInvalidCompletionDowngradesWarmAndColdEvidence(t *testing.T) {
+func TestWebSocketInvalidCompletionPreservesPriorProtocolEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		events []string
@@ -508,19 +511,77 @@ func TestWebSocketInvalidCompletionDowngradesWarmAndColdEvidence(t *testing.T) {
 			}, 3*time.Second, 5*time.Millisecond)
 			warm, err := tester.WebSocketEvidence(ctx, id, "synthetic-model")
 			require.NoError(t, err)
-			require.Equal(t, "unavailable", warm.State)
+			require.Equal(t, "verified", warm.State)
 			cold := biz.NewChannelService(biz.ChannelServiceParams{Ent: db, CacheConfig: xcache.Config{Mode: xcache.ModeMemory}, SystemService: handlers.ChatCompletionHandlers.ChatCompletionOrchestrator.SystemService, HttpClient: httpclient.NewHttpClient()})
 			ch, err := cold.GetChannel(ctx, id.ID)
 			require.NoError(t, err)
 			reloaded, err := cold.LoadWebSocketEvidence(ctx, ch, "synthetic-model")
 			require.NoError(t, err)
-			require.Equal(t, "unavailable", reloaded.State)
-			require.Equal(t, "model_failed", reloaded.Reason)
-			require.Equal(t, "good", gjson.Get(turn(), "response.id").Str)
+			require.Equal(t, "verified", reloaded.State)
+			require.Equal(t, "verified", reloaded.Reason)
 			require.EqualValues(t, 2, frames.Load())
-			require.EqualValues(t, 1, posts.Load())
+			require.Zero(t, posts.Load())
 		})
 	}
+}
+
+func TestChannelWebSocketForcedProbeHonorsRateLimitAfterVerification(t *testing.T) {
+	var gets atomic.Int32
+	upstream := responsesIntegrationServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if gets.Add(1) > 1 {
+			w.Header().Set("Retry-After", "120")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if _, _, err = conn.ReadMessage(); err != nil {
+			return
+		}
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"verified","model":"synthetic-model","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]}}`))
+	}))
+	db, handlers, project := newResponsesIntegrationFixture(t, upstream.URL, func(c *ent.ChannelCreate) {
+		c.SetEndpoints([]objects.ChannelEndpoint{{APIFormat: "openai/responses"}, {APIFormat: "openai/responses-ws"}})
+	})
+	ctx, id, tester := fixtureChannelTester(t.Context(), db, handlers, project.ID)
+	first, err := tester.VerifyChannelWebSocket(ctx, id, "synthetic-model", false)
+	require.NoError(t, err)
+	require.Equal(t, "verified", first.State)
+	limited, err := tester.VerifyChannelWebSocket(ctx, id, "synthetic-model", false)
+	require.NoError(t, err)
+	require.Equal(t, "rate_limited", limited.Reason)
+	for range 2 {
+		again, err := tester.VerifyChannelWebSocket(ctx, id, "synthetic-model", false)
+		require.NoError(t, err)
+		require.Equal(t, "rate_limited", again.Reason)
+	}
+	require.EqualValues(t, 2, gets.Load())
+	reused, err := tester.VerifyChannelWebSocket(ctx, id, "synthetic-model", true)
+	require.NoError(t, err)
+	require.Equal(t, "verified", reused.State)
+	require.EqualValues(t, 2, gets.Load(), "reuse of an existing verification bypasses rate-limit lookup and a real handshake")
+	protocol, err := tester.WebSocketEvidence(ctx, id, "synthetic-model")
+	require.NoError(t, err)
+	require.Equal(t, "verified", protocol.State, "account refusal must not replace protocol evidence")
+	require.Eventually(t, func() bool {
+		row, err := db.RequestExecution.Query().Order(ent.Desc("id")).First(ctx)
+		return err == nil && row.Selection != nil && row.Selection.WebSocketEvidence != nil && row.Selection.WebSocketEvidence.Reason == "rate_limited"
+	}, 3*time.Second, 5*time.Millisecond)
+	p := handlers.ChatCompletionHandlers.ChatCompletionOrchestrator
+	cold := biz.NewChannelService(biz.ChannelServiceParams{Ent: db, CacheConfig: xcache.Config{Mode: xcache.ModeMemory}, SystemService: p.SystemService, HttpClient: httpclient.NewHttpClient()})
+	t.Cleanup(cold.Stop)
+	coldTester := orchestrator.NewTestChannelOrchestrator(cold, p.RequestService, p.SystemService, p.UsageLogService, p.PromptProtecter.(*biz.PromptProtectionRuleService), httpclient.NewHttpClient(), orchestrator.ChannelTestTimeout(5*time.Second))
+	reused, err = coldTester.VerifyChannelWebSocket(ctx, id, "synthetic-model", true)
+	require.NoError(t, err)
+	require.Equal(t, "verified", reused.State)
+	require.EqualValues(t, 2, gets.Load())
+	again, err := coldTester.VerifyChannelWebSocket(ctx, id, "synthetic-model", false)
+	require.NoError(t, err)
+	require.Equal(t, "rate_limited", again.Reason)
+	require.EqualValues(t, 2, gets.Load(), "cold management probe reloads rate limit before any real handshake")
 }
 
 func TestChannelWebSocketVerificationAndRouting(t *testing.T) {
@@ -529,9 +590,9 @@ func TestChannelWebSocketVerificationAndRouting(t *testing.T) {
 		enabled             bool
 	}{
 		{"refused", "unavailable", "upgrade_rejected", false},
-		{"bad_request", "unavailable", "handshake_bad_request", true},
+		{"bad_request", "unknown", "handshake_bad_request", true},
 		{"empty", "handshake_only", "empty_output", false},
-		{"no_account", "unavailable", "no_available_account", true},
+		{"no_account", "unknown", "no_available_account", true},
 		{"verified", "verified", "verified", true},
 		{"verified", "verified", "verified", false},
 	} {
@@ -665,8 +726,21 @@ func TestChannelWebSocketVerificationAndRouting(t *testing.T) {
 				require.NoError(t, err)
 				require.EqualValues(t, 1, handshakes.Load())
 			}
+			if tc.mode == "no_account" {
+				conn := responsesIntegrationDial(t, gateway)
+				defer conn.Close()
+				reply := responsesIntegrationTurn(t, conn, `{"type":"response.create","model":"synthetic-model","input":"hello"}`)
+				require.Contains(t, []string{"error", "response.failed"}, gjson.GetBytes(reply, "type").Str)
+				require.Equal(t, initialGET+2, handshakes.Load(), "model failure does not suppress the next physical handshake")
+				require.Equal(t, initialPOST, posts.Load())
+				require.EqualValues(t, 2, frames.Load())
+				return
+			}
 			turn()
-			if tc.enabled && tc.state == "verified" {
+			if tc.mode == "bad_request" {
+				require.Equal(t, initialGET+2, handshakes.Load(), "probe and one transient traffic failure cannot suppress the next handshake")
+				require.Equal(t, initialPOST+1, posts.Load())
+			} else if tc.enabled && tc.state == "verified" {
 				require.Equal(t, initialGET+2, handshakes.Load())
 				require.Equal(t, initialPOST, posts.Load())
 			} else {

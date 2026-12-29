@@ -164,6 +164,41 @@ func TestResponsesCaptureOverflowNeverCertifiesPrefix(t *testing.T) {
 	require.Nil(t, lane.Record().Snapshot)
 }
 
+func TestResponsesMergedWarmupRetentionAcrossAttempts(t *testing.T) {
+	const limit, warmup = 4096, 3000
+	budget := shared.NewResponsesBudget(limit)
+	lane := shared.NewResponsesLane("merged", budget)
+	ctx := shared.WithResponsesLane(shared.WithResponsesWebSocket(t.Context()), lane)
+	require.True(t, budget.Replace(0, warmup))
+	lane.SetWarmupReservation(warmup)
+	body := []byte(`{"input":[{"role":"user","content":"` + strings.Repeat("x", warmup+100) + `"}]}`)
+	c := newResponsesContinuation(nil, body)
+	p := &PersistentOutboundTransformer{state: &PersistenceState{ResponsesContinuation: c}}
+	for attempt := range 2 {
+		outgoing, err := prepareResponsesAttemptBody(ctx, p, responsesAttemptTarget{origin: shared.ResponsesOrigin{Format: "openai/responses-ws"}})
+		require.NoError(t, err)
+		c.captureAttemptBody(outgoing)
+		require.False(t, budget.Replace(0, limit-warmup), "the new suffix also needs a reservation")
+		if attempt == 0 {
+			c.releaseRetention()
+			require.Equal(t, warmup, lane.TakeWarmupReservation())
+			require.True(t, budget.Replace(0, limit-warmup))
+			require.False(t, budget.Replace(0, 1))
+			require.True(t, budget.Replace(limit-warmup, 0))
+			lane.SetWarmupReservation(warmup)
+		}
+	}
+	c.capture.body = []byte(`{"id":"next","status":"completed","output":[]}`)
+	require.True(t, c.accept(ctx))
+	require.Zero(t, lane.TakeWarmupReservation())
+	snapshot := lane.Record().Snapshot
+	require.NotNil(t, snapshot)
+	require.JSONEq(t, string(body), `{"input":[`+string(snapshot.Input[0])+`]}`)
+	lane.Close()
+	require.True(t, budget.Replace(0, limit))
+	require.False(t, budget.Replace(0, 1))
+}
+
 func TestResponsesCaptureRetainsFullSnapshotAtAggregateLimit(t *testing.T) {
 	// Given
 	body := []byte(`{"id":"provider_id","status":"completed","output":[{"type":"message"}]}`)

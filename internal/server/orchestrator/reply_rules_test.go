@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -326,6 +327,40 @@ func TestReplyRuleStagesOnErrors(t *testing.T) {
 	var resp *llm.ResponseError
 	require.True(t, errors.As(failed, &resp))
 	require.Equal(t, 409, resp.StatusCode)
+}
+
+func TestReplyRulesPreserveOnlyConfirmedLocalWebSocketRejections(t *testing.T) {
+	for _, stage := range []replyrule.Stage{replyrule.Received, replyrule.Retry, replyrule.Final} {
+		for _, tc := range []struct {
+			name   string
+			status int
+			cause  error
+		}{
+			{"size", 413, httpclient.ErrWebSocketMessageTooLarge},
+			{"protection", 503, httpclient.ErrWebSocketDialProtected},
+		} {
+			t.Run(string(stage)+"/"+tc.name, func(t *testing.T) {
+				cfg, err := replyrule.Parse(fmt.Appendf(nil, `{"mode":"custom","rules":[{"enabled":true,"name":"rewrite","stage":%q,"conditions":[{"field":"status","match":"exact","value":%q}],"actions":[{"kind":"error","status":409,"code":"rewritten","message":"rewritten"}]}]}`, stage, fmt.Sprint(tc.status)))
+				require.NoError(t, err)
+				outbound := &PersistentOutboundTransformer{state: &PersistenceState{}}
+				rules := &replyRuleMiddleware{config: cfg, outbound: outbound}
+				outbound.replyRules = rules
+				local := &llm.ResponseError{StatusCode: tc.status, Cause: errors.Join(tc.cause, httpclient.ErrRequestNotSent)}
+				result := rules.applyError(t.Context(), stage, local, nil)
+				require.Same(t, local, result)
+				require.ErrorIs(t, result, tc.cause)
+				require.Empty(t, rules.matched)
+				require.Equal(t, biz.HealthGateOutcomeNeutral, classifyHealthGateOutcome(t.Context(), result))
+				require.Equal(t, tgNeutral, tgClassify(t.Context(), result))
+				for _, cause := range []error{tc.cause, httpclient.ErrRequestNotSent, errors.Join(tc.cause, httpclient.ErrRequestNotSent, httpclient.ErrRequestMayHaveExecuted)} {
+					remote := &llm.ResponseError{StatusCode: tc.status, Cause: cause}
+					var ruled *ReplyRuleError
+					require.ErrorAs(t, rules.applyError(t.Context(), stage, remote, nil), &ruled, "the exemption must not cover remote or uncertain execution")
+					require.Equal(t, "rewrite", ruled.Name)
+				}
+			})
+		}
+	}
 }
 
 func TestReplyRuleAmbiguousPrefixAtLimit(t *testing.T) {

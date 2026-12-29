@@ -365,6 +365,7 @@
   "requests.diagnostics.transfer.history.rejected": "历史恢复未通过校验",
   "requests.diagnostics.transportReasons.websocket_handshake_failed": "上游 WS 建连失败。",
   "requests.diagnostics.transportReasons.websocket_discovery_in_progress": "同一上游模型正在试连 WS。",
+  "requests.diagnostics.transportReasons.websocket_dial_protected": "上游 WS 连续建连失败，暂时停止新建连接。",
   "requests.diagnostics.transportReasons.websocket_not_enabled": "渠道未启用 WS。",
   "requests.diagnostics.transportReasons.connection_uses_http_fallback": "此连接继续使用 HTTP 回退。",
   "requests.diagnostics.transportReasons.websocket_unverified": "尚未确认上游支持 WS。",

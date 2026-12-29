@@ -55,7 +55,10 @@ func (b *BodyBudget) Admit(ctx context.Context, length int64) (*BodyLease, error
 		wait, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		if err := b.room.Acquire(wait, n); err != nil {
-			return nil, ErrBodyBudget
+			if ctx.Err() != nil {
+				return nil, bodyError(RequestBodyAdmission, ctx.Err())
+			}
+			return nil, bodyError(RequestBodyAdmission, ErrBodyBudget)
 		}
 	}
 	l.held = n

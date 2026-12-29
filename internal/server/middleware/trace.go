@@ -77,6 +77,10 @@ func tryGetTraceIDFromBody(c *gin.Context, config tracing.Config) (string, error
 // gets or creates the corresponding trace entity in the database.
 func WithTrace(config tracing.Config, traceService *biz.TraceService) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if httpclient.RequestBodyFailureFromContext(c.Request.Context()) != nil {
+			c.Next()
+			return
+		}
 		traceID := getTraceIDFromHeader(c, config)
 		sessionID := clientsession.Normalize(c.GetHeader(clientsession.Header))
 		collect := func(native string) {
@@ -92,8 +96,8 @@ func WithTrace(config tracing.Config, traceService *biz.TraceService) gin.Handle
 		}
 		if config.ClaudeCodeTraceEnabled && (traceID == "" || sessionID == "") {
 			native, err := tryExtractTraceIDFromClaudeCodeRequest(c, config)
-			if err != nil && traceID == "" {
-				AbortWithError(c, http.StatusBadRequest, err)
+			if err != nil {
+				c.Next()
 				return
 			}
 			collect(native)
@@ -110,7 +114,7 @@ func WithTrace(config tracing.Config, traceService *biz.TraceService) gin.Handle
 
 			traceID, err = tryGetTraceIDFromBody(c, config)
 			if err != nil {
-				AbortWithError(c, http.StatusBadRequest, err)
+				c.Next()
 				return
 			}
 		}

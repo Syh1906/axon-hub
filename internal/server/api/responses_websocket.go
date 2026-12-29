@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,7 +72,8 @@ func serveResponsesWebSocket(
 		defer release()
 	}
 
-	ctx, cancelSession := context.WithCancel(responses.WithTransportSession(shared.WithResponsesWebSocket(c.Request.Context())))
+	parentCtx := c.Request.Context()
+	ctx, cancelSession := context.WithCancel(responses.WithTransportSession(shared.WithResponsesWebSocket(parentCtx)))
 	defer cancelSession()
 	if _, ok := shared.GetSessionID(ctx); !ok {
 		ctx = shared.WithSessionID(ctx, "responses-ws-"+uuid.NewString())
@@ -90,6 +93,11 @@ func serveResponsesWebSocket(
 	if c.Request.Header.Get(responses.WebSocketProgressHeader) == "1" {
 		responseHeaders.Set(responses.WebSocketProgressHeader, "1")
 	}
+	connectionID := strings.ReplaceAll(uuid.NewString(), "-", "")
+	responseHeaders.Del(responses.WebSocketConnectionHeader)
+	if c.Request.Header.Get(responses.WebSocketConnectionHeader) == "1" {
+		responseHeaders.Set(responses.WebSocketConnectionHeader, connectionID)
+	}
 	if c.Request.Header.Get(httpclient.AcceptBillingTierHeader) == "1" {
 		responseHeaders.Set(httpclient.BillingTierAckHeader, "1")
 	}
@@ -100,40 +108,56 @@ func serveResponsesWebSocket(
 		return
 	}
 	defer conn.Close()
+	observation := &responsesWebSocketObservation{connectionID: connectionID}
+	writer := &responsesWebSocketWriter{conn: responsesClientConn{conn}, observation: observation}
+	dispatcher := newResponsesWebSocketDispatcher(ctx, cancelSession, conn, writer, c.Request, requestTimeout, process, transformError, cache)
+	observation.dispatcher = dispatcher
 	if manager != nil {
-		// Upgraded sockets outlive http.Server.Shutdown. Wake the handler so
-		// it can join active turns and retire every upstream lane.
+		// Upgraded sockets outlive http.Server.Shutdown. Record who stopped
+		// the socket before its forced close wakes the reader.
 		stop := context.AfterFunc(manager.Context(), func() {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					log.Error(parentCtx, "Panic while stopping Responses WebSocket", log.Any("panic", recovered))
+				}
+			}()
+			observation.stopping("server_shutdown")
 			cancelSession()
 			_ = conn.Close()
 		})
 		defer stop()
 	}
-	writer := &responsesWebSocketWriter{conn: responsesClientConn{conn}}
+	pingDone := make(chan struct{})
+	var pings sync.WaitGroup
+	defer func() {
+		cancelSession()
+		close(pingDone)
+		pings.Wait()
+		dispatcher.wait()
+		observation.report(parentCtx)
+	}()
 
 	conn.SetReadLimit(responsesWebSocketMaxMessageSize)
 	if err := conn.SetReadDeadline(time.Now().Add(responsesWebSocketIdleTimeout)); err != nil {
-		log.Warn(ctx, "Failed to set Responses WebSocket read deadline", log.Cause(err))
+		observation.failed("read", err)
 		return
 	}
 	conn.SetPongHandler(func(string) error {
+		observation.pong()
 		return conn.SetReadDeadline(time.Now().Add(responsesWebSocketIdleTimeout))
 	})
 
-	pingDone := make(chan struct{})
-	var pings sync.WaitGroup
-	pings.Go(func() { runResponsesWebSocketPings(ctx, conn, pingDone, cache) })
-	defer func() {
-		close(pingDone)
-		pings.Wait()
-	}()
+	pings.Go(func() { runResponsesWebSocketPings(ctx, conn, pingDone, cache, observation) })
 
-	dispatcher := newResponsesWebSocketDispatcher(ctx, cancelSession, conn, writer, c.Request, requestTimeout, process, transformError, cache)
-	defer dispatcher.wait()
 	if manager != nil {
 		drainDone := make(chan struct{})
 		stop := context.AfterFunc(manager.DrainContext(), func() {
 			defer close(drainDone)
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					log.Error(parentCtx, "Panic while draining Responses WebSocket", log.Any("panic", recovered))
+				}
+			}()
 			dispatcher.beginDrain()
 		})
 		defer func() {
@@ -142,6 +166,7 @@ func serveResponsesWebSocket(
 			}
 		}()
 	}
+	var turnSequence uint64
 	for {
 		messageType, reader, readErr := conn.NextReader()
 		var message []byte
@@ -151,6 +176,10 @@ func serveResponsesWebSocket(
 			message, readErr = io.ReadAll(lease.Reader(reader, 0))
 		}
 		if readErr != nil {
+			if !errors.Is(readErr, httpclient.ErrBodyBudget) {
+				observation.failed("read", readErr)
+				cancelSession()
+			}
 			lease.Release()
 		}
 		if errors.Is(readErr, httpclient.ErrBodyBudget) {
@@ -160,19 +189,18 @@ func serveResponsesWebSocket(
 			continue
 		}
 		if readErr != nil {
-			if !websocket.IsCloseError(readErr, websocket.CloseNormalClosure, websocket.CloseGoingAway) &&
-				!errors.Is(readErr, io.EOF) && ctx.Err() == nil {
-				log.Warn(ctx, "Failed to read Responses WebSocket message", log.Cause(readErr))
-			}
 			return
 		}
+		observation.message()
 		if err := conn.SetReadDeadline(time.Now().Add(responsesWebSocketIdleTimeout)); err != nil {
 			lease.Release()
-			log.Warn(ctx, "Failed to refresh Responses WebSocket read deadline", log.Cause(err))
+			observation.failed("read", err)
+			cancelSession()
 			return
 		}
 
 		if messageType != websocket.TextMessage {
+			log.Info(contexts.WithResponsesWebSocketTurn(ctx, contexts.ResponsesWebSocketTurn{ConnectionID: connectionID}), "Rejected Responses WebSocket message", log.String("reason", "non_text_message"))
 			lease.Release()
 			if err := writeResponsesWebSocketError(writer, invalidResponsesWebSocketRequest("response.create must be sent as a text message", ""), ""); err != nil {
 				return
@@ -181,6 +209,15 @@ func serveResponsesWebSocket(
 		}
 		frame, envelopeErr := parseResponsesFrame(message)
 		frame.lease = lease
+		frame.turn.ConnectionID = connectionID
+		if frame.kind == responseCreateWebSocketEventType {
+			turnSequence++
+			frame.turn.Sequence = turnSequence
+			if frame.streamID != "" {
+				sum := sha256.Sum256([]byte(connectionID + "\x00" + frame.streamID))
+				frame.turn.StreamIDHash = hex.EncodeToString(sum[:16])
+			}
+		}
 		if envelopeErr == nil && frame.kind == "response.interrupt" {
 			lease.Release()
 			if err := dispatcher.handleInterrupt(message); err != nil {
@@ -189,7 +226,12 @@ func serveResponsesWebSocket(
 			continue
 		}
 		streamID := frame.streamID
+		turnCtx := contexts.WithResponsesWebSocketTurn(ctx, frame.turn)
+		if frame.kind == responseCreateWebSocketEventType {
+			log.Debug(turnCtx, "Received Responses WebSocket create")
+		}
 		if envelopeErr != nil {
+			log.Info(turnCtx, "Rejected Responses WebSocket message", log.String("reason", "invalid_envelope"))
 			lease.Release()
 			if err := writeResponsesWebSocketError(writer, envelopeErr, ""); err != nil {
 				return
@@ -198,6 +240,7 @@ func serveResponsesWebSocket(
 		}
 
 		if err := cache.refresh(ctx); err != nil {
+			log.Warn(turnCtx, "Rejected Responses WebSocket create", log.String("reason", "settings_unavailable"), log.Cause(err))
 			lease.Release()
 			if writeErr := writeResponsesWebSocketError(writer, transformResponsesWebSocketError(ctx, err, transformError), streamID); writeErr != nil {
 				return
@@ -206,6 +249,7 @@ func serveResponsesWebSocket(
 		}
 		lane, laneErr := dispatcher.lane(streamID)
 		if laneErr != nil {
+			log.Info(turnCtx, "Rejected Responses WebSocket create", log.String("reason", "stream_limit"))
 			lease.Release()
 			if err := writeResponsesWebSocketError(writer, laneErr, streamID); err != nil {
 				return
@@ -215,6 +259,7 @@ func serveResponsesWebSocket(
 		dispatcher.drainMu.Lock()
 		if dispatcher.draining || manager != nil && manager.DrainContext().Err() != nil {
 			dispatcher.drainMu.Unlock()
+			log.Info(turnCtx, "Rejected Responses WebSocket create", log.String("reason", "server_draining"))
 			lease.Release()
 			if err := writeResponsesWebSocketError(writer, &httpclient.Error{
 				StatusCode: http.StatusServiceUnavailable,
@@ -226,6 +271,7 @@ func serveResponsesWebSocket(
 		}
 		if !dispatcher.reserve(len(message)) {
 			dispatcher.drainMu.Unlock()
+			log.Info(turnCtx, "Rejected Responses WebSocket create", log.String("reason", "queue_limit"))
 			dispatcher.rejectQueued(lane, frame)
 			lease.Release()
 			if err := writeResponsesWebSocketError(writer, responsesWebSocketQueueLimitError(), streamID); err != nil {
@@ -264,8 +310,9 @@ func (c responsesClientConn) WriteMessage(kind int, data []byte) error {
 }
 
 type responsesWebSocketWriter struct {
-	conn responsesWebSocketMessageWriter
-	mu   sync.Mutex
+	conn        responsesWebSocketMessageWriter
+	mu          sync.Mutex
+	observation *responsesWebSocketObservation
 }
 
 type responsesWebSocketMessageWriter interface {
@@ -369,6 +416,7 @@ func (d *responsesWebSocketDispatcher) finishTurn() {
 
 func (d *responsesWebSocketDispatcher) closeDrained() {
 	d.closeOnce.Do(func() {
+		d.writer.observation.stopping("server_draining")
 		d.cancel()
 		if err := d.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, "server draining"), time.Now().Add(time.Second)); err != nil {
 			log.Debug(d.ctx, "Failed to send drained WebSocket close", log.Cause(err))
@@ -462,7 +510,7 @@ func (d *responsesWebSocketDispatcher) dispatch(lane *responsesWebSocketLane, fr
 		defer d.queueBudget.Replace(len(frame.raw), 0)
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				log.Error(d.ctx, "Panic while processing Responses WebSocket request", log.Any("panic", recovered))
+				log.Error(contexts.WithResponsesWebSocketTurn(d.ctx, frame.turn), "Panic while processing Responses WebSocket request", log.Any("panic", recovered))
 				d.closeOnce.Do(func() {
 					d.cancel()
 					_ = d.conn.Close()
@@ -496,7 +544,7 @@ func (d *responsesWebSocketDispatcher) dispatch(lane *responsesWebSocketLane, fr
 		}
 		if err != nil {
 			if !errors.Is(err, context.Canceled) && d.ctx.Err() == nil {
-				log.Warn(d.ctx, "Failed to write Responses WebSocket result", log.Cause(err))
+				log.Warn(contexts.WithResponsesWebSocketTurn(d.ctx, frame.turn), "Failed to write Responses WebSocket result", log.Cause(err))
 			}
 			d.closeOnce.Do(func() {
 				d.cancel()
@@ -531,7 +579,6 @@ func (r *responsesWebSocketResponse) writeError(writer *responsesWebSocketWriter
 func (d *responsesWebSocketDispatcher) processMessage(lane *responsesWebSocketLane, frame responsesFrame, bodyRead time.Time) error {
 	streamID := frame.streamID
 	request, warmup, requestErr := lane.session.prepareFrame(d.rawRequest, frame)
-	defer lane.session.releaseConsumedWarmup()
 	if requestErr != nil {
 		lane.rejectContinuation(requestErr.StatusCode)
 		return writeResponsesWebSocketError(d.writer, requestErr, streamID)
@@ -541,7 +588,8 @@ func (d *responsesWebSocketDispatcher) processMessage(lane *responsesWebSocketLa
 	}
 
 	lane.owner.BeginUpload(len(frame.raw), lane.session.uploadMode, d.cache.policy.Load().CacheEnabled)
-	requestCtx, clock := contexts.WithRequestClock(shared.WithResponsesLane(d.ctx, lane.owner), bodyRead)
+	turnCtx := contexts.WithResponsesWebSocketTurn(d.ctx, frame.turn)
+	requestCtx, clock := contexts.WithRequestClock(shared.WithResponsesLane(turnCtx, lane.owner), bodyRead)
 	// 控制帧没有 stream_id，仅用于协商过的默认流，不传响应编号、正文或工具参数。
 	if streamID == "" && d.rawRequest.Header.Get(responses.WebSocketProgressHeader) == "1" {
 		clock.OnReasoningChange(func(active bool) {
@@ -550,7 +598,8 @@ func (d *responsesWebSocketDispatcher) processMessage(lane *responsesWebSocketLa
 				signal = httpclient.WebSocketReasoningReset
 			}
 			if err := d.conn.WriteControl(websocket.PongMessage, []byte(signal), time.Now().Add(responsesWebSocketPingWriteTimeout)); err != nil {
-				log.Debug(d.ctx, "发送推理进度失败", log.Cause(err))
+				d.writer.observation.progressFailed(err)
+				log.Debug(requestCtx, "发送推理进度失败", log.Cause(err))
 			}
 		})
 	}
@@ -565,14 +614,35 @@ func (d *responsesWebSocketDispatcher) processMessage(lane *responsesWebSocketLa
 		request.RawRequest = request.RawRequest.WithContext(requestCtx)
 	}
 
+	localOversize := false
+	if lane.session.consumingWarmup {
+		lane.owner.SetWarmupReservation(lane.session.warmupBytes)
+		lane.session.warmupBytes = 0
+		defer func() {
+			reserved := lane.owner.TakeWarmupReservation()
+			lane.session.warmupBytes = reserved
+			if !localOversize {
+				lane.session.releaseConsumedWarmup()
+			}
+		}()
+	}
 	result, processErr := d.process(requestCtx, request)
 	defer reportRequestTiming(requestCtx, clock, result.RequestID, processErr != nil)
+	localOversize = errors.Is(processErr, httpclient.ErrWebSocketMessageTooLarge) && httpclient.IsLocalWebSocketRejection(processErr)
+	if lane.session.consumingWarmup && !localOversize {
+		// The input no longer needs a retry copy. Its body and retention
+		// reservations still cover the merged turn until delivery finishes.
+		lane.session.setWarmupID("")
+		lane.session.warmupPayload = nil
+	}
 	if processErr != nil {
 		httpErr := transformResponsesWebSocketError(requestCtx, processErr, d.transformError)
-		if lane.session.previous == "" {
-			lane.owner.RetireLeases()
-		} else {
-			lane.rejectContinuation(httpErr.StatusCode)
+		if !localOversize {
+			if lane.session.previous == "" {
+				lane.owner.RetireLeases()
+			} else {
+				lane.rejectContinuation(httpErr.StatusCode)
+			}
 		}
 		// Only a local pre-send miss or an explicit WS refusal can authorize
 		// recovery at the next gateway. HTTP statuses and reply rules cannot.
@@ -599,7 +669,7 @@ func (d *responsesWebSocketDispatcher) wait() {
 
 func runResponsesWebSocketPings(ctx context.Context, conn interface {
 	WriteControl(int, []byte, time.Time) error
-}, done <-chan struct{}, cache *responsesWebSocketCache,
+}, done <-chan struct{}, cache *responsesWebSocketCache, observation *responsesWebSocketObservation,
 ) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -615,7 +685,9 @@ func runResponsesWebSocketPings(ctx context.Context, conn interface {
 		select {
 		case <-ticker.C:
 			deadline := time.Now().Add(responsesWebSocketPingWriteTimeout)
-			if err := conn.WriteControl(websocket.PingMessage, nil, deadline); err != nil {
+			err := conn.WriteControl(websocket.PingMessage, nil, deadline)
+			observation.ping(err)
+			if err != nil {
 				return
 			}
 			if err := cache.refresh(ctx); err != nil && ctx.Err() == nil {
@@ -636,6 +708,7 @@ type responsesFrame struct {
 	lease          *httpclient.BodyLease
 	raw            []byte
 	kind, streamID string
+	turn           contexts.ResponsesWebSocketTurn
 }
 
 const maxResponsesStreamID = 256
@@ -718,15 +791,16 @@ func validResponsesWebSocketStreamID(streamID string) bool {
 }
 
 type responsesWebSocketSession struct {
-	previous      string
-	uploadMode    string
-	warmupAt      time.Time
-	warmupMu      sync.Mutex // the reader checks the published ID on queue rejection
-	warmupID      string
-	warmupPayload map[string]json.RawMessage
-	budget        *shared.ResponsesBudget
-	warmupBytes   int
-	warmupLease   *httpclient.BodyLease
+	previous        string
+	uploadMode      string
+	warmupAt        time.Time
+	warmupMu        sync.Mutex // the reader checks the published ID on queue rejection
+	warmupID        string
+	warmupPayload   map[string]json.RawMessage
+	budget          *shared.ResponsesBudget
+	warmupBytes     int
+	warmupLease     *httpclient.BodyLease
+	consumingWarmup bool
 }
 
 func (s *responsesWebSocketSession) currentWarmup() string {
@@ -748,6 +822,7 @@ type responsesWebSocketWarmup struct {
 }
 
 func (s *responsesWebSocketSession) prepareFrame(rawRequest *http.Request, frame responsesFrame) (*httpclient.Request, *responsesWebSocketWarmup, *httpclient.Error) {
+	s.consumingWarmup = false
 	if len(frame.raw) > httpclient.MaxRequestBodySize() {
 		s.previous = frame.rejectedParent()
 		return nil, nil, responsesWebSocketRequestError("WebSocket message too large; compact the conversation before retrying.", "input", "request_too_large")
@@ -847,10 +922,7 @@ func (s *responsesWebSocketSession) prepareFrame(rawRequest *http.Request, frame
 		return nil, nil, responsesBodyCapacityError()
 	}
 	if mergeWarmup {
-		s.budget.Replace(s.warmupBytes, 0)
-		s.warmupBytes = 0
-		s.setWarmupID("")
-		s.warmupPayload = nil
+		s.consumingWarmup = true
 		s.previous = responseWebSocketStringField(payload, "previous_response_id")
 	}
 
@@ -1014,6 +1086,7 @@ func responseWebSocketRequestHeaders(headers http.Header) http.Header {
 	result.Del(responses.IndependentRequestsHeader)
 	result.Del(responses.MaxMessageBytesHeader)
 	result.Del(responses.WebSocketProgressHeader)
+	result.Del(responses.WebSocketConnectionHeader)
 	result.Del("Content-Encoding")
 	result.Del("Content-Length")
 	result.Set("Content-Type", "application/json")
@@ -1235,10 +1308,13 @@ func writeResponsesWebSocketMessage(writer *responsesWebSocketWriter, messageTyp
 	defer writer.mu.Unlock()
 
 	if err := writer.conn.SetWriteDeadline(time.Now().Add(responsesWebSocketWriteTimeout)); err != nil {
+		writer.observation.failed("write", err)
 		return err
 	}
 
-	return writer.conn.WriteMessage(messageType, data)
+	err := writer.conn.WriteMessage(messageType, data)
+	writer.observation.failed("write", err)
+	return err
 }
 
 func writeResponsesWebSocketJSON(writer *responsesWebSocketWriter, value any) error {

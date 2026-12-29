@@ -62,7 +62,9 @@ func (p *PersistentOutboundTransformer) applyAddressDeadline(ctx context.Context
 }
 
 func isUpstreamAddressFailure(err error) bool {
-	if errors.Is(err, context.Canceled) {
+	// A local dial gate reports no failure of this address. Only a real
+	// upstream failure can spend the same-channel address failover allowance.
+	if errors.Is(err, httpclient.ErrRequestMayHaveExecuted) || errors.Is(err, context.Canceled) || httpclient.IsLocalWebSocketRejection(err) {
 		return false
 	}
 	if status := ExtractStatusCodeFromError(err); status != 0 {

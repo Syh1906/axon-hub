@@ -75,17 +75,35 @@ func (t *TransportTrace) PeerReasoningAt() *time.Time {
 // WebSocketTimings describes the upstream response.create message. Checkout
 // includes dialing and waiting for the existing session's current turn to end.
 type WebSocketTimings struct {
-	Connection string `json:"connection,omitempty"`
-	Reason     string `json:"reason,omitempty"`
-	Payload    string `json:"payload,omitempty"`
-	CheckoutMs int64  `json:"checkout_ms"`
-	FrameBytes int    `json:"frame_bytes,omitempty"`
-	Restored   bool   `json:"restored_before_write,omitempty"`
+	Connection       string                `json:"connection,omitempty"`
+	Reason           string                `json:"reason,omitempty"`
+	Payload          string                `json:"payload,omitempty"`
+	CheckoutMs       int64                 `json:"checkout_ms"`
+	FrameBytes       int                   `json:"frame_bytes,omitempty"`
+	Restored         bool                  `json:"restored_before_write,omitempty"`
+	ConnectionID     string                `json:"connection_id,omitempty"`
+	Generation       uint64                `json:"generation,omitempty"`
+	TurnSeq          uint64                `json:"turn_seq,omitempty"`
+	ReuseCount       uint64                `json:"reuse_count,omitempty"`
+	AgeMs            int64                 `json:"age_ms,omitempty"`
+	IdleMs           int64                 `json:"idle_ms,omitempty"`
+	PeerMessageLimit int64                 `json:"peer_message_limit,omitempty"`
+	Dial             *WebSocketDialTiming  `json:"dial,omitempty"`
+	Write            *WebSocketWriteTiming `json:"write,omitempty"`
+	Close            *WebSocketCloseTiming `json:"close,omitempty"`
 }
 
 func (t *TransportTrace) RecordWebSocket(timings WebSocketTimings) {
 	if t != nil {
 		t.mu.Lock()
+		if t.webSocket != nil {
+			if timings.Dial == nil {
+				timings.Dial = t.webSocket.Dial
+			}
+			if timings.Close == nil {
+				timings.Close = t.webSocket.Close
+			}
+		}
 		t.webSocket = &timings
 		t.mu.Unlock()
 	}

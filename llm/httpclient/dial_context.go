@@ -41,6 +41,14 @@ func (p *dialParent) Value(key any) any {
 	return nil
 }
 
+// ScopedDialContext bounds the lifetime of request values visible to DNS
+// workers, including trace hooks installed for a single WebSocket upgrade.
+func ScopedDialContext(d *net.Dialer) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		return dialWithScopedValues(ctx, d.DialContext, network, address)
+	}
+}
+
 func dialWithScopedValues(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), network, address string) (net.Conn, error) {
 	deadline, hasDeadline := ctx.Deadline()
 	parent := &dialParent{done: ctx.Done(), deadline: deadline, hasDeadline: hasDeadline}

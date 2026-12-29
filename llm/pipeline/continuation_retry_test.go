@@ -17,6 +17,44 @@ import (
 	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
+func TestConflictingDispatchMarkersSurviveHTTPConversion(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			calls := 0
+			dispatch := func() error {
+				calls++
+				return errors.Join(httpclient.ErrRequestNotSent, &httpclient.Error{StatusCode: 503}, httpclient.ErrRequestMayHaveExecuted)
+			}
+			p := &pipeline{
+				Inbound: &mockInbound{transformRequest: func(context.Context, *httpclient.Request) (*llm.Request, error) {
+					return &llm.Request{Stream: new(stream)}, nil
+				}},
+				Outbound: &mockOutbound{
+					canRetry:        func(error) bool { return true },
+					hasMoreChannels: func() bool { return true },
+					transformError: func(_ context.Context, e *httpclient.Error) *llm.ResponseError {
+						return &llm.ResponseError{StatusCode: e.StatusCode}
+					},
+				},
+				Executor: &mockExecutor{
+					do: func(context.Context, *httpclient.Request) (*httpclient.Response, error) { return nil, dispatch() },
+					doStream: func(context.Context, *httpclient.Request) (streams.Stream[*httpclient.StreamEvent], error) {
+						return nil, dispatch()
+					},
+				},
+				maxSameChannelRetries: 2, maxChannelRetries: 2,
+			}
+			_, err := p.Process(t.Context(), &httpclient.Request{})
+			require.ErrorIs(t, err, httpclient.ErrRequestMayHaveExecuted)
+			require.NotErrorIs(t, err, httpclient.ErrRequestNotSent)
+			var converted *llm.ResponseError
+			require.ErrorAs(t, err, &converted)
+			require.Equal(t, 503, converted.StatusCode)
+			require.Equal(t, 1, calls)
+		})
+	}
+}
+
 func TestResponsesRecoveryStopsBothRetryBranches(t *testing.T) {
 	retries, switches := 0, 0
 	outbound := &mockOutbound{

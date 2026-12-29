@@ -23,9 +23,10 @@ func (p *pipeline) notStream(
 	httpResp, err := executor.Do(ctx, request)
 	// A video creation can allocate a paid task even when the reply is lost,
 	// or when decoding a successful reply fails later in this pipeline.
-	if request.IsVideoCreate() && !errors.Is(err, httpclient.ErrRequestNotSent) {
+	if request.IsVideoCreate() {
 		httpErr, rejected := errors.AsType[*httpclient.Error](err)
-		if !rejected || !llm.VideoCreateRejected(httpErr.StatusCode) {
+		if errors.Is(err, httpclient.ErrRequestMayHaveExecuted) ||
+			!errors.Is(err, httpclient.ErrRequestNotSent) && (!rejected || !llm.VideoCreateRejected(httpErr.StatusCode)) {
 			request.OnReplayUnsafe()
 		}
 	}
@@ -34,6 +35,9 @@ func (p *pipeline) notStream(
 		// Apply error response middlewares
 		p.applyRawErrorResponseMiddlewares(ctx, err)
 
+		if httpclient.IsLocalWebSocketRejection(err) {
+			return nil, err
+		}
 		if errors.Is(err, shared.ErrUpstreamContinuationRejected) {
 			return nil, WrapUpstreamError(err)
 		}
@@ -42,7 +46,7 @@ func (p *pipeline) notStream(
 		}
 
 		if httpErr, ok := errors.AsType[*httpclient.Error](err); ok {
-			return nil, WrapUpstreamError(p.Outbound.TransformError(ctx, httpErr))
+			return nil, p.transformDispatchError(ctx, httpErr, err)
 		}
 
 		return nil, WrapUpstreamError(fmt.Errorf("failed to do request: %w", err))

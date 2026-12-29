@@ -312,6 +312,9 @@ func (p *pipeline) stream(
 		// Apply error response middlewares
 		p.applyRawErrorResponseMiddlewares(ctx, err)
 
+		if httpclient.IsLocalWebSocketRejection(err) {
+			return nil, err
+		}
 		if errors.Is(err, ErrStreamFirstEventTimeout) {
 			return nil, err
 		}
@@ -324,7 +327,7 @@ func (p *pipeline) stream(
 		}
 
 		if httpErr, ok := errors.AsType[*httpclient.Error](err); ok {
-			return nil, WrapUpstreamError(p.Outbound.TransformError(ctx, httpErr))
+			return nil, p.transformDispatchError(ctx, httpErr, err)
 		}
 
 		return nil, WrapUpstreamError(err)

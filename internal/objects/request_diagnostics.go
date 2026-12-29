@@ -177,6 +177,7 @@ type RequestRoutingCandidate struct {
 type RequestExecutionFailure struct {
 	WebSocket       *httpclient.WebSocketFailure `json:"websocket,omitempty"`
 	MayHaveExecuted bool                         `json:"may_have_executed,omitempty"`
+	ConfirmedUnsent bool                         `json:"confirmed_unsent,omitempty"`
 	Source          string                       `json:"source"`
 	Code            string                       `json:"code,omitempty"`
 	Type            string                       `json:"type,omitempty"`
