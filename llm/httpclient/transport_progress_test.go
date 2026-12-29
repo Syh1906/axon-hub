@@ -140,3 +140,43 @@ func TestConnectionIdentityThroughHTTPSProxyTLS(t *testing.T) {
 	id, _ := connectionIdentity(upstreamTLS)
 	require.EqualValues(t, 42, id)
 }
+
+func TestTransportTraceConfirmedHTTPPreConnectFailure(t *testing.T) {
+	var nilTrace *TransportTrace
+	require.False(t, nilTrace.ConfirmedHTTPPreConnectFailure())
+	require.False(t, new(TransportTrace).ConfirmedHTTPPreConnectFailure())
+
+	// 仅记录了 TransportStarted 但从未观测到 GetConn（例如不转发 httptrace 的自定义传输）不得判为确证未发送。
+	unobservedDial := new(TransportTrace)
+	unobservedDial.record(TransportStarted, time.Now())
+	require.False(t, unobservedDial.ConfirmedHTTPPreConnectFailure())
+
+	// 首次普通 HTTP 建连前失败（观测到 GetConn 且无建连、无上传、无重定向）确证未发送。
+	preConnect := new(TransportTrace)
+	preConnect.record(TransportStarted, time.Now())
+	preConnect.startConnectionAttempt()
+	require.True(t, preConnect.ConfirmedHTTPPreConnectFailure())
+
+	// 已建立连接后不再判定为建连前失败。
+	connected := new(TransportTrace)
+	connected.record(TransportStarted, time.Now())
+	connected.startConnectionAttempt()
+	connected.record(TransportConnected, time.Now())
+	require.False(t, connected.ConfirmedHTTPPreConnectFailure())
+
+	// 重定向后第二跳建连前失败不得误判为从未发送。
+	redirected := new(TransportTrace)
+	redirected.beginPoolAttempt(1, nil, nil)
+	redirected.startConnectionAttempt()
+	redirected.record(TransportConnected, time.Now())
+	redirected.record(TransportHeaders, time.Now())
+	redirected.beginPoolAttempt(2, nil, nil)
+	redirected.startConnectionAttempt()
+	require.False(t, redirected.ConfirmedHTTPPreConnectFailure())
+
+	// WebSocket 路径不走普通 HTTP 建连前失败分支。
+	ws := new(TransportTrace)
+	ws.record(TransportStarted, time.Now())
+	ws.webSocket = &WebSocketTimings{}
+	require.False(t, ws.ConfirmedHTTPPreConnectFailure())
+}

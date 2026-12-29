@@ -45,6 +45,7 @@ type groupInput struct {
 	ProjectID int                    `json:"projectID"`
 	GroupID   int                    `json:"groupID"`
 	Cost      string                 `json:"cost,omitempty"`
+	Priced    *int                   `json:"priced,omitempty"`
 	Unpriced  *int                   `json:"unpriced,omitempty"`
 	Config    objects.JSONRawMessage `json:"config"`
 }
@@ -289,7 +290,12 @@ func (m *Manager) reportGroups(ctx context.Context, entries []*biz.ConsumptionEn
 			return nil, biz.ErrRankingChanged
 		}
 		metrics := &entries[i].Metrics
-		groups[i] = groupInput{ProjectID: projects[id], GroupID: id, Cost: strconv.FormatFloat(metrics.TotalCost, 'f', -1, 64), Unpriced: &metrics.UnpricedRequestCount}
+		groups[i] = groupInput{
+			ProjectID: projects[id], GroupID: id,
+			Cost:     strconv.FormatFloat(metrics.TotalCost, 'f', -1, 64),
+			Priced:   &metrics.PricedRequestCount,
+			Unpriced: &metrics.UnpricedRequestCount,
+		}
 	}
 	return groups, nil
 }

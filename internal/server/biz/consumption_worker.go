@@ -363,12 +363,6 @@ func (s *ConsumptionService) expireConsumptionSnapshots(ctx context.Context) {
 func (s *ConsumptionService) readConsumptionDay(ctx context.Context, query consumptionDayQuery, job *ent.ConsumptionSnapshot) (*ConsumptionResult, string, error) {
 	query.Filter.Uncached, query.Filter.DailySnapshot = true, true
 	if len(job.Payload) == 0 {
-		// 补算整日超出工作时限时，下次领取沿用可分小时提交的计算路径。
-		if query.Filter.Dimension == ConsumptionDimensionChannel && query.Version == 6 && job.LeaseToken == "" && !query.End.After(time.Now()) {
-			if result, version, err := s.upgradeChannelDay(ctx, query); err != nil || result != nil {
-				return result, version, err
-			}
-		}
 		if result, version, err := s.emptyConsumptionDay(ctx, query); err != nil || result != nil {
 			return result, version, err
 		}

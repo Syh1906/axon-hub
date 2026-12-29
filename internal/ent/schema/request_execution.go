@@ -53,6 +53,7 @@ func (RequestExecution) Indexes() []ent.Index {
 
 func (RequestExecution) Fields() []ent.Field {
 	return []ent.Field{
+		// 执行级二态派发标记（非空默认 false，历史行与未派发行同为 false，不可单独作为请求级未派发免检依据）。
 		field.Bool("billing_dispatched").Default(false).Annotations(entgql.Skip()),
 		field.Bool("statistics_ready").Default(false).Annotations(entgql.Skip()),
 		field.Int64("statistics_version").Default(0).Annotations(entgql.Skip()),

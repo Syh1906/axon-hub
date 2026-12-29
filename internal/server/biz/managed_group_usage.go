@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -111,6 +110,7 @@ type groupBillingDay struct {
 		ID      objects.GUID `json:"id"`
 		Metrics struct {
 			TotalCost            *float64 `json:"totalCost"`
+			PricedRequestCount   *int     `json:"pricedRequestCount"`
 			UnpricedRequestCount *int     `json:"unpricedRequestCount"`
 		} `json:"metrics"`
 	} `json:"entries"`
@@ -128,6 +128,7 @@ func (d *groupBillingDay) decode(payload []byte, start time.Time, currency strin
 		amount, ok := d.GroupCosts[id]
 		if entry.ID.Type != ent.TypeAPIKeyGroup || id <= 0 || seen[id] || !ok ||
 			entry.Metrics.TotalCost == nil || amount.InexactFloat64() != *entry.Metrics.TotalCost ||
+			entry.Metrics.PricedRequestCount == nil || *entry.Metrics.PricedRequestCount < 0 ||
 			entry.Metrics.UnpricedRequestCount == nil || *entry.Metrics.UnpricedRequestCount < 0 {
 			return false
 		}
@@ -162,25 +163,27 @@ func (s *ConsumptionService) groupMonthFacts(ctx context.Context, projectID int,
 		// 跨日用十进制累加，插件按整月合计做一次舍入。
 		type total struct {
 			cost     decimal.Decimal
+			priced   int
 			unpriced int
 		}
 		totals := make(map[int]*total)
-		add := func(id int, cost decimal.Decimal, unpriced int) {
+		add := func(id int, cost decimal.Decimal, priced, unpriced int) {
 			sum := rangeGroup(totals, id)
 			sum.cost = sum.cost.Add(cost)
+			sum.priced += priced
 			sum.unpriced += unpriced
 		}
 		for _, day := range history {
 			for _, entry := range day.Entries {
-				add(entry.ID.ID, day.GroupCosts[entry.ID.ID], *entry.Metrics.UnpricedRequestCount)
+				add(entry.ID.ID, day.GroupCosts[entry.ID.ID], *entry.Metrics.PricedRequestCount, *entry.Metrics.UnpricedRequestCount)
 			}
 		}
 		for _, row := range facts.rows {
-			add(row.EntityID, *row.ExactCost, row.UnpricedRequests)
+			add(row.EntityID, *row.ExactCost, row.PricedRequests, row.UnpricedRequests)
 		}
 		facts.rows = facts.rows[:0]
 		for id, sum := range totals {
-			facts.rows = append(facts.rows, consumptionGroup{EntityID: id, Cost: sum.cost.InexactFloat64(), UnpricedRequests: sum.unpriced})
+			facts.rows = append(facts.rows, consumptionGroup{EntityID: id, Cost: sum.cost.InexactFloat64(), PricedRequests: sum.priced, UnpricedRequests: sum.unpriced})
 		}
 		return facts, nil
 	})
@@ -236,7 +239,12 @@ func groupMonthHistory(ctx context.Context, client *ent.Client, projectID int, i
 
 // 同一条查询合计在线和归档请求，避免归档过程中重复或遗漏账单。
 func groupBillingRows(ctx context.Context, client *ent.Client, projectID int, ranges []groupBillingRange) (*consumptionFacts, error) {
-	var rows []consumptionGroup
+	var scanned []struct {
+		EntityID         int              `json:"entity_id"`
+		ExactCost        *decimal.Decimal `json:"exact_cost"`
+		BillableRequests int              `json:"billable_requests"`
+		UnpricedRequests int              `json:"unpriced_requests"`
+	}
 	err := client.Request.Query().Modify(func(q *sql.Selector) {
 		q.From(groupMonthRequests(q.Dialect(), projectID, ranges))
 		key := sql.Table(apikey.Table)
@@ -246,21 +254,31 @@ func groupBillingRows(ctx context.Context, client *ent.Client, projectID int, ra
 		q.LeftJoin(bills).OnP(sql.And(sql.ColumnsEQ(q.C("id"), bills.C("request_id")), sql.ColumnsEQ(q.C("project_id"), bills.C("project_id"))))
 
 		// 有账单时按每次尝试计费。仅在账单全部缺失时使用请求快照。
+		// 同一请求有多笔账单时，只要任一笔缺价就归入 unpriced，完整计价数等于可计费请求减去未计价请求。
 		amount := CallerCostColumn(bills)
 		noBill := bills.C("request_id") + " IS NULL"
 		cost := "CASE WHEN " + noBill + " THEN " + q.C("saved_cost") + " ELSE " + amount + " END"
-		priced := "(" + amount + ") IS NOT NULL OR (" + noBill + " AND " + q.C("saved_complete") + ")"
+		nonBillable := "(" + noBill + " AND " + q.C("fallback_non_billable") + " = 1)"
+		unpriced := "((" + noBill + " AND " + q.C("fallback_priced") + " = 0 AND " + q.C("fallback_non_billable") + " = 0) OR (NOT (" + noBill + ") AND (" + amount + ") IS NULL))"
 		q.Where(sql.NotNull(group)).GroupBy(group).Select(
 			sql.As(group, "entity_id"),
 			sql.As(decimalCostSum(q.Dialect(), cost), "exact_cost"),
-			sql.As("COUNT(DISTINCT CASE WHEN "+priced+" THEN NULL ELSE "+q.C("id")+" END)", "unpriced_requests"),
+			sql.As("COUNT(DISTINCT CASE WHEN "+nonBillable+" THEN NULL ELSE "+q.C("id")+" END)", "billable_requests"),
+			sql.As("COUNT(DISTINCT CASE WHEN "+unpriced+" THEN "+q.C("id")+" ELSE NULL END)", "unpriced_requests"),
 		)
-	}).Scan(ctx, &rows)
+	}).Scan(ctx, &scanned)
 	if err != nil {
 		return nil, fmt.Errorf("query group monthly costs: %w", err)
 	}
-	for i := range rows {
-		rows[i].Cost = rows[i].ExactCost.InexactFloat64()
+	rows := make([]consumptionGroup, len(scanned))
+	for i, r := range scanned {
+		rows[i] = consumptionGroup{
+			EntityID:         r.EntityID,
+			ExactCost:        r.ExactCost,
+			Cost:             r.ExactCost.InexactFloat64(),
+			PricedRequests:   r.BillableRequests - r.UnpricedRequests,
+			UnpricedRequests: r.UnpricedRequests,
+		}
 	}
 	return &consumptionFacts{rows: rows}, nil
 }
@@ -276,7 +294,9 @@ func groupMonthRequests(dialect string, projectID int, ranges []groupBillingRang
 	d := sql.Dialect(dialect)
 	r := sql.Table(request.Table)
 	r.SetDialect(dialect)
-	live := d.Select(r.C("id"), r.C("project_id"), r.C("api_key_id"), "NULL AS saved_cost", "FALSE AS saved_complete").From(r)
+	live := d.Select(r.C("id"), r.C("project_id"), r.C("api_key_id"),
+		"NULL AS saved_cost", "0 AS fallback_priced",
+		sql.As("CASE WHEN "+consumptionNonBillable(r)+" THEN 1 ELSE 0 END", "fallback_non_billable")).From(r)
 	live.Where(sql.And(
 		sql.EQ(r.C("project_id"), projectID), inRange(r.C("created_at")),
 		sql.In(r.C("status"), string(request.StatusCompleted), string(request.StatusFailed), string(request.StatusCanceled)),
@@ -285,9 +305,11 @@ func groupMonthRequests(dialect string, projectID int, ranges []groupBillingRang
 
 	a := sql.Table(usagearchive.Table)
 	a.SetDialect(dialect)
-	complete := "(" + a.C("billing_version") + " = " + strconv.Itoa(requestBillingVersion) + " AND " + a.C("pricing_complete") + ")"
+	fallbackPriced := "CASE WHEN " + archivedRequestPriced(a) + " THEN 1 ELSE 0 END"
+	fallbackNonBillable := "CASE WHEN " + archivedRequestNonBillable(a) + " THEN 1 ELSE 0 END"
 	archived := d.Select(sql.As(a.C("request_id"), "id"), a.C("project_id"), a.C("api_key_id"),
-		sql.As(a.C("total_cost"), "saved_cost"), sql.As(complete, "saved_complete")).From(a)
+		sql.As(a.C("total_cost"), "saved_cost"), sql.As(fallbackPriced, "fallback_priced"),
+		sql.As(fallbackNonBillable, "fallback_non_billable")).From(a)
 	archived.Where(sql.And(
 		sql.EQ(a.C("kind"), string(usagearchive.KindRequest)), sql.EQ(a.C("project_id"), projectID),
 		inRange(a.C("occurred_at")),

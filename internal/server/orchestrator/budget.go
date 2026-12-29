@@ -154,12 +154,14 @@ type budgetExecutor struct {
 }
 
 func (p *PersistentOutboundTransformer) budgetExecutor(executor pipeline.Executor) pipeline.Executor {
-	if p.state.APIKey == nil || p.state.RequestExec == nil {
+	if p.state.Request == nil || p.state.Request.ID == 0 || p.state.RequestExec == nil || p.state.RequestExec.ID == 0 ||
+		p.state.UsageLogService == nil || p.state.UsageLogService.BudgetService == nil {
 		return executor
 	}
 	return &budgetExecutor{
 		Executor: executor, service: p.state.UsageLogService.BudgetService, state: p.state,
-		request: p.state.Request, execution: p.state.RequestExec, held: !p.state.budgetUnreserved, attempt: p.state.BudgetAttempt,
+		request: p.state.Request, execution: p.state.RequestExec,
+		held: p.state.APIKey != nil && !p.state.budgetUnreserved, attempt: p.state.BudgetAttempt,
 	}
 }
 
@@ -233,10 +235,11 @@ func (e *budgetExecutor) DoStream(ctx context.Context, request *httpclient.Reque
 	return source, nil
 }
 
-// MarkSent fences the transport before checkout. Only the transport can
-// attest that a local continuation failure occurred before any provider write.
+// MarkSent fences the transport before checkout. Only the transport can attest
+// that a local failure or first-attempt HTTP pre-connect error occurred before
+// any provider connection or write.
 func (e *budgetExecutor) releaseUnsent(ctx context.Context, request *httpclient.Request, cause error) error {
-	if !transportConfirmedUnsent(cause) {
+	if !dispatchConfirmedUnsent(request, cause) {
 		// 上游明确拒收时释放费用，保留真实的派发记录。
 		if e.held && !request.IsVideoCreate() && canRetryBillingDispatch(request, cause) {
 			persistCtx, cancel := xcontext.DetachWithTimeout(ctx, 10*time.Second)
@@ -256,6 +259,20 @@ func (e *budgetExecutor) releaseUnsent(ctx context.Context, request *httpclient.
 		return errors.Join(cause, &biz.BudgetDenied{Reason: "accounting_unavailable"})
 	}
 	return cause
+}
+
+func dispatchConfirmedUnsent(req *httpclient.Request, err error) bool {
+	if transportConfirmedUnsent(err) {
+		return true
+	}
+	// 视频创建沿用显式 ErrRequestNotSent 边界，不通过普通 HTTP 建连前失败撤销，避免与 video_create_outcome_unknown 矛盾。
+	if err == nil || req == nil || req.IsVideoCreate() || errors.Is(err, httpclient.ErrRequestMayHaveExecuted) || errors.Is(err, shared.ErrUpstreamContinuationRejected) {
+		return false
+	}
+	if _, ok := errors.AsType[*httpclient.Error](err); ok {
+		return false
+	}
+	return req.TransportTrace.ConfirmedHTTPPreConnectFailure()
 }
 
 func transportConfirmedUnsent(err error) bool {

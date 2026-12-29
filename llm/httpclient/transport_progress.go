@@ -48,6 +48,8 @@ type TransportTrace struct {
 	protocol           string
 	reused             *bool
 	connectionAttempts int
+	poolAttempts       int
+	everConnected      bool
 	wireBytes          int64
 	zstdEncoded        bool
 	encodeDuration     time.Duration
@@ -206,6 +208,7 @@ type TransportTimings struct {
 func (t *TransportTrace) beginPoolAttempt(generation uint64, recoverUpload func() (string, func()), verifyUpload func() bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.poolAttempts++
 	t.poolGeneration, t.recoverUpload = generation, recoverUpload
 	t.verifyUpload = verifyUpload
 	// Redirects use a different RoundTrip and may select a different origin.
@@ -227,6 +230,7 @@ func (t *TransportTrace) setPoolChoice(generation uint64, count int, action stri
 func (t *TransportTrace) recordConnection(info httptrace.GotConnInfo) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.everConnected = true
 	t.connectionID, t.protocol = connectionIdentity(info.Conn)
 	t.reused = new(info.Reused)
 }
@@ -287,6 +291,10 @@ func (t *TransportTrace) record(phase TransportPhase, at time.Time) {
 	if t.times[phase].IsZero() {
 		t.times[phase] = at
 	}
+	switch phase {
+	case TransportConnected, TransportUploaded, TransportHeaders, TransportFirstByte, TransportFirstEvent, webSocketFrame, webSocketEvent:
+		t.everConnected = true
+	}
 	if t.verifyUpload != nil && !t.times[TransportUploaded].IsZero() && !t.times[TransportHeaders].IsZero() {
 		if t.verifyUpload() {
 			t.poolRecovery = "upload_verified"
@@ -315,6 +323,25 @@ func (t *TransportTrace) WebSocketFrameWritten() {
 	if t != nil {
 		t.record(TransportUploaded, time.Now())
 	}
+}
+
+// ConfirmedHTTPPreConnectFailure reports whether an observed plain-HTTP attempt
+// failed before any connection or upload ever succeeded, including across
+// redirects and transparent connection retries.
+func (t *TransportTrace) ConfirmedHTTPPreConnectFailure() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return !t.times[TransportStarted].IsZero() &&
+		t.webSocket == nil &&
+		!t.everConnected &&
+		t.poolAttempts <= 1 &&
+		t.connectionAttempts == 1 &&
+		t.times[TransportConnected].IsZero() &&
+		t.times[TransportUploaded].IsZero() &&
+		t.times[TransportHeaders].IsZero()
 }
 
 // UploadedBody confirms a completed business frame or HTTP request body.

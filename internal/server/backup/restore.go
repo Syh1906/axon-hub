@@ -1159,6 +1159,7 @@ func (svc *BackupService) restoreUsageRequests(
 			SetFormat(reqData.Format).
 			SetRequestBody(reqData.RequestBody).
 			SetStatus(reqData.Status).
+			SetNillableBillingDispatched(reqData.BillingDispatched).
 			SetStream(reqData.Stream).
 			SetClientIP(reqData.ClientIP).
 			SetContentSaved(reqData.ContentSaved).

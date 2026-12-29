@@ -28,7 +28,7 @@ fixture_requests(id, project_id, channel_id, api_key_id, model_id, status, creat
  (5,1,11,1,'fixture','completed',TIMESTAMPTZ '2026-11-09T08:00:00Z',NULL::jsonb,501),
  (6,1,11,1,'fixture','completed',TIMESTAMPTZ '2026-11-09T08:00:00Z',NULL::jsonb,601)
 ),
-requests AS (SELECT fixture_requests.*, 'api'::text AS source, ''::text AS client_session_id FROM fixture_requests),
+requests AS (SELECT fixture_requests.*, 'api'::text AS source, ''::text AS client_session_id, 'openai/chat_completions'::text AS format, NULL::boolean AS billing_dispatched FROM fixture_requests),
 fixture_executions(id, request_id, project_id, channel_id, model_id, status, error_message,
  response_status_code, metrics_latency_ms, metrics_first_byte_latency_ms, metrics_first_byte_recorded,
  metrics_first_token_latency_ms, stream, format) AS (

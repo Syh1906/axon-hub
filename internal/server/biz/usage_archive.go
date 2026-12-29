@@ -10,6 +10,8 @@ import (
 	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/ent/usagearchive"
 	"github.com/looplj/axonhub/internal/ent/usagelog"
+	"github.com/samber/lo"
+
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/pkg/usageanalytics"
 )
@@ -59,6 +61,7 @@ type archivedRequestFacts struct {
 	CacheRead         int64     `json:"cache_read"`
 	CacheWrite        int64     `json:"cache_write"`
 	Cost              float64   `json:"cost"`
+	PricedRequests    int       `json:"priced_requests"`
 	UnpricedRequests  int       `json:"unpriced_requests"`
 	CacheCreationCost float64   `json:"cache_creation_cost"`
 	CacheRequests     int64     `json:"cache_requests"`
@@ -108,7 +111,8 @@ func ArchiveRequestStatisticsBatch(ctx context.Context, client *ent.Client, requ
 			q.AppendSelect(sql.As("COALESCE("+u.C(field)+", 0)", field))
 		}
 		q.AppendSelect(sql.As(cacheRead, "cache_read"), sql.As(cacheWrite, "cache_write"),
-			sql.As(consumptionUnpriced(u), "unpriced_requests"),
+			sql.As("CASE WHEN "+consumptionPriced(u)+" THEN 1 ELSE 0 END", "priced_requests"),
+			sql.As(consumptionUnpricedRequest(q, u), "unpriced_requests"),
 			sql.As("COALESCE("+u.C("total_cost")+", 0)", "cost"),
 			sql.As("CASE WHEN "+cacheWrite+" > 0 THEN COALESCE("+u.C("total_cost")+",0) ELSE 0 END", "cache_creation_cost"),
 			sql.As("CASE WHEN "+cacheRead+" > 0 OR "+cacheWrite+" > 0 THEN 1 ELSE 0 END", "cache_requests"),
@@ -120,13 +124,21 @@ func ArchiveRequestStatisticsBatch(ctx context.Context, client *ent.Client, requ
 		return false, err
 	}
 	for _, row := range rows {
+		// 配合 billing_version = requestBillingVersion 写入三态归档计价结果：
+		// true = 完整计价，false = 未计价待核验，nil = 确证非计费（豁免待核验）。
+		var pricingComplete *bool
+		if row.PricedRequests > 0 {
+			pricingComplete = lo.ToPtr(true)
+		} else if row.UnpricedRequests > 0 {
+			pricingComplete = lo.ToPtr(false)
+		}
 		err := client.UsageArchive.Create().SetKind(usagearchive.KindRequest).SetRestoreRef(objects.UsageRestoreRef(row.RestoreRef, "request", row.ProjectID, row.ID, row.CreatedAt)).SetSourceID(row.ID).SetRequestID(row.ID).
 			SetNillableClientSessionID(row.ClientSessionID).SetRequestModelID(row.RequestModel).SetRequestStatus(row.RequestStatus).SetRequestSource(row.RequestSource).
 			SetProjectID(row.ProjectID).SetAPIKeyID(row.APIKeyID).SetChannelID(row.ChannelID).SetModelID(row.Model).SetOccurredAt(row.CreatedAt).
 			SetPromptTokens(row.PromptTokens).SetCompletionTokens(row.CompletionTokens).SetTotalTokens(row.TotalTokens).
 			SetPromptCachedTokens(row.CacheRead).SetPromptWriteCachedTokens(row.CacheWrite).SetCacheInput(row.PromptTokens).
 			SetTotalCost(row.Cost).SetCacheCreationCost(row.CacheCreationCost).SetCacheRequests(row.CacheRequests).
-			SetPricingComplete(row.UnpricedRequests == 0).SetBillingVersion(requestBillingVersion).SetSpeedVersion(usageanalytics.OutputSpeedVersion).
+			SetNillablePricingComplete(pricingComplete).SetBillingVersion(requestBillingVersion).SetSpeedVersion(usageanalytics.OutputSpeedVersion).
 			SetSuccessCount(row.SuccessCount).SetOutcomeCount(row.OutcomeCount).
 			SetFirstTokenSum(row.FirstTokenSum).SetFirstTokenCount(row.FirstTokenCount).SetSpeedSum(row.SpeedSum).SetSpeedCount(row.SpeedCount).
 			OnConflict(sql.ConflictColumns(usagearchive.FieldKind, usagearchive.FieldSourceID)).DoNothing().Exec(ctx)

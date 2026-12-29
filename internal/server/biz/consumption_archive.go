@@ -45,10 +45,13 @@ func (s *ConsumptionService) queryArchivedGroups(ctx context.Context, projectID 
 			}
 			return "CASE WHEN " + u.C("usage_count") + " IS NOT NULL THEN COALESCE(" + u.C(field) + ", 0) ELSE " + fallback + " END"
 		}
-		complete := "CASE WHEN " + u.C("usage_count") + " IS NOT NULL THEN " + u.C("priced_count") + " = " + u.C("usage_count") + " ELSE " + q.C("billing_version") + " = " + strconv.Itoa(requestBillingVersion) + " AND " + q.C("pricing_complete") + " END"
+		savedPriced := archivedRequestPriced(q)
+		savedNonBillable := archivedRequestNonBillable(q)
+		complete := "CASE WHEN " + u.C("usage_count") + " IS NOT NULL THEN " + u.C("priced_count") + " = " + u.C("usage_count") + " ELSE " + savedPriced + " END"
 		if input.Dimension == ConsumptionDimensionChannel {
 			complete = "(" + u.C("usage_count") + " IS NOT NULL AND " + u.C("priced_count") + " = " + u.C("usage_count") + ")"
 		}
+		unpriced := "CASE WHEN " + complete + " THEN 0 WHEN " + u.C("usage_count") + " IS NULL AND " + savedNonBillable + " THEN 0 ELSE 1 END"
 		cost, tokens := value("total_cost"), "("+value("prompt_tokens")+" + "+value("completion_tokens")+")"
 		cacheRead, cacheWrite := value("prompt_cached_tokens"), value("prompt_write_cached_tokens")
 		cache := "(" + cacheRead + " > 0 OR " + cacheWrite + " > 0)"
@@ -61,7 +64,7 @@ func (s *ConsumptionService) queryArchivedGroups(ctx context.Context, projectID 
 			billed, channel := consumptionCostAmounts(u, input.Dimension)
 			// 旧快照只存最终渠道金额。新快照存请求计费总额，无法单凭它拆分到渠道。
 			saved := q.C("total_cost")
-			known := "(" + saved + " <> 0 OR " + q.C("pricing_complete") + ")"
+			known := "(" + saved + " <> 0 OR COALESCE(" + q.C("pricing_complete") + ", FALSE))"
 			missingBills := u.C("usage_count") + " IS NULL"
 			channel = "CASE WHEN " + missingBills + " AND " + q.C("billing_version") + " = 0 AND " + known + " THEN " + saved + " ELSE " + channel + " END"
 			if input.Dimension != ConsumptionDimensionChannel {
@@ -79,7 +82,7 @@ func (s *ConsumptionService) queryArchivedGroups(ctx context.Context, projectID 
 			q.AppendSelect(sql.As(decimalCostSum(q.Dialect(), exact), "exact_cost"))
 		}
 		q.AppendSelect(sql.As(sql.Count("*"), "requests"),
-			sql.As("SUM(CASE WHEN "+complete+" THEN 0 ELSE 1 END)", "unpriced_requests"),
+			sql.As("SUM("+unpriced+")", "unpriced_requests"),
 			sql.As("SUM(CASE WHEN "+q.C("speed_version")+" = "+speedVersion+" THEN "+q.C("speed_sum")+" ELSE 0 END)", "speed_sum"),
 			sql.As("SUM(CASE WHEN "+q.C("speed_version")+" = "+speedVersion+" THEN "+q.C("speed_count")+" ELSE 0 END)", "speed_count"),
 			sql.As("COALESCE(SUM("+tokens+"),0)", "tokens"),

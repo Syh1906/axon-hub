@@ -50,7 +50,14 @@ func TestBudgetOwnerRecoveryClosesRecentOrphanAndSettlesLateCost(t *testing.T) {
 			for _, account := range f.db.BudgetAccount.Query().AllX(f.ctx) {
 				require.Zero(t, account.Reserved)
 			}
-			require.Equal(t, request.StatusFailed, f.db.Request.GetX(f.ctx, req.ID).Status)
+			recoveredReq := f.db.Request.GetX(f.ctx, req.ID)
+			require.Equal(t, request.StatusFailed, recoveredReq.Status)
+			if sent {
+				require.True(t, recoveredReq.BillingDispatched == nil || *recoveredReq.BillingDispatched)
+			} else {
+				require.NotNil(t, recoveredReq.BillingDispatched)
+				require.False(t, *recoveredReq.BillingDispatched)
+			}
 			failure := f.db.RequestExecution.GetX(f.ctx, execution.ID).Failure
 			require.Equal(t, "execution_owner_lost", failure.Code)
 			require.Equal(t, sent, failure.MayHaveExecuted)
@@ -285,4 +292,92 @@ func TestBudgetOwnerFinalizationChecksPrimaryAuthority(t *testing.T) {
 	for _, account := range f.db.BudgetAccount.Query().AllX(f.ctx) {
 		require.Zero(t, account.Reserved)
 	}
+}
+
+func TestBudgetUpdateDispatchUnbilledPaths(t *testing.T) {
+	f := newBudgetFixture(t)
+	// 1. 无 APIKey / 无 Billing 快照的双执行并发与回撤：只要另一路已派发，撤销不得将请求级覆盖为 false。
+	req := f.db.Request.Create().SetProjectID(f.key.ProjectID).SetModelID("gpt-4").
+		SetStatus(request.StatusProcessing).SetRequestBody([]byte(`{}`)).SaveX(f.ctx)
+	execA := f.db.RequestExecution.Create().SetProjectID(f.key.ProjectID).SetRequestID(req.ID).
+		SetModelID("gpt-4").SetStatus(requestexecution.StatusProcessing).SetRequestBody([]byte(`{}`)).SaveX(f.ctx)
+	execB := f.db.RequestExecution.Create().SetProjectID(f.key.ProjectID).SetRequestID(req.ID).
+		SetModelID("gpt-4").SetStatus(requestexecution.StatusProcessing).SetRequestBody([]byte(`{}`)).SaveX(f.ctx)
+
+	require.NoError(t, f.service.UpdateDispatch(f.ctx, req, execA, false, true))
+	require.NoError(t, f.service.UpdateDispatch(f.ctx, req, execB, false, true))
+	require.True(t, *f.db.Request.GetX(f.ctx, req.ID).BillingDispatched)
+
+	require.NoError(t, f.service.UpdateDispatch(f.ctx, req, execA, false, false))
+	require.False(t, f.db.RequestExecution.GetX(f.ctx, execA.ID).BillingDispatched)
+	require.True(t, f.db.RequestExecution.GetX(f.ctx, execB.ID).BillingDispatched)
+	require.True(t, *f.db.Request.GetX(f.ctx, req.ID).BillingDispatched, "另一路仍已派发时不得覆盖为 false")
+
+	require.NoError(t, f.service.UpdateDispatch(f.ctx, req, execB, false, false))
+	require.False(t, f.db.RequestExecution.GetX(f.ctx, execB.ID).BillingDispatched)
+	require.False(t, *f.db.Request.GetX(f.ctx, req.ID).BillingDispatched)
+
+	// 2. held=true 且无 Billing 快照时，BudgetCharge 状态与派发标记必须在单事务内同步迁移。
+	f.configure(t, "key", f.key.ID, "35")
+	heldReq, heldExec, charge := reserveOwnedBudget(t, f, llm.APIFormatOpenAIResponse)
+	heldExec.CostSnapshot = nil
+	require.NoError(t, f.service.UpdateDispatch(f.ctx, heldReq, heldExec, true, true))
+	require.Equal(t, budgetcharge.StatusSent, f.db.BudgetCharge.GetX(f.ctx, charge.ID).Status)
+	require.True(t, f.db.RequestExecution.GetX(f.ctx, heldExec.ID).BillingDispatched)
+	require.True(t, *f.db.Request.GetX(f.ctx, heldReq.ID).BillingDispatched)
+
+	require.NoError(t, f.service.UpdateDispatch(f.ctx, heldReq, heldExec, true, false))
+	require.Equal(t, budgetcharge.StatusReleased, f.db.BudgetCharge.GetX(f.ctx, charge.ID).Status)
+	require.False(t, f.db.RequestExecution.GetX(f.ctx, heldExec.ID).BillingDispatched)
+	require.False(t, *f.db.Request.GetX(f.ctx, heldReq.ID).BillingDispatched)
+
+	// 2b. 注入写请求失败，验证 held=true 且无 Billing 快照时 BudgetCharge 随同一事务回滚。
+	rollbackReq, rollbackExec, rollbackCharge := reserveOwnedBudget(t, f, llm.APIFormatOpenAIResponse)
+	rollbackExec.CostSnapshot = nil
+	failNext := true
+	f.db.Request.Use(func(next ent.Mutator) ent.Mutator {
+		return ent.MutateFunc(func(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+			if failNext && m.Op().Is(ent.OpUpdate) {
+				failNext = false
+				return nil, fmt.Errorf("injected request update failure")
+			}
+			return next.Mutate(ctx, m)
+		})
+	})
+	require.ErrorContains(t, f.service.UpdateDispatch(f.ctx, rollbackReq, rollbackExec, true, true), "injected request update failure")
+	require.Equal(t, budgetcharge.StatusPrepared, f.db.BudgetCharge.GetX(f.ctx, rollbackCharge.ID).Status)
+	require.False(t, f.db.RequestExecution.GetX(f.ctx, rollbackExec.ID).BillingDispatched)
+	require.Nil(t, f.db.Request.GetX(f.ctx, rollbackReq.ID).BillingDispatched)
+
+	// 3. CR-14 反向保护：
+	// 3a. 请求曾有前序尝试已派发，后续预占尝试在 StatusPrepared 失主恢复时不得覆盖为 false。
+	retryReq := f.db.Request.Create().SetProjectID(f.key.ProjectID).SetAPIKeyID(f.key.ID).SetModelID("gpt-4").
+		SetStatus(request.StatusProcessing).SetBillingDispatched(true).SetRequestBody([]byte(`{}`)).SaveX(f.ctx)
+	f.db.RequestExecution.Create().SetProjectID(retryReq.ProjectID).SetRequestID(retryReq.ID).SetModelID("gpt-4").
+		SetStatus(requestexecution.StatusFailed).SetBillingDispatched(true).SetRequestBody([]byte(`{}`)).SaveX(f.ctx)
+	retryExec := f.db.RequestExecution.Create().SetProjectID(retryReq.ProjectID).SetRequestID(retryReq.ID).SetModelID("gpt-4").
+		SetFormat(llm.APIFormatOpenAIResponse.String()).SetStatus(requestexecution.StatusProcessing).SetRequestBody([]byte(`{}`)).SaveX(f.ctx)
+	require.NoError(t, f.service.Reserve(f.ctx, retryReq.ProjectID, f.key.ID, retryReq.ID, retryExec.ID, budgetAmount(t, "7"), nil))
+	retryCharge := f.db.BudgetCharge.Query().Where(budgetcharge.ExecutionIDEQ(retryExec.ID)).OnlyX(f.ctx)
+	f.db.BudgetCharge.UpdateOneID(retryCharge.ID).SetOwnerExpiresAt(time.Now().Add(-time.Minute)).SetCheckAfter(time.Now().Add(-time.Minute)).ExecX(f.ctx)
+	require.NoError(t, NewBudgetService(f.db).RecoverAttempt(f.ctx, retryExec.ID))
+	recoveredRetry := f.db.Request.GetX(f.ctx, retryReq.ID)
+	require.Equal(t, request.StatusFailed, recoveredRetry.Status)
+	require.NotNil(t, recoveredRetry.BillingDispatched)
+	require.True(t, *recoveredRetry.BillingDispatched, "前序已派发尝试存在时，恢复不得将请求改写为未派发")
+
+	// 3b. 旧版升级场景：请求级为 NULL、前序执行为历史默认 false、末次预占失主恢复时，必须保守保留 NULL。
+	legacyReq := f.db.Request.Create().SetProjectID(f.key.ProjectID).SetAPIKeyID(f.key.ID).SetModelID("gpt-4").
+		SetStatus(request.StatusProcessing).SetRequestBody([]byte(`{}`)).SaveX(f.ctx)
+	f.db.RequestExecution.Create().SetProjectID(legacyReq.ProjectID).SetRequestID(legacyReq.ID).SetModelID("gpt-4").
+		SetStatus(requestexecution.StatusFailed).SetBillingDispatched(false).SetRequestBody([]byte(`{}`)).SaveX(f.ctx)
+	legacyExec := f.db.RequestExecution.Create().SetProjectID(legacyReq.ProjectID).SetRequestID(legacyReq.ID).SetModelID("gpt-4").
+		SetFormat(llm.APIFormatOpenAIResponse.String()).SetStatus(requestexecution.StatusProcessing).SetRequestBody([]byte(`{}`)).SaveX(f.ctx)
+	require.NoError(t, f.service.Reserve(f.ctx, legacyReq.ProjectID, f.key.ID, legacyReq.ID, legacyExec.ID, budgetAmount(t, "7"), nil))
+	legacyCharge := f.db.BudgetCharge.Query().Where(budgetcharge.ExecutionIDEQ(legacyExec.ID)).OnlyX(f.ctx)
+	f.db.BudgetCharge.UpdateOneID(legacyCharge.ID).SetOwnerExpiresAt(time.Now().Add(-time.Minute)).SetCheckAfter(time.Now().Add(-time.Minute)).ExecX(f.ctx)
+	require.NoError(t, NewBudgetService(f.db).RecoverAttempt(f.ctx, legacyExec.ID))
+	recoveredLegacy := f.db.Request.GetX(f.ctx, legacyReq.ID)
+	require.Equal(t, request.StatusFailed, recoveredLegacy.Status)
+	require.Nil(t, recoveredLegacy.BillingDispatched, "存在其他历史/未知前序执行时，恢复必须保守保留 NULL")
 }

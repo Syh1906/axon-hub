@@ -98,9 +98,6 @@ func usageForConsumption(projectID int, dialect string, start *time.Time, end ti
 		keys = append(keys, table.C("channel_id"))
 	}
 	query := sql.Dialect(dialect).Select(keys...).From(table).GroupBy(keys...)
-	if input.deletedChannelsOnly {
-		query.Where(deletedConsumptionChannel(dialect, table.C("channel_id")))
-	}
 	if projectID > 0 {
 		query.Where(sql.EQ(table.C("project_id"), projectID))
 	}
@@ -280,7 +277,7 @@ func (s *ConsumptionService) queryGroupsFactsSnapshot(ctx context.Context, proje
 		if input.Metric == ConsumptionMetricCache {
 			cacheInput = "COALESCE(SUM(CASE WHEN " + cacheCondition + " THEN " + u.C("prompt_tokens") + " ELSE 0 END), 0)"
 		}
-		appendConsumptionPricing(q, "("+consumptionUnpriced(u)+") = 0", u.C("total_cost"), "COALESCE("+u.C("prompt_tokens")+" + "+u.C("completion_tokens")+", 0)")
+		appendConsumptionPricing(q, consumptionPriced(u), u.C("total_cost"), "COALESCE("+u.C("prompt_tokens")+" + "+u.C("completion_tokens")+", 0)")
 		if input.Metric == ConsumptionMetricCost {
 			billed, channel := consumptionCostAmounts(u, input.Dimension)
 			appendConsumptionAmounts(q, billed, channel)
@@ -289,7 +286,7 @@ func (s *ConsumptionService) queryGroupsFactsSnapshot(ctx context.Context, proje
 			q.AppendSelect(sql.As(decimalCostSum(q.Dialect(), u.C("exact_total_cost")), "exact_cost"))
 		}
 		q.AppendSelect(
-			sql.As("SUM("+consumptionUnpriced(u)+")", "unpriced_requests"),
+			sql.As("SUM("+consumptionUnpricedRequest(q, u)+")", "unpriced_requests"),
 			sql.As(sql.Count("*"), "requests"),
 			sql.As("COALESCE(SUM("+u.C("prompt_tokens")+" + "+u.C("completion_tokens")+"), 0)", "tokens"),
 			sql.As("COALESCE(SUM("+u.C("total_cost")+"), 0)", "cost"),
@@ -356,8 +353,7 @@ func (s *ConsumptionService) queryGroupsFactsSnapshot(ctx context.Context, proje
 			rows[i].ChannelTotal = parents[channelHour{rows[i].EntityID, rows[i].HourBucket}]
 		}
 	}
-	// 旧榜的缓存窗口按渠道编号保存，已经包含已删除渠道。
-	if input.DailySnapshot && input.Dimension == ConsumptionDimensionChannel && !input.deletedChannelsOnly {
+	if input.DailySnapshot && input.Dimension == ConsumptionDimensionChannel {
 		facts.cache, err = s.readCacheSamples(ctx, projectID, start, end, input.groupByHour)
 		if err != nil {
 			return nil, err
@@ -449,9 +445,6 @@ func selectConsumptionEntity(q *sql.Selector, input ConsumptionFilter, model str
 	case ConsumptionDimensionChannel:
 		ch := sql.Table(channel.Table).As("channel")
 		q.Join(ch).On(q.C("channel_id"), ch.C("id"))
-		if input.deletedChannelsOnly {
-			q.Where(sql.NEQ(ch.C(channel.FieldDeletedAt), 0))
-		}
 		entityID = ch.C("id")
 		names = []string{ch.C("name")}
 		searchColumns = names

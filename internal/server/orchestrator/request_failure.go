@@ -94,6 +94,12 @@ func persistRequestFailure(ctx context.Context, state *PersistenceState, err err
 	}
 	if updateErr := state.RequestService.UpdateRequestStatusFromError(persistCtx, state.Request, err, failure); updateErr != nil {
 		log.Warn(persistCtx, "Failed to persist request failure", log.Cause(updateErr))
+	} else if state.UsageLogService != nil && state.UsageLogService.BudgetService != nil && !errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
+		// 仅当 BudgetService 启用时 budgetExecutor 才负责写入 billing_dispatched=true；
+		// 否则无法从 NULL 推断未派发，必须保守留空。
+		if markErr := state.RequestService.MarkRequestUndispatched(persistCtx, state.Request.ID); markErr != nil {
+			log.Warn(persistCtx, "Failed to persist undispatched request state", log.Cause(markErr))
+		}
 	}
 }
 

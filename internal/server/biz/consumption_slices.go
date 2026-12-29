@@ -119,18 +119,18 @@ func (s *ConsumptionService) verifyConsumptionDays(ctx context.Context, projectI
 	return true, nil
 }
 
-const consumptionSnapshotVersion = 3
-const consumptionGroupCostVersion = 7
+const consumptionSnapshotVersion = 4
+const consumptionGroupCostVersion = 10
 
 func consumptionVersion(input ConsumptionFilter) int {
 	if input.exactGroupCost() {
 		return consumptionGroupCostVersion
 	}
 	if input.Dimension == ConsumptionDimensionChannel {
-		return 6
+		return 7
 	}
 	if input.Metric == ConsumptionMetricCost {
-		return 5
+		return 8
 	}
 	return consumptionSnapshotVersion
 }

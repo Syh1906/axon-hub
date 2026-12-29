@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
@@ -14,6 +15,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/channelmodelprice"
 	"github.com/looplj/axonhub/internal/ent/model"
 	"github.com/looplj/axonhub/internal/ent/project"
+	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/ent/system"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
@@ -833,4 +835,50 @@ func TestBackupService_Restore_UsageStatsWithRequestLogs(t *testing.T) {
 	require.Equal(t, int64(150), usageLogs[0].TotalTokens)
 	require.NotNil(t, usageLogs[0].TotalCost)
 	require.Equal(t, *usage.TotalCost, *usageLogs[0].TotalCost)
+}
+
+func TestBackupService_Restore_PreservesRequestBillingDispatched(t *testing.T) {
+	client, service, ctx := setupBackupTest(t)
+	defer client.Close()
+
+	user, _ := client.User.Query().First(ctx)
+	proj := createBackupTestProject(t, client, ctx, "Project1", "Test Project")
+	ak := createBackupTestAPIKey(t, client, ctx, user, proj, "API Key 1", "sk-test-key-1")
+
+	base := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	client.Request.Create().SetProjectID(proj.ID).SetAPIKeyID(ak.ID).SetModelID("undispatched").
+		SetStatus(request.StatusFailed).SetBillingDispatched(false).SetRequestBody([]byte(`{}`)).SetCreatedAt(base).SaveX(ctx)
+	client.Request.Create().SetProjectID(proj.ID).SetAPIKeyID(ak.ID).SetModelID("dispatched").
+		SetStatus(request.StatusFailed).SetBillingDispatched(true).SetRequestBody([]byte(`{}`)).SetCreatedAt(base.Add(time.Second)).SaveX(ctx)
+	client.Request.Create().SetProjectID(proj.ID).SetAPIKeyID(ak.ID).SetModelID("legacy-null").
+		SetStatus(request.StatusFailed).SetRequestBody([]byte(`{}`)).SetCreatedAt(base.Add(2 * time.Second)).SaveX(ctx)
+
+	data, err := service.Backup(ctx, BackupOptions{
+		IncludeAPIKeys:     true,
+		IncludeUsageStats:  true,
+		IncludeRequestLogs: true,
+	})
+	require.NoError(t, err)
+
+	_, err = client.Request.Delete().Exec(ctx)
+	require.NoError(t, err)
+
+	err = service.Restore(ctx, bytes.NewReader(data), RestoreOptions{
+		IncludeUsageStats:  true,
+		IncludeRequestLogs: true,
+	})
+	require.NoError(t, err)
+
+	restored, err := client.Request.Query().All(ctx)
+	require.NoError(t, err)
+	require.Len(t, restored, 3)
+	byModel := map[string]*bool{}
+	for _, r := range restored {
+		byModel[r.ModelID] = r.BillingDispatched
+	}
+	require.NotNil(t, byModel["undispatched"])
+	require.False(t, *byModel["undispatched"])
+	require.NotNil(t, byModel["dispatched"])
+	require.True(t, *byModel["dispatched"])
+	require.Nil(t, byModel["legacy-null"])
 }

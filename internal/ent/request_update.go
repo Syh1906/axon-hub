@@ -67,6 +67,26 @@ func (_u *RequestUpdate) ClearBillingGroupRef() *RequestUpdate {
 	return _u
 }
 
+// SetBillingDispatched sets the "billing_dispatched" field.
+func (_u *RequestUpdate) SetBillingDispatched(v bool) *RequestUpdate {
+	_u.mutation.SetBillingDispatched(v)
+	return _u
+}
+
+// SetNillableBillingDispatched sets the "billing_dispatched" field if the given value is not nil.
+func (_u *RequestUpdate) SetNillableBillingDispatched(v *bool) *RequestUpdate {
+	if v != nil {
+		_u.SetBillingDispatched(*v)
+	}
+	return _u
+}
+
+// ClearBillingDispatched clears the value of the "billing_dispatched" field.
+func (_u *RequestUpdate) ClearBillingDispatched() *RequestUpdate {
+	_u.mutation.ClearBillingDispatched()
+	return _u
+}
+
 // SetClientSessionID sets the "client_session_id" field.
 func (_u *RequestUpdate) SetClientSessionID(v string) *RequestUpdate {
 	_u.mutation.SetClientSessionID(v)
@@ -682,6 +702,12 @@ func (_u *RequestUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.BillingGroupRefCleared() {
 		_spec.ClearField(request.FieldBillingGroupRef, field.TypeInt)
 	}
+	if value, ok := _u.mutation.BillingDispatched(); ok {
+		_spec.SetField(request.FieldBillingDispatched, field.TypeBool, value)
+	}
+	if _u.mutation.BillingDispatchedCleared() {
+		_spec.ClearField(request.FieldBillingDispatched, field.TypeBool)
+	}
 	if _u.mutation.RoutingThreadIDCleared() {
 		_spec.ClearField(request.FieldRoutingThreadID, field.TypeInt)
 	}
@@ -1011,6 +1037,26 @@ func (_u *RequestUpdateOne) AddBillingGroupRef(v int) *RequestUpdateOne {
 // ClearBillingGroupRef clears the value of the "billing_group_ref" field.
 func (_u *RequestUpdateOne) ClearBillingGroupRef() *RequestUpdateOne {
 	_u.mutation.ClearBillingGroupRef()
+	return _u
+}
+
+// SetBillingDispatched sets the "billing_dispatched" field.
+func (_u *RequestUpdateOne) SetBillingDispatched(v bool) *RequestUpdateOne {
+	_u.mutation.SetBillingDispatched(v)
+	return _u
+}
+
+// SetNillableBillingDispatched sets the "billing_dispatched" field if the given value is not nil.
+func (_u *RequestUpdateOne) SetNillableBillingDispatched(v *bool) *RequestUpdateOne {
+	if v != nil {
+		_u.SetBillingDispatched(*v)
+	}
+	return _u
+}
+
+// ClearBillingDispatched clears the value of the "billing_dispatched" field.
+func (_u *RequestUpdateOne) ClearBillingDispatched() *RequestUpdateOne {
+	_u.mutation.ClearBillingDispatched()
 	return _u
 }
 
@@ -1658,6 +1704,12 @@ func (_u *RequestUpdateOne) sqlSave(ctx context.Context) (_node *Request, err er
 	}
 	if _u.mutation.BillingGroupRefCleared() {
 		_spec.ClearField(request.FieldBillingGroupRef, field.TypeInt)
+	}
+	if value, ok := _u.mutation.BillingDispatched(); ok {
+		_spec.SetField(request.FieldBillingDispatched, field.TypeBool, value)
+	}
+	if _u.mutation.BillingDispatchedCleared() {
+		_spec.ClearField(request.FieldBillingDispatched, field.TypeBool)
 	}
 	if _u.mutation.RoutingThreadIDCleared() {
 		_spec.ClearField(request.FieldRoutingThreadID, field.TypeInt)

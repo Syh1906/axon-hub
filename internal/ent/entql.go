@@ -829,6 +829,7 @@ var schemaGraph = func() *sqlgraph.Schema {
 			request.FieldAPIKeyID:                   {Type: field.TypeInt, Column: request.FieldAPIKeyID},
 			request.FieldUserID:                     {Type: field.TypeInt, Column: request.FieldUserID},
 			request.FieldBillingGroupRef:            {Type: field.TypeInt, Column: request.FieldBillingGroupRef},
+			request.FieldBillingDispatched:          {Type: field.TypeBool, Column: request.FieldBillingDispatched},
 			request.FieldProjectID:                  {Type: field.TypeInt, Column: request.FieldProjectID},
 			request.FieldTraceID:                    {Type: field.TypeInt, Column: request.FieldTraceID},
 			request.FieldRoutingThreadID:            {Type: field.TypeInt, Column: request.FieldRoutingThreadID},
@@ -5772,6 +5773,11 @@ func (f *RequestFilter) WhereUserID(p entql.IntP) {
 // WhereBillingGroupRef applies the entql int predicate on the billing_group_ref field.
 func (f *RequestFilter) WhereBillingGroupRef(p entql.IntP) {
 	f.Where(p.Field(request.FieldBillingGroupRef))
+}
+
+// WhereBillingDispatched applies the entql bool predicate on the billing_dispatched field.
+func (f *RequestFilter) WhereBillingDispatched(p entql.BoolP) {
+	f.Where(p.Field(request.FieldBillingDispatched))
 }
 
 // WhereProjectID applies the entql int predicate on the project_id field.

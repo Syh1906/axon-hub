@@ -32,6 +32,8 @@ const (
 	FieldUserID = "user_id"
 	// FieldBillingGroupRef holds the string denoting the billing_group_ref field in the database.
 	FieldBillingGroupRef = "billing_group_ref"
+	// FieldBillingDispatched holds the string denoting the billing_dispatched field in the database.
+	FieldBillingDispatched = "billing_dispatched"
 	// FieldProjectID holds the string denoting the project_id field in the database.
 	FieldProjectID = "project_id"
 	// FieldTraceID holds the string denoting the trace_id field in the database.
@@ -175,6 +177,7 @@ var Columns = []string{
 	FieldAPIKeyID,
 	FieldUserID,
 	FieldBillingGroupRef,
+	FieldBillingDispatched,
 	FieldProjectID,
 	FieldTraceID,
 	FieldRoutingThreadID,
@@ -352,6 +355,11 @@ func ByUserID(opts ...sql.OrderTermOption) OrderOption {
 // ByBillingGroupRef orders the results by the billing_group_ref field.
 func ByBillingGroupRef(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldBillingGroupRef, opts...).ToFunc()
+}
+
+// ByBillingDispatched orders the results by the billing_dispatched field.
+func ByBillingDispatched(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBillingDispatched, opts...).ToFunc()
 }
 
 // ByProjectID orders the results by the project_id field.

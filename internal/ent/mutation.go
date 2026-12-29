@@ -34608,6 +34608,7 @@ type RequestMutation struct {
 	adduser_id                        *int
 	billing_group_ref                 *int
 	addbilling_group_ref              *int
+	billing_dispatched                *bool
 	routing_thread_id                 *int
 	addrouting_thread_id              *int
 	client_session_id                 *string
@@ -35126,6 +35127,55 @@ func (m *RequestMutation) ResetBillingGroupRef() {
 	m.billing_group_ref = nil
 	m.addbilling_group_ref = nil
 	delete(m.clearedFields, request.FieldBillingGroupRef)
+}
+
+// SetBillingDispatched sets the "billing_dispatched" field.
+func (m *RequestMutation) SetBillingDispatched(b bool) {
+	m.billing_dispatched = &b
+}
+
+// BillingDispatched returns the value of the "billing_dispatched" field in the mutation.
+func (m *RequestMutation) BillingDispatched() (r bool, exists bool) {
+	v := m.billing_dispatched
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBillingDispatched returns the old "billing_dispatched" field's value of the Request entity.
+// If the Request object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RequestMutation) OldBillingDispatched(ctx context.Context) (v *bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBillingDispatched is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBillingDispatched requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBillingDispatched: %w", err)
+	}
+	return oldValue.BillingDispatched, nil
+}
+
+// ClearBillingDispatched clears the value of the "billing_dispatched" field.
+func (m *RequestMutation) ClearBillingDispatched() {
+	m.billing_dispatched = nil
+	m.clearedFields[request.FieldBillingDispatched] = struct{}{}
+}
+
+// BillingDispatchedCleared returns if the "billing_dispatched" field was cleared in this mutation.
+func (m *RequestMutation) BillingDispatchedCleared() bool {
+	_, ok := m.clearedFields[request.FieldBillingDispatched]
+	return ok
+}
+
+// ResetBillingDispatched resets all changes to the "billing_dispatched" field.
+func (m *RequestMutation) ResetBillingDispatched() {
+	m.billing_dispatched = nil
+	delete(m.clearedFields, request.FieldBillingDispatched)
 }
 
 // SetProjectID sets the "project_id" field.
@@ -37118,7 +37168,7 @@ func (m *RequestMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *RequestMutation) Fields() []string {
-	fields := make([]string, 0, 40)
+	fields := make([]string, 0, 41)
 	if m.created_at != nil {
 		fields = append(fields, request.FieldCreatedAt)
 	}
@@ -37139,6 +37189,9 @@ func (m *RequestMutation) Fields() []string {
 	}
 	if m.billing_group_ref != nil {
 		fields = append(fields, request.FieldBillingGroupRef)
+	}
+	if m.billing_dispatched != nil {
+		fields = append(fields, request.FieldBillingDispatched)
 	}
 	if m.project != nil {
 		fields = append(fields, request.FieldProjectID)
@@ -37261,6 +37314,8 @@ func (m *RequestMutation) Field(name string) (ent.Value, bool) {
 		return m.UserID()
 	case request.FieldBillingGroupRef:
 		return m.BillingGroupRef()
+	case request.FieldBillingDispatched:
+		return m.BillingDispatched()
 	case request.FieldProjectID:
 		return m.ProjectID()
 	case request.FieldTraceID:
@@ -37350,6 +37405,8 @@ func (m *RequestMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldUserID(ctx)
 	case request.FieldBillingGroupRef:
 		return m.OldBillingGroupRef(ctx)
+	case request.FieldBillingDispatched:
+		return m.OldBillingDispatched(ctx)
 	case request.FieldProjectID:
 		return m.OldProjectID(ctx)
 	case request.FieldTraceID:
@@ -37473,6 +37530,13 @@ func (m *RequestMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetBillingGroupRef(v)
+		return nil
+	case request.FieldBillingDispatched:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBillingDispatched(v)
 		return nil
 	case request.FieldProjectID:
 		v, ok := value.(int)
@@ -37861,6 +37925,9 @@ func (m *RequestMutation) ClearedFields() []string {
 	if m.FieldCleared(request.FieldBillingGroupRef) {
 		fields = append(fields, request.FieldBillingGroupRef)
 	}
+	if m.FieldCleared(request.FieldBillingDispatched) {
+		fields = append(fields, request.FieldBillingDispatched)
+	}
 	if m.FieldCleared(request.FieldTraceID) {
 		fields = append(fields, request.FieldTraceID)
 	}
@@ -37959,6 +38026,9 @@ func (m *RequestMutation) ClearField(name string) error {
 	case request.FieldBillingGroupRef:
 		m.ClearBillingGroupRef()
 		return nil
+	case request.FieldBillingDispatched:
+		m.ClearBillingDispatched()
+		return nil
 	case request.FieldTraceID:
 		m.ClearTraceID()
 		return nil
@@ -38056,6 +38126,9 @@ func (m *RequestMutation) ResetField(name string) error {
 		return nil
 	case request.FieldBillingGroupRef:
 		m.ResetBillingGroupRef()
+		return nil
+	case request.FieldBillingDispatched:
+		m.ResetBillingDispatched()
 		return nil
 	case request.FieldProjectID:
 		m.ResetProjectID()

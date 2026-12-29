@@ -90,6 +90,11 @@ func BillingGroupRef(v int) predicate.Request {
 	return predicate.Request(sql.FieldEQ(FieldBillingGroupRef, v))
 }
 
+// BillingDispatched applies equality check predicate on the "billing_dispatched" field. It's identical to BillingDispatchedEQ.
+func BillingDispatched(v bool) predicate.Request {
+	return predicate.Request(sql.FieldEQ(FieldBillingDispatched, v))
+}
+
 // ProjectID applies equality check predicate on the "project_id" field. It's identical to ProjectIDEQ.
 func ProjectID(v int) predicate.Request {
 	return predicate.Request(sql.FieldEQ(FieldProjectID, v))
@@ -563,6 +568,26 @@ func BillingGroupRefIsNil() predicate.Request {
 // BillingGroupRefNotNil applies the NotNil predicate on the "billing_group_ref" field.
 func BillingGroupRefNotNil() predicate.Request {
 	return predicate.Request(sql.FieldNotNull(FieldBillingGroupRef))
+}
+
+// BillingDispatchedEQ applies the EQ predicate on the "billing_dispatched" field.
+func BillingDispatchedEQ(v bool) predicate.Request {
+	return predicate.Request(sql.FieldEQ(FieldBillingDispatched, v))
+}
+
+// BillingDispatchedNEQ applies the NEQ predicate on the "billing_dispatched" field.
+func BillingDispatchedNEQ(v bool) predicate.Request {
+	return predicate.Request(sql.FieldNEQ(FieldBillingDispatched, v))
+}
+
+// BillingDispatchedIsNil applies the IsNil predicate on the "billing_dispatched" field.
+func BillingDispatchedIsNil() predicate.Request {
+	return predicate.Request(sql.FieldIsNull(FieldBillingDispatched))
+}
+
+// BillingDispatchedNotNil applies the NotNil predicate on the "billing_dispatched" field.
+func BillingDispatchedNotNil() predicate.Request {
+	return predicate.Request(sql.FieldNotNull(FieldBillingDispatched))
 }
 
 // ProjectIDEQ applies the EQ predicate on the "project_id" field.

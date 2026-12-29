@@ -91,6 +91,17 @@ func (s *BudgetService) RecoverAttempt(ctx context.Context, executionID int) err
 			request.Not(request.HasExecutionsWith(requestexecution.IDGT(charge.ExecutionID)))).
 			SetStatus(request.StatusFailed).
 			SetFailure(&objects.RequestFailure{Stage: "execution", Code: "execution_owner_lost", Type: "budget_error", Message: message}).Save(ctx)
+		if err != nil || charge.Status != budgetcharge.StatusPrepared {
+			return err
+		}
+		// 仅在本次未发送预占是该请求唯一执行时记录未派发证据，避免把旧版升级残留的默认 false 前序执行误判为未派发。
+		_, err = db.Request.Update().Where(
+			request.IDEQ(charge.RequestID),
+			request.ProjectIDEQ(charge.ProjectID),
+			request.StatusEQ(request.StatusFailed),
+			request.BillingDispatchedIsNil(),
+			request.Not(request.HasExecutionsWith(requestexecution.IDNEQ(charge.ExecutionID))),
+		).SetBillingDispatched(false).Save(ctx)
 		return err
 	})
 }

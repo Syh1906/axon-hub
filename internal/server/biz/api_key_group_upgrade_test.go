@@ -74,11 +74,15 @@ func TestKeyChannelRatesUpgradePreservesLegacyCost(t *testing.T) {
 		t.Columns = slices.DeleteFunc(t.Columns, remove)
 	}
 	require.NoError(t, migrate.Create(ctx, client.Schema, tables, migrate.WithForeignKeys(false)))
+	_, err = db.ExecContext(ctx, "INSERT INTO requests(created_at,updated_at,model_id,format,request_body,status,stream,client_ip,user_agent,content_saved) VALUES(CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'legacy','openai/chat_completions','{}','failed',0,'','',0)")
+	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, "INSERT INTO usage_logs(created_at,updated_at,model_id,request_id,total_cost) VALUES(CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'legacy',1,2.5)")
 	require.NoError(t, err)
 	for range 2 {
 		require.NoError(t, client.Schema.Create(ctx, migrate.WithForeignKeys(false)))
 	}
+	legacyReq := client.Request.Query().OnlyX(ctx)
+	require.Nil(t, legacyReq.BillingDispatched)
 	row := client.UsageLog.Query().OnlyX(ctx)
 	require.Nil(t, row.BillingGroupID)
 	require.Nil(t, row.BilledCost)

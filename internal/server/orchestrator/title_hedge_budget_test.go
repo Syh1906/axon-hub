@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"testing"
@@ -9,11 +10,16 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 
+	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
+	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/budgetaccount"
 	"github.com/looplj/axonhub/internal/ent/budgetcharge"
+	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/pkg/budget"
+	"github.com/looplj/axonhub/internal/pkg/xcache"
+	"github.com/looplj/axonhub/internal/scopes"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/streams"
@@ -101,4 +107,61 @@ func TestTitleHedgeUncertainOutcomeStopsNewDispatch(t *testing.T) {
 		snapshots := healthGateSnapshot(t, processor.ChannelService.HealthGate(), backup.Channel.ID, healthGateResolver(cfg))
 		return len(snapshots) == 1 && snapshots[0].ConsecutiveFailures == 1
 	}, time.Second, time.Millisecond, "a shared stop must preserve the backup's actual HTTP failure")
+}
+
+func TestTitleHedgeAllFailedDispatchedStaysUnpricedAcrossStatsAndArchive(t *testing.T) {
+	executor := &titleTestExecutor{
+		delays:       map[string]time.Duration{"mapped-primary": 60 * time.Millisecond, "entirely-different-model": 10 * time.Millisecond},
+		streamErrors: map[string]error{"mapped-primary": healthGateServerError(), "entirely-different-model": healthGateServerError()},
+	}
+	ctx, processor, db, _, _ := titleGatewayWithBackup(t, executor)
+	projectID, _ := contexts.GetProjectID(ctx)
+	group := db.APIKeyGroup.Create().SetProjectID(projectID).SetName("hedged-group").SaveX(ctx)
+	key := db.APIKey.Create().SetProjectID(projectID).SetUserID(1).SetName("hedge-fail").SetKey("fixture-hedge-fail").SetGroupRef(group.ID).SaveX(ctx)
+	ctx = contexts.WithAPIKey(ctx, key)
+
+	res, err := processor.processWithTitleHedgeDelay(ctx, &httpclient.Request{
+		Method:  "POST",
+		Headers: http.Header{"X-Codex-Turn-Metadata": {`{"thread_source":"thread_title"}`}},
+		Body:    []byte(`{"model":"gpt-6-luna","stream":true,"input":"title"}`),
+	}, 15*time.Millisecond)
+	require.Error(t, err)
+	require.Eventually(t, func() bool { executor.mu.Lock(); defer executor.mu.Unlock(); return executor.closed == 2 }, time.Second, time.Millisecond)
+
+	// 竞速全失败时 requests.channel_id 保持为空，但上游已实际派发，requests.billing_dispatched 必须为 true。
+	reqRow := db.Request.GetX(ctx, res.RequestID)
+	require.Equal(t, request.StatusFailed, reqRow.Status)
+	require.Zero(t, reqRow.ChannelID)
+	require.NotNil(t, reqRow.BillingDispatched)
+	require.True(t, *reqRow.BillingDispatched)
+
+	stats := biz.NewConsumptionService(db, processor.SystemService, xcache.Config{}, biz.ConsumptionConfig{})
+	keySvc := biz.NewAPIKeyService(biz.APIKeyServiceParams{Ent: db})
+	user := &ent.User{ID: 1, Scopes: []string{string(scopes.ScopeReadAPIKeys), string(scopes.ScopeReadLeaderboard)}}
+	viewer := ent.NewContext(contexts.WithUser(contexts.WithProjectID(context.Background(), projectID), user), db)
+	viewer, err = authz.WithPrincipal(viewer, authz.Principal{Type: authz.PrincipalTypeUser, UserID: &user.ID})
+	require.NoError(t, err)
+	check := func(label string) {
+		t.Helper()
+		stats = biz.NewConsumptionService(db, processor.SystemService, xcache.Config{}, biz.ConsumptionConfig{})
+		summary, err := keySvc.ManagedGroupMonth(viewer, stats, group.ID)
+		require.NoError(t, err, label)
+		require.Len(t, summary.Entries, 1, label)
+		require.Equal(t, 1, summary.Entries[0].Metrics.UnpricedRequestCount, label)
+		require.Zero(t, summary.Entries[0].Metrics.PricedRequestCount, label)
+
+		board, err := stats.Leaderboard(viewer, biz.ConsumptionFilter{
+			Dimension: biz.ConsumptionDimensionAPIKeyGroup, Metric: biz.ConsumptionMetricCost,
+			Period: biz.ConsumptionPeriodMonth, OmitPerformance: true, Uncached: true,
+		})
+		require.NoError(t, err, label)
+		require.Len(t, board.Entries, 1, label)
+		require.Equal(t, 1, board.Entries[0].Metrics.UnpricedRequestCount, label)
+		require.Zero(t, board.Entries[0].Metrics.PricedRequestCount, label)
+	}
+	check("live")
+
+	require.NoError(t, biz.ArchiveRequestStatistics(ctx, db, []int{reqRow.ID}))
+	db.Request.DeleteOneID(reqRow.ID).ExecX(ctx)
+	check("archived")
 }

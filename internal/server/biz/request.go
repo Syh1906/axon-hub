@@ -1275,6 +1275,23 @@ func (s *RequestService) UpdateRequestStatusFromError(ctx context.Context, req *
 	return update.Exec(ctx)
 }
 
+// MarkRequestUndispatched records positive proof that a terminal failed or
+// canceled request never dispatched any attempt upstream. It never overwrites
+// true and double-checks request_executions against concurrent hedged lanes.
+func (s *RequestService) MarkRequestUndispatched(ctx context.Context, reqID int) error {
+	ctx, cancel := xcontext.DetachWithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return s.entFromContext(ctx).Request.Update().
+		Where(
+			request.IDEQ(reqID),
+			request.BillingDispatchedIsNil(),
+			request.StatusIn(request.StatusFailed, request.StatusCanceled),
+			request.Not(request.HasExecutionsWith(requestexecution.BillingDispatchedEQ(true))),
+		).
+		SetBillingDispatched(false).
+		Exec(ctx)
+}
+
 // cancelStaleRecords updates records older than maxAge to canceled status.
 func (s *RequestService) cancelStaleRecords(
 	ctx context.Context,

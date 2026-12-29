@@ -13,7 +13,6 @@ import (
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
-	"github.com/looplj/axonhub/internal/ent/consumptionsnapshot"
 	"github.com/looplj/axonhub/internal/ent/enttest"
 	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/ent/requestexecution"
@@ -180,7 +179,6 @@ func TestConsumptionRetainsDeletedChannelHistory(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, page.Slices, 1)
 			require.Len(t, page.Slices[0].Entries, 1)
-			require.Zero(t, f.client.ConsumptionSnapshot.Query().Where(consumptionsnapshot.QueryIsNil()).CountX(f.ctx), "匹配的旧日汇总只需补算已删除渠道")
 			entry := page.Slices[0].Entries[0]
 			require.Equal(t, f.channel.ID, entry.ID.ID)
 			require.Equal(t, f.channel.Name, entry.Name)
@@ -203,6 +201,42 @@ func TestConsumptionRetainsDeletedChannelHistory(t *testing.T) {
 			require.Equal(t, page.Slices[0].Entries, reopened.Slices[0].Entries)
 		})
 	}
+}
+
+func TestConsumptionChannelVersion7InvalidatesStaleAlphaSearchSnapshot(t *testing.T) {
+	f := newConsumptionFixture(t)
+	loc := f.service.system.TimeLocation(f.ctx)
+	at := time.Date(2026, 11, 10, 12, 0, 0, 0, loc)
+	day := at.Format("2006-01-02")
+	f.client.Request.Create().SetProjectID(f.project.ID).SetAPIKeyID(f.key.ID).SetChannelID(f.channel.ID).
+		SetModelID("model-a").SetFormat("openai/alpha_search").SetStatus(request.StatusCompleted).
+		SetBillingDispatched(true).SetRequestBody([]byte(`{}`)).SetCreatedAt(at.UTC()).SaveX(f.ctx)
+
+	filter := ConsumptionFilter{Dimension: ConsumptionDimensionChannel, Metric: ConsumptionMetricCost, Period: ConsumptionPeriodCustom, StartDate: &day, EndDate: &day}
+	start, end, err := consumptionRange(filter, time.Now(), loc)
+	require.NoError(t, err)
+	// 模拟升级前版本 6 的旧渠道快照把有渠道的 alpha_search 错算成未计价。
+	stale := consumptionDayQuery{Version: 6, Timezone: loc.String(), Currency: "USD", Start: start.UTC(), End: end.UTC(), Filter: filter}
+	query, err := json.Marshal(stale)
+	require.NoError(t, err)
+	version, err := f.service.consumptionFingerprint(f.ctx, stale)
+	require.NoError(t, err)
+	payload, err := json.Marshal(ConsumptionResult{
+		RangeStart: &stale.Start, RangeEnd: stale.End, CurrencyCode: stale.Currency, Timezone: stale.Timezone,
+		Entries: []*ConsumptionEntry{{ID: objects.GUID{Type: "Channel", ID: f.channel.ID}, Name: f.channel.Name, Metrics: ConsumptionMetrics{RequestCount: 1, UnpricedRequestCount: 1}}},
+	})
+	require.NoError(t, err)
+	f.client.ConsumptionSnapshot.Create().SetCacheKey(fmt.Sprintf("%x", sha256.Sum256(query))).SetQuery(query).
+		SetProjectID(0).SetRangeStart(stale.Start).SetRangeEnd(stale.End).SetGeneratedAt(time.Now()).
+		SetSourceVersion(version).SetSnapshotVersion(version).SetFingerprint(version).SetPending(false).SetPayload(payload).ExecX(f.ctx)
+
+	ctx := f.viewer(t, f.project.ID, string(scopes.ScopeReadLeaderboard))
+	page, err := f.readSlices(t, ctx, filter, nil, "leaderboard")
+	require.NoError(t, err)
+	require.Len(t, page.Slices, 1)
+	require.Len(t, page.Slices[0].Entries, 1)
+	require.Equal(t, 1, page.Slices[0].Entries[0].Metrics.RequestCount)
+	require.Zero(t, page.Slices[0].Entries[0].Metrics.UnpricedRequestCount)
 }
 
 func TestConsumptionModelTotalsSearchAndArchive(t *testing.T) {

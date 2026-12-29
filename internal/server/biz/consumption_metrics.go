@@ -1,10 +1,12 @@
 package biz
 
 import (
+	"strconv"
 	"strings"
 
 	"entgo.io/ent/dialect/sql"
 	"github.com/looplj/axonhub/internal/pkg/usageanalytics"
+	"github.com/looplj/axonhub/llm"
 )
 
 type consumptionPerformanceSQL struct {
@@ -45,6 +47,34 @@ func consumptionOutcome(execution *sql.SelectTable) string {
 	return "CASE WHEN " + strings.Join(exclusions, " OR ") + " THEN NULL WHEN " + status + " = 'completed' THEN 1 WHEN " + status + " IN ('failed', 'canceled') THEN 0 ELSE NULL END"
 }
 
-func consumptionUnpriced(u *sql.Selector) string {
+func consumptionPriced(u *sql.Selector) string {
+	return "(" + u.C("usage_count") + " IS NOT NULL AND " + u.C("priced_count") + " = " + u.C("usage_count") + ")"
+}
+
+// 仅当请求满足可证实的免计费条件且无账单时豁免未计价告警：
+// 1. alpha_search 响应不含 token 用量（若生成按次账单会进入有账单分支正常核验）；
+// 2. 终态为 failed/canceled 且由派发链明确记录 billing_dispatched = FALSE。
+// billing_dispatched 为 NULL（历史/未知）或 TRUE（含竞速全失败已派发）时仍保留待核验。
+func consumptionNonBillable(r sql.TableView) string {
+	return "(" + r.C("format") + " = '" + string(llm.APIFormatOpenAIAlphaSearch) +
+		"' OR (" + r.C("billing_dispatched") + " = FALSE AND " + r.C("status") + " IN ('failed', 'canceled')))"
+}
+
+func consumptionUnpricedRequest(r, u sql.TableView) string {
+	return "CASE WHEN " + u.C("usage_count") + " IS NOT NULL THEN " +
+		"CASE WHEN " + u.C("priced_count") + " < " + u.C("usage_count") + " THEN 1 ELSE 0 END " +
+		"WHEN " + consumptionNonBillable(r) + " THEN 0 ELSE 1 END"
+}
+
+// consumptionUnpricedUsage 仅用于已存在账单行的补充计费聚合，不可用于请求维查询。
+func consumptionUnpricedUsage(u *sql.Selector) string {
 	return "CASE WHEN " + u.C("usage_count") + " IS NULL OR " + u.C("priced_count") + " < " + u.C("usage_count") + " THEN 1 ELSE 0 END"
+}
+
+func archivedRequestPriced(a sql.TableView) string {
+	return "(" + a.C("billing_version") + " >= 1 AND COALESCE(" + a.C("pricing_complete") + ", FALSE))"
+}
+
+func archivedRequestNonBillable(a sql.TableView) string {
+	return "(" + a.C("billing_version") + " >= " + strconv.Itoa(requestNonBillableBillingVersion) + " AND " + a.C("pricing_complete") + " IS NULL)"
 }

@@ -128,6 +128,20 @@ func (_c *RequestCreate) SetNillableBillingGroupRef(v *int) *RequestCreate {
 	return _c
 }
 
+// SetBillingDispatched sets the "billing_dispatched" field.
+func (_c *RequestCreate) SetBillingDispatched(v bool) *RequestCreate {
+	_c.mutation.SetBillingDispatched(v)
+	return _c
+}
+
+// SetNillableBillingDispatched sets the "billing_dispatched" field if the given value is not nil.
+func (_c *RequestCreate) SetNillableBillingDispatched(v *bool) *RequestCreate {
+	if v != nil {
+		_c.SetBillingDispatched(*v)
+	}
+	return _c
+}
+
 // SetProjectID sets the "project_id" field.
 func (_c *RequestCreate) SetProjectID(v int) *RequestCreate {
 	_c.mutation.SetProjectID(v)
@@ -768,6 +782,10 @@ func (_c *RequestCreate) createSpec() (*Request, *sqlgraph.CreateSpec) {
 		_spec.SetField(request.FieldBillingGroupRef, field.TypeInt, value)
 		_node.BillingGroupRef = &value
 	}
+	if value, ok := _c.mutation.BillingDispatched(); ok {
+		_spec.SetField(request.FieldBillingDispatched, field.TypeBool, value)
+		_node.BillingDispatched = &value
+	}
 	if value, ok := _c.mutation.RoutingThreadID(); ok {
 		_spec.SetField(request.FieldRoutingThreadID, field.TypeInt, value)
 		_node.RoutingThreadID = &value
@@ -1086,6 +1104,24 @@ func (u *RequestUpsert) AddBillingGroupRef(v int) *RequestUpsert {
 // ClearBillingGroupRef clears the value of the "billing_group_ref" field.
 func (u *RequestUpsert) ClearBillingGroupRef() *RequestUpsert {
 	u.SetNull(request.FieldBillingGroupRef)
+	return u
+}
+
+// SetBillingDispatched sets the "billing_dispatched" field.
+func (u *RequestUpsert) SetBillingDispatched(v bool) *RequestUpsert {
+	u.Set(request.FieldBillingDispatched, v)
+	return u
+}
+
+// UpdateBillingDispatched sets the "billing_dispatched" field to the value that was provided on create.
+func (u *RequestUpsert) UpdateBillingDispatched() *RequestUpsert {
+	u.SetExcluded(request.FieldBillingDispatched)
+	return u
+}
+
+// ClearBillingDispatched clears the value of the "billing_dispatched" field.
+func (u *RequestUpsert) ClearBillingDispatched() *RequestUpsert {
+	u.SetNull(request.FieldBillingDispatched)
 	return u
 }
 
@@ -1623,6 +1659,27 @@ func (u *RequestUpsertOne) UpdateBillingGroupRef() *RequestUpsertOne {
 func (u *RequestUpsertOne) ClearBillingGroupRef() *RequestUpsertOne {
 	return u.Update(func(s *RequestUpsert) {
 		s.ClearBillingGroupRef()
+	})
+}
+
+// SetBillingDispatched sets the "billing_dispatched" field.
+func (u *RequestUpsertOne) SetBillingDispatched(v bool) *RequestUpsertOne {
+	return u.Update(func(s *RequestUpsert) {
+		s.SetBillingDispatched(v)
+	})
+}
+
+// UpdateBillingDispatched sets the "billing_dispatched" field to the value that was provided on create.
+func (u *RequestUpsertOne) UpdateBillingDispatched() *RequestUpsertOne {
+	return u.Update(func(s *RequestUpsert) {
+		s.UpdateBillingDispatched()
+	})
+}
+
+// ClearBillingDispatched clears the value of the "billing_dispatched" field.
+func (u *RequestUpsertOne) ClearBillingDispatched() *RequestUpsertOne {
+	return u.Update(func(s *RequestUpsert) {
+		s.ClearBillingDispatched()
 	})
 }
 
@@ -2393,6 +2450,27 @@ func (u *RequestUpsertBulk) UpdateBillingGroupRef() *RequestUpsertBulk {
 func (u *RequestUpsertBulk) ClearBillingGroupRef() *RequestUpsertBulk {
 	return u.Update(func(s *RequestUpsert) {
 		s.ClearBillingGroupRef()
+	})
+}
+
+// SetBillingDispatched sets the "billing_dispatched" field.
+func (u *RequestUpsertBulk) SetBillingDispatched(v bool) *RequestUpsertBulk {
+	return u.Update(func(s *RequestUpsert) {
+		s.SetBillingDispatched(v)
+	})
+}
+
+// UpdateBillingDispatched sets the "billing_dispatched" field to the value that was provided on create.
+func (u *RequestUpsertBulk) UpdateBillingDispatched() *RequestUpsertBulk {
+	return u.Update(func(s *RequestUpsert) {
+		s.UpdateBillingDispatched()
+	})
+}
+
+// ClearBillingDispatched clears the value of the "billing_dispatched" field.
+func (u *RequestUpsertBulk) ClearBillingDispatched() *RequestUpsertBulk {
+	return u.Update(func(s *RequestUpsert) {
+		s.ClearBillingDispatched()
 	})
 }
 

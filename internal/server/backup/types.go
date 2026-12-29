@@ -117,6 +117,7 @@ func (r BackupUsageRequest) MarshalJSON() ([]byte, error) {
 		ChannelID                  int                          `json:"channel_id,omitempty"`
 		ExternalID                 string                       `json:"external_id,omitempty"`
 		Status                     request.Status               `json:"status,omitempty"`
+		BillingDispatched          *bool                        `json:"billing_dispatched,omitempty"`
 		Stream                     bool                         `json:"stream,omitempty"`
 		ClientIP                   string                       `json:"client_ip,omitempty"`
 		MetricsLatencyMs           *int64                       `json:"metrics_latency_ms,omitempty"`
@@ -149,6 +150,7 @@ func (r BackupUsageRequest) MarshalJSON() ([]byte, error) {
 		ChannelID:                  r.ChannelID,
 		ExternalID:                 r.ExternalID,
 		Status:                     r.Status,
+		BillingDispatched:          r.BillingDispatched,
 		Stream:                     r.Stream,
 		ClientIP:                   r.ClientIP,
 		MetricsLatencyMs:           r.MetricsLatencyMs,

@@ -302,8 +302,7 @@ func canRetryBillingDispatch(req *httpclient.Request, err error) bool {
 	if rejection, ok := errors.AsType[*httpclient.Error](err); ok {
 		return biz.BillingRequestRejected(rejection.StatusCode)
 	}
-	trace := req.TransportTrace.Snapshot()
-	return trace.HTTPObserved && trace.ConnectionAttempts == 1 && trace.ConnectMs == nil && !trace.UploadCompleted
+	return req.TransportTrace.ConfirmedHTTPPreConnectFailure()
 }
 
 func (e dispatchRecordingExecutor) record(ctx context.Context, req *httpclient.Request, err error) error {

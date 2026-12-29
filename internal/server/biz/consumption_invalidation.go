@@ -29,7 +29,7 @@ type consumptionDate struct {
 }
 
 var consumptionStatisticFields = map[string][]string{
-	"Request":          {"status", "channel_id", "result_execution_id", "failure"},
+	"Request":          {"status", "channel_id", "result_execution_id", "failure", "billing_dispatched"},
 	"RequestExecution": {"status", "content_batches", "metrics_latency_ms", "metrics_first_token_latency_ms", "metrics_first_byte_latency_ms", "metrics_first_byte_recorded", "response_status_code", "error_message", "selection"},
 	"UsageLog":         nil, "UsageArchive": nil, "CacheEffectivenessWindow": nil,
 	"BudgetCharge": {"usage_log_id"}, "APIKey": {"name", "group_ref", "user_id", "deleted_at"}, "APIKeyGroup": {"name"},

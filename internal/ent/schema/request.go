@@ -73,6 +73,10 @@ func (Request) Fields() []ent.Field {
 			)).
 			Comment("User ID of the Playground request creator"),
 		field.Int("billing_group_ref").Optional().Nillable().Annotations(entgql.Skip()),
+		// 请求级三态派发证据（与 request_executions 非空二态字段语义不同）：
+		// true 表示至少有一次尝试已交由上游传输；false 表示当前已确证无任何尝试派发
+		// （含尝试回撤后尚未重试或终态 failed/canceled 确证未派发）；NULL 表示历史行或未追踪，保守按待核验处理。
+		field.Bool("billing_dispatched").Optional().Nillable().Annotations(entgql.Skip()),
 		field.Int("project_id").
 			Immutable().
 			Default(1).

@@ -298,3 +298,45 @@ func TestGroupColumnPermissions(t *testing.T) {
 	require.Empty(t, m.UIEntries().Actions)
 	require.Empty(t, m.GroupCatalogRevision(objects.GroupListSlot))
 }
+
+func TestGroupReportPassesPricedCount(t *testing.T) {
+	const raw = `{"schemaVersion":1,"id":"fixture.priced","version":"1.0.0","name":"Priced",
+		"axonhubVersion":"*","pluginApiVersion":1,"permissions":["show_group_list","show_group_summary","show_group_columns"],
+		"ui":{"groupReport":{"title":"Priced","fields":[
+			{"key":"list","title":"List","type":"number","slots":["key-group.columns"]},
+			{"key":"priced","title":"Priced","type":"number","slots":["key-group.usage.summary","leaderboard.key-group.columns"]},
+			{"key":"unpriced","title":"Unpriced","type":"number","slots":["key-group.usage.summary"]}
+		]}}}`
+	db := newPluginDB(t)
+	m := newTestManager(t, db)
+	ctx := pluginCtx()
+	zip := mustZip(t, map[string]string{
+		"manifest.json": raw,
+		"plugin.js": `export function groupReport({slot, groups}) {
+			return groups.map(g => slot === 'key-group.columns'
+				? {groupID: g.groupID, values: {list: 'priced' in g ? 1 : 0}}
+				: {groupID: g.groupID, values: {priced: g.priced, unpriced: g.unpriced}});
+		}`,
+	})
+	installed := installUI(t, m, zip)
+	require.NoError(t, m.Enable(ctx, installed.ID, []string{GrantGroupList, GrantGroupSummary, GrantGroupColumns}, nil))
+	group := db.APIKeyGroup.Create().SetProjectID(1).SetName("G").SaveX(ctx)
+	now := time.Now().UTC()
+	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	result := &biz.ConsumptionResult{
+		CurrencyCode: "USD", Timezone: "UTC", RangeStart: &start, RangeEnd: start.AddDate(0, 1, 0), ResolvedAt: now,
+		Entries: []*biz.ConsumptionEntry{{ID: objects.GUID{ID: group.ID}, Metrics: biz.ConsumptionMetrics{TotalCost: 12.5, PricedRequestCount: 42, UnpricedRequestCount: 3}}},
+	}
+	summary, err := m.GroupReport(ctx, objects.GroupSummarySlot, result, nil)
+	require.NoError(t, err)
+	require.Equal(t, [][]any{{float64(42), float64(3)}}, summary.Blocks[0].Rows)
+
+	columns, err := m.GroupReport(ctx, objects.GroupColumnsSlot, result, nil)
+	require.NoError(t, err)
+	require.Equal(t, [][]any{{float64(42)}}, columns.Blocks[0].Rows)
+
+	listRaw := m.GroupListJSON(contexts.WithProjectID(ctx, 1), &biz.ManagedKeyGroups{ServerTime: now, Items: []*biz.ManagedKeyGroup{{ID: group.ID}}}, &biz.SelfUsageMeta{Timezone: "UTC"})
+	var list GroupReport
+	require.NoError(t, json.Unmarshal(listRaw, &list))
+	require.Equal(t, [][]any{{float64(0)}}, list.Blocks[0].Rows)
+}

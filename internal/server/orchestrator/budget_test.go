@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 
+	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/budgetaccount"
@@ -25,6 +28,8 @@ import (
 	"github.com/looplj/axonhub/internal/ent/requestexecution"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/pkg/budget"
+	"github.com/looplj/axonhub/internal/pkg/xcache"
+	"github.com/looplj/axonhub/internal/scopes"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
@@ -83,10 +88,50 @@ func TestBudgetPipelineRejectsBeforeTransportAndSettlesActualCost(t *testing.T) 
 	rejected := db.RequestExecution.Query().Where(requestexecution.StatusEQ(requestexecution.StatusFailed)).OnlyX(ctx)
 	require.Equal(t, objects.RequestExecutionDispatchStarted, dispatched.Selection.Dispatch)
 	require.Equal(t, objects.RequestExecutionDispatchPending, rejected.Selection.Dispatch)
+	// 反例验证：预算拦截发生在写入 channel_id 之后，但请求级派发证据明确记为 false。
+	dispatchedReq := db.Request.GetX(ctx, dispatched.RequestID)
+	rejectedReq := db.Request.GetX(ctx, rejected.RequestID)
+	require.NotNil(t, dispatchedReq.BillingDispatched)
+	require.True(t, *dispatchedReq.BillingDispatched)
+	require.Equal(t, ch.ID, rejectedReq.ChannelID)
+	require.NotNil(t, rejectedReq.BillingDispatched)
+	require.False(t, *rejectedReq.BillingDispatched)
 	view, err := usage.BudgetService.View(ctx, key.ProjectID, "key", key.ID, "UTC")
 	require.NoError(t, err)
 	require.Equal(t, "0.60000000", view.Windows[0].Settled)
 	require.Equal(t, "0.00000000", view.Windows[0].Reserved)
+
+	// 端到端核对：已写渠道但被预算拦截的请求在摘要、月榜和归档后均不触发待核验，且不稀释已计价数。
+	group := db.APIKeyGroup.Create().SetProjectID(key.ProjectID).SetName("budget-group").SaveX(ctx)
+	key.Update().SetGroupRef(group.ID).ExecX(ctx)
+	keySvc := biz.NewAPIKeyService(biz.APIKeyServiceParams{Ent: db})
+	user := &ent.User{ID: 1, Scopes: []string{string(scopes.ScopeReadAPIKeys), string(scopes.ScopeReadLeaderboard)}}
+	viewer := ent.NewContext(contexts.WithUser(contexts.WithProjectID(context.Background(), key.ProjectID), user), db)
+	viewer, err = authz.WithPrincipal(viewer, authz.Principal{Type: authz.PrincipalTypeUser, UserID: &user.ID})
+	require.NoError(t, err)
+	checkStats := func(label string) {
+		t.Helper()
+		stats := biz.NewConsumptionService(db, system, xcache.Config{}, biz.ConsumptionConfig{})
+		summary, err := keySvc.ManagedGroupMonth(viewer, stats, group.ID)
+		require.NoError(t, err, label)
+		require.Len(t, summary.Entries, 1, label)
+		require.Equal(t, 1, summary.Entries[0].Metrics.PricedRequestCount, label)
+		require.Zero(t, summary.Entries[0].Metrics.UnpricedRequestCount, label)
+
+		board, err := stats.Leaderboard(viewer, biz.ConsumptionFilter{
+			Dimension: biz.ConsumptionDimensionAPIKeyGroup, Metric: biz.ConsumptionMetricCost,
+			Period: biz.ConsumptionPeriodMonth, OmitPerformance: true, Uncached: true,
+		})
+		require.NoError(t, err, label)
+		require.Len(t, board.Entries, 1, label)
+		require.Equal(t, 1, board.Entries[0].Metrics.PricedRequestCount, label)
+		require.Zero(t, board.Entries[0].Metrics.UnpricedRequestCount, label)
+	}
+	checkStats("live")
+	require.NoError(t, biz.ArchiveRequestStatistics(ctx, db, []int{dispatchedReq.ID, rejectedReq.ID}))
+	db.UsageLog.Delete().ExecX(ctx)
+	db.Request.Delete().ExecX(ctx)
+	checkStats("archived")
 }
 
 func TestBudgetPipelineUnlimitedKeyStillRecordsUsage(t *testing.T) {
@@ -538,5 +583,70 @@ func TestContinuationPreflightReleasesBilling(t *testing.T) {
 		require.Nil(t, db.Request.GetX(ctx, req.ID).BillingGroupRef)
 		require.False(t, db.RequestExecution.GetX(ctx, execution.ID).BillingDispatched)
 		require.Equal(t, budgetcharge.StatusReleased, db.BudgetCharge.Query().Where(budgetcharge.ExecutionIDEQ(execution.ID)).OnlyX(ctx).Status)
+	}
+}
+
+func TestHTTPPreConnectFailureRetractsBillingDispatch(t *testing.T) {
+	closedListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	closedAddr := closedListener.Addr().String()
+	require.NoError(t, closedListener.Close())
+
+	redirectServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://"+closedAddr+"/target", http.StatusTemporaryRedirect)
+	}))
+	defer redirectServer.Close()
+
+	rejectServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"bad request"}`, http.StatusBadRequest)
+	}))
+	defer rejectServer.Close()
+
+	httpClient := httpclient.NewHttpClient()
+
+	for _, tc := range []struct {
+		name           string
+		url            string
+		requestType    string
+		stream         bool
+		held           bool
+		wantDispatched bool
+		wantCharge     budgetcharge.Status
+		wantCanRetry   bool
+	}{
+		{name: "non_stream_held_preconnect_fail", url: "http://" + closedAddr + "/v1/chat", stream: false, held: true, wantDispatched: false, wantCharge: budgetcharge.StatusReleased, wantCanRetry: true},
+		{name: "stream_held_preconnect_fail", url: "http://" + closedAddr + "/v1/chat", stream: true, held: true, wantDispatched: false, wantCharge: budgetcharge.StatusReleased, wantCanRetry: true},
+		{name: "non_stream_unheld_preconnect_fail", url: "http://" + closedAddr + "/v1/chat", stream: false, held: false, wantDispatched: false, wantCanRetry: true},
+		{name: "redirect_then_preconnect_fail_stays_dispatched", url: redirectServer.URL + "/v1/chat", stream: false, held: true, wantDispatched: true, wantCharge: budgetcharge.StatusSent, wantCanRetry: false},
+		{name: "video_create_preconnect_fail_stays_dispatched", url: "http://" + closedAddr + "/v1/videos", requestType: string(llm.RequestTypeVideo), stream: false, held: true, wantDispatched: true, wantCharge: budgetcharge.StatusSent, wantCanRetry: true},
+		{name: "upstream_http_400_stays_dispatched", url: rejectServer.URL + "/v1/chat", stream: false, held: true, wantDispatched: true, wantCharge: budgetcharge.StatusReleased, wantCanRetry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, db, ch, _, _, usage, key := setupBudgetRequest(t)
+			req := db.Request.Create().SetProjectID(key.ProjectID).SetAPIKeyID(key.ID).SetModelID("m").SetStatus("processing").SetRequestBody([]byte("{}")).SaveX(ctx)
+			snap := &objects.RequestCostSnapshot{Billing: &objects.ExecutionBilling{}}
+			execution := db.RequestExecution.Create().SetProjectID(key.ProjectID).SetRequestID(req.ID).SetModelID("m").SetChannelID(ch.ID).SetStatus("processing").SetRequestBody([]byte("{}")).SetCostSnapshot(snap).SaveX(ctx)
+			if tc.held {
+				held, err := usage.BudgetService.ReserveAttempt(ctx, key.ProjectID, key.ID, req.ID, execution.ID, 1, nil, snap)
+				require.NoError(t, err)
+				require.True(t, held)
+			}
+			exec := budgetExecutor{Executor: httpClient, request: req, execution: execution, service: usage.BudgetService, held: tc.held}
+			httpReq := &httpclient.Request{Method: http.MethodPost, URL: tc.url, RequestType: tc.requestType, Body: []byte(`{}`)}
+			if tc.stream {
+				_, err = exec.DoStream(ctx, httpReq)
+			} else {
+				_, err = exec.Do(ctx, httpReq)
+			}
+			require.Error(t, err)
+			require.Equal(t, tc.wantCanRetry, canRetryBillingDispatch(httpReq, err))
+			savedReq := db.Request.GetX(ctx, req.ID)
+			require.NotNil(t, savedReq.BillingDispatched)
+			require.Equal(t, tc.wantDispatched, *savedReq.BillingDispatched)
+			require.Equal(t, tc.wantDispatched, db.RequestExecution.GetX(ctx, execution.ID).BillingDispatched)
+			if tc.held {
+				require.Equal(t, tc.wantCharge, db.BudgetCharge.Query().Where(budgetcharge.ExecutionIDEQ(execution.ID)).OnlyX(ctx).Status)
+			}
+		})
 	}
 }

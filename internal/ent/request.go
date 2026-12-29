@@ -38,6 +38,8 @@ type Request struct {
 	UserID *int `json:"user_id,omitempty"`
 	// BillingGroupRef holds the value of the "billing_group_ref" field.
 	BillingGroupRef *int `json:"billing_group_ref,omitempty"`
+	// BillingDispatched holds the value of the "billing_dispatched" field.
+	BillingDispatched *bool `json:"billing_dispatched,omitempty"`
 	// Project ID, default to 1 for backward compatibility
 	ProjectID int `json:"project_id,omitempty"`
 	// Trace ID that this request belongs to
@@ -216,7 +218,7 @@ func (*Request) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case request.FieldRequestHeaders, request.FieldRequestBody, request.FieldResponseHeaders, request.FieldResponseBody, request.FieldResponseChunks, request.FieldRoutingDecision, request.FieldFailure, request.FieldStreamTiming:
 			values[i] = new([]byte)
-		case request.FieldStream, request.FieldContentSaved:
+		case request.FieldBillingDispatched, request.FieldStream, request.FieldContentSaved:
 			values[i] = new(sql.NullBool)
 		case request.FieldID, request.FieldAPIKeyID, request.FieldUserID, request.FieldBillingGroupRef, request.FieldProjectID, request.FieldTraceID, request.FieldRoutingThreadID, request.FieldDataStorageID, request.FieldChannelID, request.FieldResultExecutionID, request.FieldClientStatusCode, request.FieldMetricsLatencyMs, request.FieldMetricsFirstTokenLatencyMs, request.FieldMetricsReasoningDurationMs, request.FieldContentStorageID:
 			values[i] = new(sql.NullInt64)
@@ -290,6 +292,13 @@ func (_m *Request) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.BillingGroupRef = new(int)
 				*_m.BillingGroupRef = int(value.Int64)
+			}
+		case request.FieldBillingDispatched:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field billing_dispatched", values[i])
+			} else if value.Valid {
+				_m.BillingDispatched = new(bool)
+				*_m.BillingDispatched = value.Bool
 			}
 		case request.FieldProjectID:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -612,6 +621,11 @@ func (_m *Request) String() string {
 	builder.WriteString(", ")
 	if v := _m.BillingGroupRef; v != nil {
 		builder.WriteString("billing_group_ref=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	if v := _m.BillingDispatched; v != nil {
+		builder.WriteString("billing_dispatched=")
 		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
 	builder.WriteString(", ")

@@ -42,6 +42,9 @@ func (UsageArchive) Fields() []ent.Field {
 		field.Float("cache_creation_cost").Default(0),
 		field.Float("first_token_sum").Default(0),
 		field.Float("speed_sum").Default(0),
+		// 归档请求级三态计价标记（与 billing_version 共同判定）：
+		// true 表示完整计价；false 表示存在缺价账单或已派发/未知无账单；
+		// NULL 在 billing_version >= 2 表示确证免计费（fail-open），在 billing_version = 0 表示旧归档未知（fail-closed）。
 		field.Bool("pricing_complete").Optional().Nillable(),
 		field.Int("speed_version").Default(0),
 		field.Int("billing_version").Default(0),
