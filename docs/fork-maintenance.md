@@ -1,5 +1,11 @@
 # Fork 维护台账
 
+## 分组报销展示与严谨未计价账务口径（未发布）
+
+- 请求级派发证据与统计失效：在 `requests` 新增可空三态字段 `billing_dispatched`（`true` 已派发、`false` 确证未派发、`NULL` 历史/未知保守留待核验），经 `BudgetService.UpdateDispatch`、`budgetExecutor`（含防重定向重置的普通 HTTP 首次建连前失败与视频防重放边界）、`RequestService.MarkRequestUndispatched` 与 `RecoverAttempt`（仅唯一 `StatusPrepared` 执行）写入，并纳入 `consumptionStatisticFields["Request"]` 与在线请求备份/恢复。
+- 严谨未计价与归档口径：统计与归档（`billing_version = 2`，免计费归档 `pricing_complete = NULL`，共享 `archivedRequestPriced` / `archivedRequestNonBillable`）排除 `billing_dispatched = FALSE` 的失败/取消请求及无账单 `openai/alpha_search` 对未计价请求数的误报，且不计入完整计价请求数；已派发无账单（含竞速全失败）与历史 `NULL` / `v1` 旧归档继续保留待核验。渠道维度快照升至版本 7 并退场过时的 `fork.31` 渠道快升路径（删除 `consumption_channel_upgrade.go` 与 `deletedChannelsOnly`）。
+- 宿主与插件双向契约：分组月度摘要与月榜透传 `priced`（`pricedRequestCount`），配合 `syh1906.group-reimbursement` 0.3.0 在存在未计价请求但已有完整计价请求或舍入后已有非零费用时正常展示金额并保留「待核验」，同时兼容旧宿主与旧插件。同步上游时核对[派发测试](../internal/server/orchestrator/budget_test.go)、[统计三态与失效测试](../internal/server/biz/consumption_pricing_test.go)、[备份恢复测试](../internal/server/backup/restore_test.go)及[插件报表测试](../internal/server/plugin/group_report_test.go)。升级由 Ent 自动加可空列，无新 data migration。
+
 ## 密钥归属权限对齐、批量管理行级事务隔离与错误契约收敛（未发布）
 
 - 个人密钥管理与预算权限：`DeleteAPIKeys`、`ApplyKeyManagement`、`PreviewKeyManagement` 及单钥 `SaveBudget`／`ResetBudget`／`PreviewBudgetReset` 均按主库权威用户校验创建者本人或系统 Owner（不信任缓存旧 `isOwner`），同步在 OIDC `syncUserInfo` 提交后失效 `UserCache`；`noauth` 密钥在逐钥写、预算、模板加载与渠道倍率全线禁写。核对[删除测试](../internal/server/biz/api_key_delete_test.go)与[双向旧缓存测试](../internal/server/biz/api_key_management_test.go)。
