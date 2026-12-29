@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { graphqlRequest } from '@/gql/graphql';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import { useErrorHandler } from '@/hooks/use-error-handler';
 
 export const channelRoutingSummarySchema = z.object({
   id: z.string(),
@@ -26,7 +25,6 @@ export type ChannelPrioritiesInput = { globalPriority: number | null; tagPriorit
 export function useUpdateChannelPriorities() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
   return useMutation({
     mutationFn: (variables: { channelId: string; input: ChannelPrioritiesInput }) =>
       graphqlRequest(
@@ -44,7 +42,6 @@ export function useUpdateChannelPriorities() {
       ]);
       toast.success(t('channels.routing.saved'));
     },
-    onError: (error) => handleError(error, t('channels.routing.saveFailed')),
   });
 }
 
@@ -69,7 +66,6 @@ export function useChannelRoutingSummaries(enabled: boolean) {
 export function useUpdateChannelTagPriorities() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
   return useMutation({
     mutationFn: (variables: { tag: string; input: ChannelTagPriorityUpdate[] }) =>
       graphqlRequest(
@@ -88,14 +84,12 @@ export function useUpdateChannelTagPriorities() {
       variables.input.forEach(({ channelId }) => queryClient.invalidateQueries({ queryKey: ['channel', channelId] }));
       toast.success(t('channels.routing.saved'));
     },
-    onError: (error) => handleError(error, t('channels.routing.saveFailed')),
   });
 }
 
 export function useUpdateChannelCostMultiplier() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
   return useMutation({
     mutationFn: (variables: { channelId: string; multiplier: string }) =>
       graphqlRequest(
@@ -113,6 +107,5 @@ export function useUpdateChannelCostMultiplier() {
       queryClient.invalidateQueries({ queryKey: ['channelModelPrices'] });
       toast.success(t('channels.routing.saved'));
     },
-    onError: (error) => handleError(error, t('channels.routing.saveFailed')),
   });
 }

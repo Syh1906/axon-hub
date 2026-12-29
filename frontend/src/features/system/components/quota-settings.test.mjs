@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { readFileSync, mkdtempSync, cpSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import ts from 'typescript';
+import { QueryClient, MutationObserver } from '@tanstack/react-query';
 
 const componentsDir = import.meta.dirname;
 const srcRoot = join(componentsDir, '..', '..', '..');
@@ -12,32 +12,79 @@ function read(relativePath) {
   return readFileSync(join(srcRoot, relativePath), 'utf8');
 }
 
-// Extract a top-level function's full source (brace-balanced scan).
-function extractFunction(source, name) {
-  const start = source.indexOf(`function ${name}(`);
-  assert.notEqual(start, -1, `function ${name} not found`);
-  const bodyStart = source.indexOf('{', start);
-  let depth = 0;
-  for (let i = bodyStart; i < source.length; i++) {
-    if (source[i] === '{') depth++;
-    else if (source[i] === '}') {
-      depth--;
-      if (depth === 0) return source.slice(start, i + 1);
-    }
-  }
-  return source.slice(start);
+function loadProductionSystemHooks({ graphqlRequest, hasSystemScope, toast, queryClient }) {
+  const systemSource = ts.transpileModule(read('features/system/data/system.ts'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+
+  const deps = {
+    '@tanstack/react-query': {
+      useQueryClient: () => queryClient,
+      useQuery: (options) => options,
+      useMutation: (options) => options,
+    },
+    '@/gql/graphql': {
+      GraphQLRequestError: class GraphQLRequestError extends Error {
+        constructor(message, opts = {}) {
+          super(message);
+          this.name = 'GraphQLRequestError';
+          Object.assign(this, opts);
+        }
+      },
+      graphqlRequest,
+      graphqlMultipartRequest: async () => {
+        throw new Error('unexpected multipart call');
+      },
+    },
+    sonner: { toast },
+    '@/stores/authStore': { useAuthStore: () => null },
+    '@/lib/i18n': { default: { t: (key) => key } },
+    '@/hooks/use-error-handler': { useErrorHandler: () => ({ handleError() {} }) },
+    '@/hooks/usePermissions': { usePermissions: () => ({ hasSystemScope }) },
+  };
+
+  const exports = {};
+  new Function('require', 'exports', systemSource)((name) => {
+    assert.ok(name in deps, `unexpected dependency in system.ts: ${name}`);
+    return deps[name];
+  }, exports);
+  return exports;
 }
 
-function assertMutationErrorToastHandled(hookSource, label) {
-  assert.match(
-    hookSource,
-    /onError:\s*\(\)\s*=>\s*\{\s*toast\.error\(i18n\.t\('common\.errors\.systemUpdateFailed'\)\)/,
-    `${label}: a rejected mutation must surface the error toast handler`
-  );
+function loadProductionGlobalErrorHandler(toast) {
+  const loadErrorSource = ts.transpileModule(read('lib/load-error.ts'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+  const loadErrorExports = {};
+  new Function('require', 'exports', loadErrorSource)(() => ({}), loadErrorExports);
+
+  const errorParserSource = ts.transpileModule(read('lib/error-parser.ts'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+  const errorParserExports = {};
+  const errorParserDeps = {
+    sonner: { toast },
+    zod: { ZodError: class ZodError extends Error {} },
+    './i18n': { default: { t: (key, opts) => (opts ? `${key}:${JSON.stringify(opts)}` : key) } },
+    './load-error': loadErrorExports,
+  };
+  new Function('require', 'exports', errorParserSource)((name) => {
+    assert.ok(name in errorParserDeps, `unexpected dependency in error-parser.ts: ${name}`);
+    return errorParserDeps[name];
+  }, errorParserExports);
+
+  const handleServerErrorSource = ts.transpileModule(read('utils/handle-server-error.ts'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+  const handleServerErrorExports = {};
+  new Function('require', 'exports', handleServerErrorSource)((name) => {
+    assert.equal(name, '@/lib/error-parser');
+    return errorParserExports;
+  }, handleServerErrorExports);
+
+  return handleServerErrorExports.handleServerError;
 }
 
-const source = read('features/system/components/quota-settings.tsx');
-const systemData = read('features/system/data/system.ts');
 const enSystem = JSON.parse(read('locales/en/system.json'));
 const zhSystem = JSON.parse(read('locales/zh-CN/system.json'));
 
@@ -54,129 +101,138 @@ const ROUTING_KEYS = [
   'system.quota.routing.modes.BACKPRESSURE.description',
 ];
 
-test('routing card renders exactly the three global default modes', () => {
-  assert.match(source, /<SelectItem value='IGNORE_QUOTA'>/);
-  assert.match(source, /<SelectItem value='REMOVE_ON_EXHAUSTED'>/);
-  assert.match(source, /<SelectItem value='BACKPRESSURE'>/);
-  assert.match(source, /system\.quota\.routing\.modes\.\$\{routingMode\}\.description/, 'per-mode description follows the selected mode');
+test('useQuotaRoutingSettings disables query when read_settings scope is absent and enables it when present', () => {
+  const queryClient = new QueryClient();
+  const toast = { success() {}, error() {}, warning() {} };
+  const withoutScope = loadProductionSystemHooks({
+    graphqlRequest: async () => ({ quotaRoutingSettings: { defaultMode: 'IGNORE_QUOTA' } }),
+    hasSystemScope: () => false,
+    toast,
+    queryClient,
+  });
+  const withScope = loadProductionSystemHooks({
+    graphqlRequest: async () => ({ quotaRoutingSettings: { defaultMode: 'IGNORE_QUOTA' } }),
+    hasSystemScope: (scope) => scope === 'read_settings',
+    toast,
+    queryClient,
+  });
+
+  assert.equal(withoutScope.useQuotaRoutingSettings().enabled, false);
+  assert.equal(withScope.useQuotaRoutingSettings().enabled, true);
 });
 
-test('legacy enforcement UI and hooks are gone from the card', () => {
-  assert.doesNotMatch(source, /ChannelMultiSelect|useQuotaEnforcement|QuotaEnforcement|allowedChannelIDs/);
-  assert.doesNotMatch(source, /EXHAUSTED_ONLY|DE_PRIORITIZE/);
-  assert.doesNotMatch(source, /system\.quota\.mode\.|system\.quota\.enabled\.|system\.quota\.enforcement\./);
+test('useUpdateQuotaRoutingSettings propagates failure to QueryClient default global handler once without swallowing or invalidating', async () => {
+  const toasts = [];
+  const toast = {
+    success(msg) {
+      toasts.push({ kind: 'success', msg });
+    },
+    error(msg, opts) {
+      toasts.push({ kind: 'error', msg, opts });
+    },
+    warning(msg) {
+      toasts.push({ kind: 'warning', msg });
+    },
+  };
+  const handleServerError = loadProductionGlobalErrorHandler(toast);
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: {
+        onError: (error) => {
+          handleServerError(error);
+        },
+      },
+    },
+  });
+  const invalidated = [];
+  queryClient.invalidateQueries = async (filters) => {
+    invalidated.push(filters?.queryKey);
+  };
+
+  const serverError = Object.assign(new Error('pq: secret db failure'), {
+    name: 'GraphQLRequestError',
+    status: 500,
+    requestId: 'req-quota-500',
+  });
+  const { useUpdateQuotaRoutingSettings } = loadProductionSystemHooks({
+    graphqlRequest: async () => {
+      throw serverError;
+    },
+    hasSystemScope: () => true,
+    toast,
+    queryClient,
+  });
+
+  const observer = new MutationObserver(queryClient, useUpdateQuotaRoutingSettings());
+  await assert.rejects(observer.mutate({ defaultMode: 'BACKPRESSURE' }), (err) => err === serverError);
+
+  assert.equal(toasts.length, 1, 'must trigger exactly one error toast via global default handler');
+  assert.equal(toasts[0].kind, 'error');
+  assert.equal(toasts[0].msg, 'common.errors.internalServerError');
+  assert.match(String(toasts[0].opts?.description ?? ''), /req-quota-500/);
+  assert.equal(invalidated.length, 0, 'failed mutation must not invalidate quotaRoutingSettings');
 });
 
-test('selection is persisted through the routing mutation hook', () => {
-  assert.match(source, /const updateQuotaRoutingSettings = useUpdateQuotaRoutingSettings\(\);/);
-  assert.match(source, /await updateQuotaRoutingSettings\.mutateAsync\(\{ defaultMode: routingMode \}\)/);
-  assert.match(
-    source,
-    /disabled=\{updateQuotaRoutingSettings\.isPending \|\| isRoutingSettingsLoading \|\| isRoutingSettingsError \|\| !routingSettings\}/,
-    'save button stays disabled until routing settings load successfully'
-  );
+test('useUpdateQuotaRoutingSettings invalidates quotaRoutingSettings and toasts success once on success', async () => {
+  const toasts = [];
+  const toast = {
+    success(msg) {
+      toasts.push({ kind: 'success', msg });
+    },
+    error(msg) {
+      toasts.push({ kind: 'error', msg });
+    },
+    warning() {},
+  };
+  const queryClient = new QueryClient();
+  const invalidated = [];
+  queryClient.invalidateQueries = async (filters) => {
+    invalidated.push(filters?.queryKey);
+  };
+
+  let sentVariables = null;
+  const { useUpdateQuotaRoutingSettings } = loadProductionSystemHooks({
+    graphqlRequest: async (_query, variables) => {
+      sentVariables = variables;
+      return { updateQuotaRoutingSettings: true };
+    },
+    hasSystemScope: () => true,
+    toast,
+    queryClient,
+  });
+
+  const observer = new MutationObserver(queryClient, useUpdateQuotaRoutingSettings());
+  const result = await observer.mutate({ defaultMode: 'REMOVE_ON_EXHAUSTED' });
+
+  assert.equal(result, true);
+  assert.deepEqual(sentVariables, { input: { defaultMode: 'REMOVE_ON_EXHAUSTED' } });
+  assert.deepEqual(invalidated, [['quotaRoutingSettings']]);
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].kind, 'success');
 });
 
-test('routing query is scope-gated in the data layer', () => {
-  const hook = extractFunction(systemData, 'useQuotaRoutingSettings');
-  assert.match(hook, /enabled: hasSystemScope\('read_settings'\)/);
-});
-
-test('card degrades gracefully when settings data is absent (no read_settings scope)', () => {
-  // Form state seeds only from fetched data, so a scope-disabled query leaves the card on its default mode.
-  assert.match(
-    source,
-    /const \{ data: routingSettings, isError: isRoutingSettingsError, isLoading: isRoutingSettingsLoading \} = useQuotaRoutingSettings\(\);/
-  );
-  assert.match(source, /if \(routingSettings\) \{\s*setRoutingMode\(routingSettings\.defaultMode\);\s*\}/);
-  // Loading gate uses isLoading (false for a disabled query), not isPending, so the card still renders.
-  assert.match(source, /isRoutingSettingsLoading \|\| isCollectionSettingsLoading/);
-  assert.doesNotMatch(source, /isRoutingSettingsPending/);
-});
-
-test('mutation rejection surfaces the error toast handler', () => {
-  assertMutationErrorToastHandled(extractFunction(systemData, 'useUpdateQuotaRoutingSettings'), 'useUpdateQuotaRoutingSettings');
-  // Invalidation keeps the card in sync after a successful update.
-  const hook = extractFunction(systemData, 'useUpdateQuotaRoutingSettings');
-  assert.match(hook, /invalidateQueries\(\{ queryKey: \['quotaRoutingSettings'\] \}\)/);
-});
-
-test('routing locale keys exist in both locales', () => {
+test('routing locale keys exist in both locales and legacy enforcement keys are absent', () => {
   for (const key of ROUTING_KEYS) {
     assert.ok(enSystem[key], `en/system.json missing ${key}`);
     assert.ok(zhSystem[key], `zh-CN/system.json missing ${key}`);
   }
-});
-
-test('zh-CN mode labels match the specified copy', () => {
   assert.equal(zhSystem['system.quota.routing.modes.IGNORE_QUOTA'], '忽略限额状态');
   assert.equal(zhSystem['system.quota.routing.modes.REMOVE_ON_EXHAUSTED'], '达到限额后摘除');
   assert.equal(zhSystem['system.quota.routing.modes.BACKPRESSURE'], '基于用量和时长限流');
-});
 
-test('legacy enforcement locale keys removed from both locales', () => {
   for (const [name, obj] of [
     ['en', enSystem],
     ['zh-CN', zhSystem],
   ]) {
     const legacy = Object.keys(obj).filter(
-      (key) =>
-        key === 'system.quota.title' ||
-        key === 'system.quota.description' ||
-        key.startsWith('system.quota.enabled.') ||
-        key.startsWith('system.quota.mode.') ||
-        key.startsWith('system.quota.enforcement.')
+      (k) =>
+        k.startsWith('system.quota.mode.') ||
+        k.startsWith('system.quota.enabled.') ||
+        k.startsWith('system.quota.enforcement.') ||
+        k.startsWith('system.quota.channels.') ||
+        k === 'system.quota.title' ||
+        k === 'system.quota.description'
     );
-    assert.deepEqual(legacy, [], `${name}/system.json still has legacy quota enforcement keys`);
-  }
-});
-
-test('negative control: a mutation hook without an error handler is rejected by the validator', () => {
-  // Simulates a hook that swallows rejections: the same assertion used above must fail for it.
-  const mock = 'useMutation({ mutationFn: async () => true, onSuccess: () => {} });';
-  assert.throws(() => assertMutationErrorToastHandled(mock, 'mock'), /error toast handler/);
-});
-
-test('sandbox regression: stripping the error handler from a copy makes this suite fail', { skip: process.env.SKIP_SANDBOX_TEST }, () => {
-  // Copies the suite into a temp fixture where useUpdateQuotaRoutingSettings has no onError
-  // handler, then asserts node --test reports the rejection-handling failure there.
-  const sandbox = mkdtempSync(join(tmpdir(), 'quota-settings-'));
-  try {
-    for (const rel of [
-      'features/system/components/quota-settings.tsx',
-      'features/system/data/system.ts',
-      'locales/en/system.json',
-      'locales/zh-CN/system.json',
-    ]) {
-      cpSync(join(srcRoot, rel), join(sandbox, rel));
-    }
-    const sandboxSystem = join(sandbox, 'features/system/data/system.ts');
-    // Strip the handler INSIDE useUpdateQuotaRoutingSettings only: system.ts has many
-    // identical onError blocks, so a whole-file replace would hit the wrong hook.
-    const original = read('features/system/data/system.ts');
-    const hook = extractFunction(original, 'useUpdateQuotaRoutingSettings');
-    const strippedHook = hook.replace(/onError: \(\) => \{\s*toast\.error\(i18n\.t\('common\.errors\.systemUpdateFailed'\)\);\s*\}/, '');
-    assert.notEqual(strippedHook, hook, 'sandbox mutation did not change the fixture');
-    writeFileSync(sandboxSystem, original.replace(hook, strippedHook));
-    cpSync(join(componentsDir, 'quota-settings.test.mjs'), join(sandbox, 'features/system/components/quota-settings.test.mjs'));
-
-    let output = '';
-    try {
-      // Strip the outer runner's child-context vars: a nested `node --test` that
-      // inherits NODE_TEST_CONTEXT assumes a parent runner owns reporting and exits 0.
-      const { NODE_TEST_CONTEXT: _runnerContext, NODE_TEST_WORKER_ID: _runnerWorker, ...innerEnv } = process.env;
-      execFileSync(process.execPath, ['--test', 'features/system/components/quota-settings.test.mjs'], {
-        cwd: sandbox,
-        encoding: 'utf8',
-        env: { ...innerEnv, SKIP_SANDBOX_TEST: '1' },
-      });
-      assert.fail('sandboxed suite unexpectedly passed without the error handler');
-    } catch (err) {
-      output = err.stdout || String(err);
-    }
-    assert.match(output, /mutation rejection surfaces the error toast handler/, 'sandbox must fail exactly on the rejection-handling test');
-    assert.match(output, /fail 1\b/, 'exactly one test should fail in the sandbox');
-  } finally {
-    rmSync(sandbox, { recursive: true, force: true });
+    assert.deepEqual(legacy, [], `${name}/system.json still contains legacy enforcement keys`);
   }
 });

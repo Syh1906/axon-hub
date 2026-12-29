@@ -84,8 +84,12 @@ test('managementError maps Plan 1A, noauth, budget, CIDR, template, and interpol
   assert.equal(managementError('budget settings changed; reload before saving'), 'kg.error.stale');
   assert.equal(managementError('operation row already committed with different input'), 'kg.error.operationConflict');
   assert.equal(managementError('only project owner or admin can create user API keys'), 'kg.error.userKeyAdminOnly');
+  assert.equal(managementError('permission denied: project API keys require project admin permissions'), 'kg.error.userKeyAdminOnly');
   assert.equal(managementError('insufficient permissions to grant requested scopes'), 'kg.error.scopesInsufficient');
+  assert.equal(managementError('insufficient permissions to grant the requested API key scopes'), 'kg.error.scopesInsufficient');
   assert.equal(managementError('template does not belong to current project'), 'kg.error.templateInvalid');
+  assert.equal(managementError('template and API key must belong to the same project'), 'kg.error.templateInvalid');
+  assert.equal(managementError('template has no profile'), 'kg.error.templateInvalid');
   assert.equal(managementError('invalid CIDR entry: 999.1.1.1'), 'kg.error.invalidIP');
   assert.equal(managementError('duplicate key name in group: alpha-key'), 'kg.error.duplicateKey:{"name":"alpha-key"}');
   assert.equal(

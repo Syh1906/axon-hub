@@ -136,6 +136,14 @@ async function performGraphQLRequest<T>(
     throw new GraphQLRequestError('Network error', { status: undefined, isAuthError: false });
   }
 
+  return parseGraphQLHttpResponse<T>(response, token, diagnostics);
+}
+
+async function parseGraphQLHttpResponse<T>(
+  response: Response,
+  token: string | null,
+  diagnostics: ReadDiagnostics
+): Promise<T> {
   const requestId = response.headers.get('AH-Request-Id') ?? undefined;
   diagnostics.requestId = requestId;
   diagnostics.responseReceived = true;
@@ -147,9 +155,9 @@ async function performGraphQLRequest<T>(
   }
 
   // Handle permission denial — do NOT clear token or redirect.
-  // Parse JSON body when available so trusted GraphQL or middleware 403 errors
-  // retain their message and extensions, while unknown proxy/WAF 403 pages or
-  // malformed JSON stay without extensions so destructive dialogs fail conservatively.
+  // Preserve explicit GraphQL extensions.code or trusted middleware { error: { message } },
+  // while leaving codeless GraphQL 403s, proxy/WAF HTML pages, and malformed JSON without
+  // fabricated codes so destructive dialogs stay conservative.
   if (response.status === 403) {
     const forbiddenContentType = response.headers.get('content-type') ?? '';
     if (forbiddenContentType.includes('application/json')) {
@@ -168,15 +176,11 @@ async function performGraphQLRequest<T>(
                 typeof rawExt === 'object' && rawExt !== null && !Array.isArray(rawExt)
                   ? (rawExt as Record<string, unknown>)
                   : undefined;
-              const normalizedCode =
-                typeof extRecord?.code === 'string' && extRecord.code.trim().length > 0
-                  ? extRecord.code
-                  : 'FORBIDDEN';
-              const extensions = extRecord ? { ...extRecord, code: normalizedCode } : { code: 'FORBIDDEN' };
+              const hasValidCode = typeof extRecord?.code === 'string' && extRecord.code.trim().length > 0;
               throw new GraphQLRequestError(rawMessage, {
                 status: 403,
                 isAuthError: false,
-                extensions,
+                extensions: hasValidCode ? extRecord : undefined,
                 requestId,
               });
             }
@@ -192,6 +196,9 @@ async function performGraphQLRequest<T>(
         }
       } catch (parseErr) {
         if (parseErr instanceof GraphQLRequestError) {
+          throw parseErr;
+        }
+        if (parseErr instanceof DOMException && parseErr.name === 'AbortError') {
           throw parseErr;
         }
       }
@@ -211,7 +218,10 @@ async function performGraphQLRequest<T>(
   let result: { data: T; errors?: Array<{ message?: string; extensions?: Record<string, unknown> }> };
   try {
     result = await response.json();
-  } catch (_error) {
+  } catch (parseErr) {
+    if (parseErr instanceof DOMException && parseErr.name === 'AbortError') {
+      throw parseErr;
+    }
     throw new GraphQLRequestError('Failed to parse server response as JSON', {
       status: response.status,
       requestId,
@@ -226,10 +236,10 @@ async function performGraphQLRequest<T>(
     });
   }
 
-  if (result.errors) {
+  if (Array.isArray(result.errors) && result.errors.length > 0) {
     const firstError = result.errors[0];
 
-    // Check for authentication errors
+    // Check for authentication errors across the full errors array
     const authError = result.errors.find(isUnauthorizedGraphQLError);
 
     if (authError) {
@@ -245,6 +255,77 @@ async function performGraphQLRequest<T>(
   }
 
   return result.data;
+}
+
+export async function graphqlMultipartRequest<T>(
+  query: string,
+  variables: Record<string, any>,
+  files: Record<string, File>,
+  customHeaders?: Record<string, string>,
+  init?: { signal?: AbortSignal }
+): Promise<T> {
+  const startedAt = performance.now();
+  const diagnostics: ReadDiagnostics = {
+    traceId: createTraceId(),
+    operationName: extractOperationName(query),
+    operationType: 'other',
+    responseReceived: false,
+    elapsedMs: 0,
+  };
+  try {
+    const formData = new FormData();
+    const map: Record<string, string[]> = {};
+    const entries = Object.entries(files);
+    entries.forEach(([path], index) => {
+      map[String(index)] = [path];
+    });
+    formData.append(
+      'operations',
+      JSON.stringify({
+        query,
+        variables,
+        operationName: diagnostics.operationName,
+      })
+    );
+    formData.append('map', JSON.stringify(map));
+    entries.forEach(([, file], index) => {
+      formData.append(String(index), file);
+    });
+
+    const token = await ensureFreshAccessToken();
+    const headers: Record<string, string> = {
+      'AH-Trace-Id': diagnostics.traceId,
+    };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    if (customHeaders) {
+      Object.assign(headers, customHeaders);
+    }
+    diagnostics.traceId = new Headers(headers).get('AH-Trace-Id') ?? diagnostics.traceId;
+
+    let response: Response;
+    try {
+      response = await fetch(GRAPHQL_ENDPOINT, {
+        method: 'POST',
+        headers,
+        signal: init?.signal,
+        body: formData,
+      });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        throw error;
+      }
+      throw new GraphQLRequestError('Network error', { status: undefined, isAuthError: false });
+    }
+
+    return await parseGraphQLHttpResponse<T>(response, token, diagnostics);
+  } catch (error) {
+    if (error instanceof GraphQLRequestError) error.diagnostics = diagnostics;
+    throw error;
+  } finally {
+    diagnostics.elapsedMs = Math.round(performance.now() - startedAt);
+  }
 }
 
 export async function graphqlRequest<T>(

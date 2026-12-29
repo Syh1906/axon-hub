@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useQueryClient, useQueries } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { formatInlineError } from '@/lib/error-parser';
 import { extractNumberIDAsNumber } from '@/lib/utils';
 import { useDebounce } from '@/hooks/use-debounce';
 import { Button } from '@/components/ui/button';
@@ -129,7 +130,7 @@ export function ModelsBulkAssociationDialog() {
         await appendModelAssociations(row.model.id, row.candidates);
         setResults((previous) => ({ ...previous, [row.model.id]: 'success' }));
       } catch (error) {
-        setResults((previous) => ({ ...previous, [row.model.id]: error instanceof Error ? error.message : label('failed') }));
+        setResults((previous) => ({ ...previous, [row.model.id]: formatInlineError(error, 'models.bulk.failed') || label('failed') }));
       }
     }
     await client.invalidateQueries({ queryKey: ['models'] });
@@ -285,9 +286,7 @@ export function ModelsBulkAssociationDialog() {
                             (row.checking
                               ? label('checking')
                               : row.error
-                                ? row.error instanceof Error
-                                  ? row.error.message
-                                  : label('previewFailed')
+                                ? formatInlineError(row.error, 'models.bulk.previewFailed') || label('previewFailed')
                                 : row.candidates.length
                                   ? t('models.bulk.newCount', { count: row.candidates.length })
                                   : row.duplicates

@@ -3,6 +3,7 @@ import { AlertCircle, CheckCircle2, Copy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { copyTextToClipboard } from '@/lib/clipboard';
+import { formatInlineError } from '@/lib/error-parser';
 import { extractNumberID } from '@/lib/utils';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -162,7 +163,7 @@ export function RequestDiagnostics({
           <AlertCircle />
           <AlertTitle>{t('requests.diagnostics.loadFailed')}</AlertTitle>
           <AlertDescription>
-            {failedQuery.error.message}
+            {formatInlineError(failedQuery.error, 'requests.diagnostics.loadFailed') || t('requests.diagnostics.loadFailed')}
             <Button variant='outline' size='sm' onClick={() => void failedQuery.refetch()}>
               {t('requests.diagnostics.retry')}
             </Button>

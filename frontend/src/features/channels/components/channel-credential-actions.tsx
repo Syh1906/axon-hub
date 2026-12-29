@@ -3,6 +3,7 @@ import { Copy, Eye, EyeOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { copyTextToClipboard } from '@/lib/clipboard';
+import { formatSafeGraphQLError } from '@/lib/error-parser';
 import { Button } from '@/components/ui/button';
 import { revealChannelCredential } from '../data/channel-accounts';
 
@@ -40,8 +41,11 @@ export function ChannelCredentialActions({
         await copyTextToClipboard(secret);
         toast.success(t('channels.accounts.copied'));
       } else setValue(secret);
-    } catch {
-      if (active.current) toast.error(t('channels.accounts.readFailed'));
+    } catch (error) {
+      if (!active.current) return;
+      const safe = formatSafeGraphQLError(error, { fallbackKey: 'channels.accounts.readFailed' });
+      if (safe.kind === 'canceled' || safe.kind === 'auth') return;
+      toast.error(t('channels.accounts.readFailed'), safe.requestId ? { description: t('common.loadFailure.requestId', { id: safe.requestId }) } : undefined);
     } finally {
       if (active.current) setPending(false);
     }

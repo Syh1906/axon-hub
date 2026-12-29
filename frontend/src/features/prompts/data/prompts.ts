@@ -3,7 +3,6 @@ import { graphqlRequest } from '@/gql/graphql';
 import { useSelectedProjectId } from '@/stores/projectStore';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import { useErrorHandler } from '@/hooks/use-error-handler';
 import { Prompt, PromptConnection, CreatePromptInput, UpdatePromptInput, promptConnectionSchema, promptSchema } from './schema';
 
 const PROMPTS_QUERY = `
@@ -175,7 +174,6 @@ export function useCreatePrompt() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const selectedProjectId = useSelectedProjectId();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: CreatePromptInput) => {
@@ -187,9 +185,6 @@ export function useCreatePrompt() {
       queryClient.invalidateQueries({ queryKey: ['prompts'] });
       toast.success(t('prompts.messages.createSuccess'));
     },
-    onError: (error) => {
-      handleError(error, { context: t('prompts.dialogs.create.title') });
-    },
   });
 }
 
@@ -197,7 +192,6 @@ export function useUpdatePrompt() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const selectedProjectId = useSelectedProjectId();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ id, input }: { id: string; input: UpdatePromptInput }) => {
@@ -208,9 +202,6 @@ export function useUpdatePrompt() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['prompts'] });
       toast.success(t('prompts.messages.updateSuccess'));
-    },
-    onError: (error) => {
-      handleError(error, { context: t('prompts.dialogs.edit.title') });
     },
   });
 }
@@ -229,9 +220,6 @@ export function useDeletePrompt() {
       queryClient.invalidateQueries({ queryKey: ['prompts'] });
       toast.success(t('prompts.messages.deleteSuccess'));
     },
-    onError: () => {
-      toast.error(t('common.errors.internalServerError'));
-    },
   });
 }
 
@@ -248,9 +236,6 @@ export function useUpdatePromptStatus() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['prompts'] });
       toast.success(t('prompts.messages.statusUpdateSuccess'));
-    },
-    onError: () => {
-      toast.error(t('common.errors.internalServerError'));
     },
   });
 }
@@ -270,9 +255,6 @@ export function useBulkDeletePrompts() {
       queryClient.invalidateQueries({ queryKey: ['prompts'] });
       toast.success(t('prompts.messages.bulkDeleteSuccess', { count: variables.length }));
     },
-    onError: () => {
-      toast.error(t('common.errors.internalServerError'));
-    },
   });
 }
 
@@ -291,9 +273,6 @@ export function useBulkDisablePrompts() {
       queryClient.invalidateQueries({ queryKey: ['prompts'] });
       toast.success(t('prompts.messages.bulkDisableSuccess', { count: variables.length }));
     },
-    onError: () => {
-      toast.error(t('common.errors.internalServerError'));
-    },
   });
 }
 
@@ -301,18 +280,12 @@ export function useBulkEnablePrompts() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const selectedProjectId = useSelectedProjectId();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (ids: string[]) => {
-      try {
-        const headers = selectedProjectId ? { 'X-Project-ID': selectedProjectId } : undefined;
-        const data = await graphqlRequest<{ bulkEnablePrompts: boolean }>(BULK_ENABLE_PROMPTS_MUTATION, { ids }, headers);
-        return data.bulkEnablePrompts;
-      } catch (error) {
-        handleError(error, { context: 'Bulk Enable Prompts' });
-        throw error;
-      }
+      const headers = selectedProjectId ? { 'X-Project-ID': selectedProjectId } : undefined;
+      const data = await graphqlRequest<{ bulkEnablePrompts: boolean }>(BULK_ENABLE_PROMPTS_MUTATION, { ids }, headers);
+      return data.bulkEnablePrompts;
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['prompts'] });

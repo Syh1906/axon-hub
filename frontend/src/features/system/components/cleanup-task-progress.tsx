@@ -1,5 +1,6 @@
 import { Loader2, Pause, Play } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { formatInlineError } from '@/lib/error-parser';
 import { useSystemTime } from '@/hooks/use-system-time';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -120,11 +121,19 @@ export function CleanupTaskProgress() {
             </div>
           ))}
         </div>
-        {(pause.isError || query.isError) && (
-          <Alert variant='destructive'>
-            <AlertDescription>{t('system.maintenance.statusError')}</AlertDescription>
-          </Alert>
-        )}
+        {(() => {
+          const alertText = pause.isError
+            ? formatInlineError(pause.error, 'system.maintenance.statusError')
+            : query.isError
+              ? formatInlineError(query.error, 'system.maintenance.statusError')
+              : '';
+          if (!alertText) return null;
+          return (
+            <Alert variant='destructive'>
+              <AlertDescription>{alertText}</AlertDescription>
+            </Alert>
+          );
+        })()}
       </CardContent>
     </Card>
   );

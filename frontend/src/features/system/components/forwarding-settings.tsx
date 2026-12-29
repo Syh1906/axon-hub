@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { formatInlineError } from '@/lib/error-parser';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
@@ -57,7 +58,10 @@ function ResponsesWebSocketCard() {
         {query.isError ? (
           <div role='alert' className='text-destructive flex flex-wrap items-center justify-between gap-2 text-sm'>
             <span className='break-words'>
-              {t(query.isRefetchError ? 'system.responsesWS.refreshFailed' : 'common.errors.loadFailed')}: {query.error.message}
+              {formatInlineError(
+                query.error,
+                query.isRefetchError ? 'system.responsesWS.refreshFailed' : 'common.errors.loadFailed'
+              ) || t(query.isRefetchError ? 'system.responsesWS.refreshFailed' : 'common.errors.loadFailed')}
             </span>
             <Button variant='outline' size='sm' disabled={query.isFetching} onClick={() => void query.refetch()}>
               {t('common.buttons.retry')}

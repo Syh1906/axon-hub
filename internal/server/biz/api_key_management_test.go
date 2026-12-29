@@ -24,10 +24,39 @@ import (
 	"github.com/looplj/axonhub/internal/ent/userproject"
 	"github.com/looplj/axonhub/internal/scopes"
 	"github.com/looplj/axonhub/internal/objects"
+	"sync"
+
 	"github.com/looplj/axonhub/internal/pkg/budget"
+	"github.com/looplj/axonhub/internal/pkg/watcher"
 	"github.com/looplj/axonhub/internal/pkg/xcache"
+	"github.com/looplj/axonhub/internal/pkg/xcache/live"
 	"github.com/looplj/axonhub/internal/pkg/xerrors"
 )
+
+type recordingAPIKeyNotifier struct {
+	watcher.Notifier[live.CacheEvent[string]]
+	mu   sync.Mutex
+	keys []string
+}
+
+func (r *recordingAPIKeyNotifier) Notify(ctx context.Context, ev live.CacheEvent[string]) error {
+	r.mu.Lock()
+	r.keys = append(r.keys, ev.Keys...)
+	r.mu.Unlock()
+	return r.Notifier.Notify(ctx, ev)
+}
+
+func (r *recordingAPIKeyNotifier) countKey(cacheKey string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	count := 0
+	for _, k := range r.keys {
+		if k == cacheKey {
+			count++
+		}
+	}
+	return count
+}
 
 func TestKeyManagementAtomicRowsAndReplay(t *testing.T) {
 	s, db := setupTestAPIKeyService(t, xcache.Config{Mode: xcache.ModeMemory})
@@ -399,7 +428,9 @@ func TestApplyKeyManagement_PostWriteRollbackZeroCacheInvalidation(t *testing.T)
 		SetStatus(apikey.StatusEnabled).
 		SaveX(ctx)
 
-	// Populate cache for both keys so we can observe whether each key was invalidated.
+	// Populate cache for both keys and record cross-instance invalidation broadcasts.
+	notifierSpy := &recordingAPIKeyNotifier{Notifier: f.admin.apiKeyNotifier}
+	f.admin.apiKeyNotifier = notifierSpy
 	f.admin.APIKeyCache.Set(buildAPIKeyCacheKey(goodKey.Key), goodKey)
 	f.admin.APIKeyCache.Set(buildAPIKeyCacheKey(rollbackKey.Key), rollbackKey)
 
@@ -454,12 +485,31 @@ func TestApplyKeyManagement_PostWriteRollbackZeroCacheInvalidation(t *testing.T)
 	require.Equal(t, goodAfter, f.db.APIKey.GetX(ctx, goodKey.ID).Name)
 	require.Equal(t, "rollback-before", f.db.APIKey.GetX(ctx, rollbackKey.ID).Name)
 
-	// Cache invalidation: goodKey invalidated after commit, rollbackKey NOT invalidated.
+	// Cache invalidation & cross-instance notification: goodKey invalidated and broadcast
+	// exactly once (deduplicated); rollbackKey has zero local eviction and zero broadcasts.
 	_, errGood := f.admin.APIKeyCache.Get(ctx, buildAPIKeyCacheKey(goodKey.Key))
 	require.Error(t, errGood, "committed row must invalidate its cached key")
 	cachedRollback, errRollback := f.admin.APIKeyCache.Get(ctx, buildAPIKeyCacheKey(rollbackKey.Key))
 	require.NoError(t, errRollback, "rolled-back row must NOT invalidate its cached key")
 	require.Equal(t, rollbackKey.ID, cachedRollback.ID)
+	require.Equal(t, 1, notifierSpy.countKey(buildAPIKeyCacheKey(goodKey.Key)), "committed row must emit exactly one deduplicated cross-instance notification")
+	require.Equal(t, 0, notifierSpy.countKey(buildAPIKeyCacheKey(rollbackKey.Key)), "rolled-back row must emit zero cross-instance notifications")
+
+	// Idempotent replay of the committed row returns stored receipt without re-executing
+	// UpdateAPIKey (reconciling cache invalidation once in case a prior process died pre-evict).
+	replayUpdates := 0
+	f.db.APIKey.Use(hook.On(func(next ent.Mutator) ent.Mutator {
+		return hook.APIKeyFunc(func(mCtx context.Context, m *ent.APIKeyMutation) (ent.Value, error) {
+			replayUpdates++
+			return next.Mutate(mCtx, m)
+		})
+	}, ent.OpUpdateOne))
+	replayed, err := f.admin.ApplyKeyManagement(ctx, nil, "post-write-rollback", rows[:1])
+	require.NoError(t, err)
+	require.Len(t, replayed, 1)
+	require.True(t, replayed[0].Success)
+	require.Equal(t, 0, replayUpdates, "idempotent replay must not re-run UpdateAPIKey")
+	require.Equal(t, 0, notifierSpy.countKey(buildAPIKeyCacheKey(rollbackKey.Key)), "rolled-back key still has zero broadcasts")
 }
 
 func TestBudgetSaveAndResetRejectDeletedKeyUnderLock(t *testing.T) {

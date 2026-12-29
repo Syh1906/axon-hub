@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { IconBuildingStore, IconPlugConnected, IconRefresh, IconSearch, IconUpload } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
+import { formatInlineError } from '@/lib/error-parser';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Main } from '@/components/layout/main';
 import { PageHeader } from '@/components/layout/page-header';
@@ -140,7 +141,7 @@ export default function PluginsManagement({ tab, onTabChange }: PluginsManagemen
               <PluginEmptyState
                 icon={<IconPlugConnected />}
                 title={t('plugins.loadFailed')}
-                description={pluginsQuery.error instanceof Error ? pluginsQuery.error.message : undefined}
+                description={formatInlineError(pluginsQuery.error, 'plugins.loadFailed') || undefined}
                 action={
                   <Button type='button' variant='outline' size='sm' onClick={() => pluginsQuery.refetch()}>
                     {t('plugins.page.retry')}

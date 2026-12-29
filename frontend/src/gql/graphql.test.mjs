@@ -297,8 +297,14 @@ test('HTTP 403 non-JSON proxy/WAF page stays without extensions so destructive d
   });
 });
 
-test('HTTP 403 malformed JSON errors array stays untrusted without fabricated FORBIDDEN code', async (t) => {
-  for (const payload of [{ errors: ['bad'] }, { errors: [null] }, { errors: [{ message: '   ' }] }]) {
+test('HTTP 403 malformed or codeless GraphQL JSON errors stay untrusted without fabricated FORBIDDEN code', async (t) => {
+  for (const payload of [
+    { errors: ['bad'] },
+    { errors: [null] },
+    { errors: [{ message: '   ' }] },
+    { errors: [{ message: 'denied without code' }] },
+    { errors: [{ message: 'denied with non-string code', extensions: { code: 403 } }] },
+  ]) {
     t.mock.method(globalThis, 'fetch', async () =>
       Response.json(payload, { status: 403, headers: { 'AH-Request-Id': 'ar-403-malformed' } })
     );
@@ -309,6 +315,123 @@ test('HTTP 403 malformed JSON errors array stays untrusted without fabricated FO
       return true;
     });
   }
+});
+
+test('graphqlMultipartRequest enforces HTTP status precedence, traceId, AbortError, and multi-error auth detection', async (t) => {
+  const statefulSource = ts
+    .transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2023 },
+    })
+    .outputText.replaceAll("import { ensureFreshAccessToken } from '@/lib/auth-session';", 'const ensureFreshAccessToken = async () => "live-tok";')
+    .replaceAll("import { toast } from 'sonner';", 'export const __toasts = []; const toast = { error(m) { __toasts.push(m); } };')
+    .replaceAll(
+      "import { getTokenFromStorage, removeTokenFromStorage } from '@/stores/authStore';",
+      'export let __removed = 0; const getTokenFromStorage = () => "live-tok"; const removeTokenFromStorage = () => { __removed++; };'
+    )
+    .replaceAll("import i18n from '@/lib/i18n';", 'const window = { location: { pathname: "/plugins", search: "", hash: "", href: "" } }; const i18n = { t: (key) => key };')
+    .replaceAll("'@/lib/read-deadline'", JSON.stringify(pathToFileURL(join(import.meta.dirname, '../lib/read-deadline.ts')).href));
+
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(statefulSource).toString('base64')}`);
+  const dummyFile = new File(['hello'], 'plugin.zip', { type: 'application/zip' });
+
+  // 1. HTTP 502 with UNAUTHENTICATED in JSON body must stay 502 and NEVER clear auth token
+  let seenTraceId = '';
+  let seenUrl = '';
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    seenUrl = String(url);
+    seenTraceId = init?.headers?.['AH-Trace-Id'] ?? '';
+    return Response.json(
+      { errors: [{ message: 'upstream auth', extensions: { code: 'UNAUTHENTICATED' } }] },
+      { status: 502, headers: { 'AH-Request-Id': 'req-mp-502' } }
+    );
+  });
+  await assert.rejects(
+    mod.graphqlMultipartRequest('mutation InstallPlugin($file: Upload!) { installPlugin(file: $file) { id } }', { file: null }, { 'variables.file': dummyFile }),
+    (error) => {
+      assert.equal(error.status, 502);
+      assert.equal(error.isAuthError, false);
+      assert.equal(error.requestId, 'req-mp-502');
+      assert.ok(error.diagnostics?.traceId);
+      return true;
+    }
+  );
+  assert.equal(seenUrl, '/admin/graphql');
+  assert.ok(seenTraceId.length > 0);
+  assert.equal(mod.__removed, 0, 'HTTP 502 must never clear active auth token');
+
+  // 2. HTTP 200 with UNAUTHENTICATED at index 1 triggers auth clear + 401
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(
+      {
+        errors: [
+          { message: 'secondary error', extensions: { code: 'INTERNAL_SERVER_ERROR' } },
+          { message: 'expired', extensions: { code: 'UNAUTHENTICATED' } },
+        ],
+      },
+      { status: 200, headers: { 'AH-Request-Id': 'req-mp-200-auth' } }
+    )
+  );
+  await assert.rejects(
+    mod.graphqlMultipartRequest('mutation InstallPlugin($file: Upload!) { installPlugin(file: $file) { id } }', { file: null }, { 'variables.file': dummyFile }),
+    (error) => {
+      assert.equal(error.status, 401);
+      assert.equal(error.isAuthError, true);
+      assert.equal(error.requestId, 'req-mp-200-auth');
+      return true;
+    }
+  );
+  assert.equal(mod.__removed, 1);
+
+  // 3. AbortError thrown during response.json() must propagate as AbortError
+  t.mock.method(globalThis, 'fetch', async () => ({
+    status: 200,
+    ok: true,
+    headers: new Headers({ 'content-type': 'application/json', 'AH-Request-Id': 'req-mp-abort' }),
+    json: async () => {
+      throw new DOMException('aborted reading body', 'AbortError');
+    },
+  }));
+  await assert.rejects(
+    mod.graphqlMultipartRequest('mutation InstallPlugin($file: Upload!) { installPlugin(file: $file) { id } }', { file: null }, { 'variables.file': dummyFile }),
+    (error) => error instanceof DOMException && error.name === 'AbortError'
+  );
+
+  // 4. Non-JSON 403 and 504 proxy/gateway pages stay without extensions and retain status + requestId
+  for (const [status, reqId] of [
+    [403, 'req-mp-waf-403'],
+    [504, 'req-mp-gw-504'],
+  ]) {
+    t.mock.method(globalThis, 'fetch', async () =>
+      new Response(`<html>${status} Gateway</html>`, {
+        status,
+        headers: { 'content-type': 'text/html', 'AH-Request-Id': reqId },
+      })
+    );
+    await assert.rejects(
+      mod.graphqlMultipartRequest('mutation InstallPlugin($file: Upload!) { installPlugin(file: $file) { id } }', { file: null }, { 'variables.file': dummyFile }),
+      (error) => {
+        assert.equal(error.status, status);
+        assert.equal(error.extensions, undefined);
+        assert.equal(error.requestId, reqId);
+        assert.equal(error.isAuthError, false);
+        return true;
+      }
+    );
+  }
+
+  // 5. Network failure wraps in GraphQLRequestError with diagnostics.traceId
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw new TypeError('Failed to fetch');
+  });
+  await assert.rejects(
+    mod.graphqlMultipartRequest('mutation InstallPlugin($file: Upload!) { installPlugin(file: $file) { id } }', { file: null }, { 'variables.file': dummyFile }),
+    (error) => {
+      assert.equal(error.name, 'GraphQLRequestError');
+      assert.equal(error.status, undefined);
+      assert.ok(error.diagnostics?.traceId);
+      return true;
+    }
+  );
 });
 
 test('HTTP 401 from an old token does not clear or toast over a newer login session', async (t) => {
@@ -322,7 +445,7 @@ test('HTTP 401 from an old token does not clear or toast over a newer login sess
       "import { getTokenFromStorage, removeTokenFromStorage } from '@/stores/authStore';",
       'export let __storedToken = "new-tok"; export let __removed = 0; const getTokenFromStorage = () => __storedToken; const removeTokenFromStorage = () => { __removed++; __storedToken = ""; };'
     )
-    .replaceAll("import i18n from '@/lib/i18n';", 'const i18n = { t: (key) => key };')
+    .replaceAll("import i18n from '@/lib/i18n';", 'const window = { location: { pathname: "/plugins", search: "", hash: "", href: "" } }; const i18n = { t: (key) => key };')
     .replaceAll("'@/lib/read-deadline'", JSON.stringify(pathToFileURL(join(import.meta.dirname, '../lib/read-deadline.ts')).href));
 
   const mod = await import(`data:text/javascript;base64,${Buffer.from(statefulSource).toString('base64')}`);

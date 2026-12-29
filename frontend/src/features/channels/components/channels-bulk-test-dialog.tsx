@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useVerifyChannelWebSocket } from '../data/websocket-evidence';
+import { formatInlineError } from '@/lib/error-parser';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -32,7 +33,7 @@ export function ChannelsBulkTestDialog() {
   const { t } = useTranslation();
   const { open, setOpen, selectedChannels, resetRowSelection, setSelectedChannels } = useChannels();
   const testChannel = useTestChannel({ silent: true });
-  const verifyWS = useVerifyChannelWebSocket();
+  const verifyWS = useVerifyChannelWebSocket({ silent: true });
   const [wsOnly, setWSOnly] = useState(false);
   const [models, setModels] = useState<Record<string, string>>({});
   const bulkRecoverChannels = useBulkRecoverChannels();
@@ -150,7 +151,7 @@ export function ChannelsBulkTestDialog() {
       } catch (error) {
         setResultStatus(channel, 'failed', {
           modelID,
-          error: error instanceof Error ? error.message : t('common.errors.internalServerError'),
+          error: formatInlineError(error, 'common.errors.internalServerError'),
         });
       }
     },

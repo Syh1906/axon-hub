@@ -31,9 +31,13 @@ const KNOWN_MANAGEMENT_ERRORS: Record<string, string> = {
   'noauth type API key cannot be rotated': 'systemKeyProtected',
   'operation row already committed with different input': 'operationConflict',
   'only project owner or admin can create user API keys': 'userKeyAdminOnly',
+  'permission denied: project API keys require project admin permissions': 'userKeyAdminOnly',
   'insufficient permissions to grant requested scopes': 'scopesInsufficient',
+  'insufficient permissions to grant the requested API key scopes': 'scopesInsufficient',
   'template does not belong to current project': 'templateInvalid',
+  'template and API key must belong to the same project': 'templateInvalid',
   'template has no profiles': 'templateInvalid',
+  'template has no profile': 'templateInvalid',
 };
 
 export function managementError(message: string): string {
@@ -62,13 +66,19 @@ export function managementError(message: string): string {
   if (lower.includes('invalid cidr') || lower.includes('invalid ip')) {
     return i18n.t('kg.error.invalidIP');
   }
-  if (lower.includes('only project owner or admin') && lower.includes('user api key')) {
+  if (
+    (lower.includes('only project owner or admin') && lower.includes('user api key')) ||
+    lower.includes('project api keys require project admin permissions')
+  ) {
     return i18n.t('kg.error.userKeyAdminOnly');
   }
   if (lower.includes('insufficient permissions') && lower.includes('scope')) {
     return i18n.t('kg.error.scopesInsufficient');
   }
-  if (lower.includes('template') && (lower.includes('current project') || lower.includes('no profiles') || lower.includes('not found'))) {
+  if (
+    lower.includes('template') &&
+    (lower.includes('current project') || lower.includes('same project') || lower.includes('no profile') || lower.includes('not found'))
+  ) {
     return i18n.t('kg.error.templateInvalid');
   }
   return i18n.t('kg.error.rowFailed');

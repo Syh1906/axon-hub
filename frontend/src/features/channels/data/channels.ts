@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { useSelectedProjectId } from '@/stores/projectStore';
 import { useErrorHandler } from '@/hooks/use-error-handler';
+import { notifyGraphQLError } from '@/lib/error-parser';
 import { mergeChannelSettingsForUpdate } from '../utils/merge';
 import { invalidateChannelIdentityQueries } from './channel-identity-cache';
 import { shouldNotifyChannelQueryError } from './channel-query-error';
@@ -939,7 +940,6 @@ export function useChannelModelPrices(channelId: string, enabled = true) {
 export function useSaveChannelModelPrices() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({
@@ -953,18 +953,13 @@ export function useSaveChannelModelPrices() {
       multiplier?: string;
       cacheWriteBilling?: CacheWriteBilling;
     }) => {
-      try {
-        const data = await graphqlRequest<{ saveChannelModelPrices: ChannelModelPrice[] }>(SAVE_CHANNEL_MODEL_PRICES_MUTATION, {
-          channelId,
-          input: input.map((price) => saveChannelModelPriceInputSchema.parse(price)),
-          multiplier,
-          cacheWriteBilling,
-        });
-        return data.saveChannelModelPrices.map((p) => channelModelPriceSchema.parse(p));
-      } catch (error) {
-        handleError(error, { context: 'Save Channel Model Prices' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ saveChannelModelPrices: ChannelModelPrice[] }>(SAVE_CHANNEL_MODEL_PRICES_MUTATION, {
+        channelId,
+        input: input.map((price) => saveChannelModelPriceInputSchema.parse(price)),
+        multiplier,
+        cacheWriteBilling,
+      });
+      return data.saveChannelModelPrices.map((p) => channelModelPriceSchema.parse(p));
     },
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ['channelModelPrices', variables.channelId] });
@@ -1064,7 +1059,6 @@ export function useChannelDetails(channelID?: string, options?: { enabled?: bool
 export function useCreateChannel() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: CreateChannelInput) => {
@@ -1078,16 +1072,12 @@ export function useCreateChannel() {
       invalidateChannelIdentityQueries(queryClient);
       toast.success(t('channels.messages.createSuccess'));
     },
-    onError: (error) => {
-      handleError(error, { context: t('channels.dialogs.create.title') });
-    },
   });
 }
 
 export function useDuplicateChannel() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ sourceID, input }: { sourceID: string; input: CreateChannelInput }) => {
@@ -1101,9 +1091,6 @@ export function useDuplicateChannel() {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
       invalidateChannelIdentityQueries(queryClient);
       toast.success(t('common.success.duplicated'));
-    },
-    onError: (error) => {
-      handleError(error, { context: t('common.actions.duplicate') });
     },
   });
 }
@@ -1126,19 +1113,13 @@ export interface BulkCreateChannelsInput {
 export function useBulkCreateChannels() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: BulkCreateChannelsInput) => {
-      try {
-        const data = await graphqlRequest<{ bulkCreateChannels: Channel[] }>(BULK_CREATE_CHANNELS_MUTATION, {
-          input: { ...input, settings: input.settings && channelSettingsInputSchema.parse(input.settings) },
-        });
-        return data.bulkCreateChannels.map((ch) => channelSchema.parse(ch));
-      } catch (error) {
-        handleError(error, { context: 'Batch Create Channels' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ bulkCreateChannels: Channel[] }>(BULK_CREATE_CHANNELS_MUTATION, {
+        input: { ...input, settings: input.settings && channelSettingsInputSchema.parse(input.settings) },
+      });
+      return data.bulkCreateChannels.map((ch) => channelSchema.parse(ch));
     },
     onSuccess: (channels) => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
@@ -1201,7 +1182,6 @@ function enqueueChannelSettingsUpdate<T>(channelID: string, operation: () => Pro
 export function useUpdateChannel() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ id, input }: { id: string; input: UpdateChannelInput }) => {
@@ -1217,9 +1197,6 @@ export function useUpdateChannel() {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
       queryClient.invalidateQueries({ queryKey: ['channel', data.id] });
       toast.success(t('channels.messages.updateSuccess'));
-    },
-    onError: (error) => {
-      handleError(error, { context: t('channels.dialogs.edit.title') });
     },
   });
 }
@@ -1250,8 +1227,6 @@ export interface UpdateChannelSettingsMutationInput {
  */
 export function useUpdateChannelSettings() {
   const queryClient = useQueryClient();
-  const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: ({ id, patch, input }: UpdateChannelSettingsMutationInput) =>
@@ -1288,9 +1263,6 @@ export function useUpdateChannelSettings() {
         void invalidateChannelUpstreamStates(queryClient, [data.id]);
       }
     },
-    onError: (error) => {
-      handleError(error, { context: t('channels.dialogs.edit.title') });
-    },
   });
 }
 
@@ -1310,7 +1282,6 @@ export interface SaveChannelEndpointsInput {
 export function useSaveChannelEndpoints() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: SaveChannelEndpointsInput) => {
@@ -1321,9 +1292,6 @@ export function useSaveChannelEndpoints() {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
       queryClient.invalidateQueries({ queryKey: ['channel', variables.channelID] });
       toast.success(t('channels.messages.updateSuccess'));
-    },
-    onError: (error) => {
-      handleError(error, { context: t('channels.dialogs.edit.title') });
     },
   });
 }
@@ -1340,9 +1308,6 @@ export interface DetectChannelEndpointsInput {
  * detected endpoints.
  */
 export function useDetectChannelEndpoints() {
-  const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
-
   return useMutation({
     mutationFn: async (input: DetectChannelEndpointsInput) => {
       const data = await graphqlRequest<{ detectChannelEndpoints: { endpoints: DetectedChannelEndpoint[] } }>(
@@ -1352,29 +1317,20 @@ export function useDetectChannelEndpoints() {
 
       return (data.detectChannelEndpoints?.endpoints ?? []).map((endpoint) => detectedChannelEndpointSchema.parse(endpoint));
     },
-    onError: (error) => {
-      handleError(error, { context: t('channels.endpoints.detect.title') });
-    },
   });
 }
 
 export function useClearChannelErrorMessage() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ id }: { id: string }) => {
-      try {
-        const data = await graphqlRequest<{ updateChannel: Channel }>(UPDATE_CHANNEL_MUTATION, {
-          id,
-          input: { clearErrorMessage: true },
-        });
-        return channelSchema.parse(data.updateChannel);
-      } catch (error) {
-        handleError(error, { context: 'Clear Channel Error' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ updateChannel: Channel }>(UPDATE_CHANNEL_MUTATION, {
+        id,
+        input: { clearErrorMessage: true },
+      });
+      return channelSchema.parse(data.updateChannel);
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
@@ -1388,20 +1344,14 @@ export function useClearChannelErrorMessage() {
 export function useUpdateChannelStatus() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ id, status }: { id: string; status: 'enabled' | 'disabled' | 'archived' }) => {
-      try {
-        const data = await graphqlRequest<{ updateChannelStatus: boolean }>(UPDATE_CHANNEL_STATUS_MUTATION, {
-          id,
-          status,
-        });
-        return data.updateChannelStatus;
-      } catch (error) {
-        handleError(error, { context: 'Update Channel Status' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ updateChannelStatus: boolean }>(UPDATE_CHANNEL_STATUS_MUTATION, {
+        id,
+        status,
+      });
+      return data.updateChannelStatus;
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
@@ -1422,17 +1372,11 @@ export function useUpdateChannelStatus() {
 export function useBulkArchiveChannels() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (ids: string[]) => {
-      try {
-        const data = await graphqlRequest<{ bulkArchiveChannels: boolean }>(BULK_ARCHIVE_CHANNELS_MUTATION, { ids });
-        return data.bulkArchiveChannels;
-      } catch (error) {
-        handleError(error, { context: 'Bulk Archive Channels' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ bulkArchiveChannels: boolean }>(BULK_ARCHIVE_CHANNELS_MUTATION, { ids });
+      return data.bulkArchiveChannels;
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
@@ -1444,17 +1388,11 @@ export function useBulkArchiveChannels() {
 export function useBulkDisableChannels() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (ids: string[]) => {
-      try {
-        const data = await graphqlRequest<{ bulkDisableChannels: boolean }>(BULK_DISABLE_CHANNELS_MUTATION, { ids });
-        return data.bulkDisableChannels;
-      } catch (error) {
-        handleError(error, { context: 'Bulk Disable Channels' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ bulkDisableChannels: boolean }>(BULK_DISABLE_CHANNELS_MUTATION, { ids });
+      return data.bulkDisableChannels;
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
@@ -1466,17 +1404,11 @@ export function useBulkDisableChannels() {
 export function useBulkEnableChannels() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (ids: string[]) => {
-      try {
-        const data = await graphqlRequest<{ bulkEnableChannels: boolean }>(BULK_ENABLE_CHANNELS_MUTATION, { ids });
-        return data.bulkEnableChannels;
-      } catch (error) {
-        handleError(error, { context: 'Bulk Enable Channels' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ bulkEnableChannels: boolean }>(BULK_ENABLE_CHANNELS_MUTATION, { ids });
+      return data.bulkEnableChannels;
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
@@ -1488,17 +1420,11 @@ export function useBulkEnableChannels() {
 export function useBulkRecoverChannels() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (ids: string[]) => {
-      try {
-        const data = await graphqlRequest<{ bulkRecoverChannels: boolean }>(BULK_RECOVER_CHANNELS_MUTATION, { ids });
-        return data.bulkRecoverChannels;
-      } catch (error) {
-        handleError(error, { context: 'Bulk Recover Channels' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ bulkRecoverChannels: boolean }>(BULK_RECOVER_CHANNELS_MUTATION, { ids });
+      return data.bulkRecoverChannels;
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
@@ -1511,17 +1437,11 @@ export function useBulkRecoverChannels() {
 export function useDeleteChannel() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (id: string) => {
-      try {
-        const data = await graphqlRequest<{ deleteChannel: boolean }>(DELETE_CHANNEL_MUTATION, { id });
-        return data.deleteChannel;
-      } catch (error) {
-        handleError(error, { context: 'Delete Channel' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ deleteChannel: boolean }>(DELETE_CHANNEL_MUTATION, { id });
+      return data.deleteChannel;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
@@ -1534,17 +1454,11 @@ export function useDeleteChannel() {
 export function useBulkDeleteChannels() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (ids: string[]) => {
-      try {
-        const data = await graphqlRequest<{ bulkDeleteChannels: boolean }>(BULK_DELETE_CHANNELS_MUTATION, { ids });
-        return data.bulkDeleteChannels;
-      } catch (error) {
-        handleError(error, { context: 'Bulk Delete Channels' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ bulkDeleteChannels: boolean }>(BULK_DELETE_CHANNELS_MUTATION, { ids });
+      return data.bulkDeleteChannels;
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
@@ -1557,21 +1471,15 @@ export function useBulkDeleteChannels() {
 export function useBulkManageChannelTags() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ ids, addTags, removeTags }: { ids: string[]; addTags: string[]; removeTags: string[] }) => {
-      try {
-        const data = await graphqlRequest<{ bulkManageChannelTags: boolean }>(BULK_MANAGE_CHANNEL_TAGS_MUTATION, {
-          ids,
-          addTags,
-          removeTags,
-        });
-        return data.bulkManageChannelTags;
-      } catch (error) {
-        handleError(error, { context: 'Bulk Manage Channel Tags' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ bulkManageChannelTags: boolean }>(BULK_MANAGE_CHANNEL_TAGS_MUTATION, {
+        ids,
+        addTags,
+        removeTags,
+      });
+      return data.bulkManageChannelTags;
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
@@ -1581,35 +1489,28 @@ export function useBulkManageChannelTags() {
       queryClient.invalidateQueries({ queryKey: ['selectedChannelTags'] });
       toast.success(t('channels.messages.bulkManageTagsSuccess', { count: variables.ids.length }));
     },
-    onError: () => {
+    onError: (error) => {
       queryClient.invalidateQueries({ queryKey: ['selectedChannelTags'] });
+      notifyGraphQLError(error);
     },
   });
 }
 
 export function useTestChannel(options?: { silent?: boolean }) {
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
   const silent = options?.silent ?? false;
 
   return useMutation({
     mutationFn: async ({ channelID, modelID, proxy }: { channelID: string; modelID?: string; proxy?: ProxyConfig }) => {
-      try {
-        const data = await graphqlRequest<{
-          testChannel: {
-            latency: number;
-            success: boolean;
-            message?: string | null;
-            error?: string | null;
-          };
-        }>(TEST_CHANNEL_MUTATION, { input: { channelID, modelID, proxy } });
-        return data.testChannel;
-      } catch (error) {
-        if (!silent) {
-          handleError(error, { context: 'Test Channel' });
-        }
-        throw error;
-      }
+      const data = await graphqlRequest<{
+        testChannel: {
+          latency: number;
+          success: boolean;
+          message?: string | null;
+          error?: string | null;
+        };
+      }>(TEST_CHANNEL_MUTATION, { input: { channelID, modelID, proxy } });
+      return data.testChannel;
     },
     onSuccess: (data) => {
       if (silent) {
@@ -1624,28 +1525,25 @@ export function useTestChannel(options?: { silent?: boolean }) {
         toast.error(errorMsg);
       }
     },
+    onError: (error) => {
+      if (!silent) {
+        notifyGraphQLError(error);
+      }
+    },
   });
 }
 
 export function useTestChannelAPIKeys(options?: { silent?: boolean }) {
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
   const silent = options?.silent ?? false;
 
   return useMutation({
     mutationFn: async ({ channelID, modelID }: { channelID: string; modelID?: string }) => {
-      try {
-        const data = await graphqlRequest<{ testChannelAPIKeys: TestChannelAPIKeysPayload }>(TEST_CHANNEL_API_KEYS_MUTATION, {
-          channelID,
-          modelID,
-        });
-        return testChannelAPIKeysPayloadSchema.parse(data.testChannelAPIKeys);
-      } catch (error) {
-        if (!silent) {
-          handleError(error, { context: 'Test Channel API Keys' });
-        }
-        throw error;
-      }
+      const data = await graphqlRequest<{ testChannelAPIKeys: TestChannelAPIKeysPayload }>(TEST_CHANNEL_API_KEYS_MUTATION, {
+        channelID,
+        modelID,
+      });
+      return testChannelAPIKeysPayloadSchema.parse(data.testChannelAPIKeys);
     },
     onSuccess: (data) => {
       if (silent) {
@@ -1658,6 +1556,11 @@ export function useTestChannelAPIKeys(options?: { silent?: boolean }) {
       }
 
       toast.error(t('channels.dialogs.testAPIKeys.successSummary', { success: data.successCount, total: data.total }));
+    },
+    onError: (error) => {
+      if (!silent) {
+        notifyGraphQLError(error);
+      }
     },
   });
 }
@@ -1672,23 +1575,19 @@ export function useTestChannelAPIKey() {
       });
       return testAPIKeyResultSchema.parse(data.testChannelAPIKey);
     },
+    // Results are rendered inline per API key row in ChannelsAPIKeyManagementDialog.
+    onError: () => {},
   });
 }
 
 export function useBulkImportChannels() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: BulkImportChannelsInput) => {
-      try {
-        const data = await graphqlRequest<{ bulkImportChannels: BulkImportChannelsResult }>(BULK_IMPORT_CHANNELS_MUTATION, { input });
-        return bulkImportChannelsResultSchema.parse(data.bulkImportChannels);
-      } catch (error) {
-        handleError(error, { context: 'Bulk Import Channels' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ bulkImportChannels: BulkImportChannelsResult }>(BULK_IMPORT_CHANNELS_MUTATION, { input });
+      return bulkImportChannelsResultSchema.parse(data.bulkImportChannels);
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
@@ -1767,20 +1666,14 @@ export function useChannelAutoDisableCopySources(options?: { enabled?: boolean }
 export function useBulkUpdateChannelAutoDisable() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: BulkUpdateChannelAutoDisableInput) => {
-      try {
-        const data = await graphqlRequest<{ bulkUpdateChannelAutoDisable: BulkUpdateChannelAutoDisablePayload }>(
-          BULK_UPDATE_CHANNEL_AUTO_DISABLE_MUTATION,
-          { input }
-        );
-        return bulkUpdateChannelAutoDisablePayloadSchema.parse(data.bulkUpdateChannelAutoDisable);
-      } catch (error) {
-        handleError(error, { context: 'Bulk Update Channel Auto Disable' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ bulkUpdateChannelAutoDisable: BulkUpdateChannelAutoDisablePayload }>(
+        BULK_UPDATE_CHANNEL_AUTO_DISABLE_MUTATION,
+        { input }
+      );
+      return bulkUpdateChannelAutoDisablePayloadSchema.parse(data.bulkUpdateChannelAutoDisable);
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
@@ -1794,20 +1687,14 @@ export function useBulkUpdateChannelAutoDisable() {
 export function useBulkUpdateChannelOrdering() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: BulkUpdateChannelOrderingInput) => {
-      try {
-        const data = await graphqlRequest<{ bulkUpdateChannelOrdering: BulkUpdateChannelOrderingResult }>(
-          BULK_UPDATE_CHANNEL_ORDERING_MUTATION,
-          { input }
-        );
-        return bulkUpdateChannelOrderingResultSchema.parse(data.bulkUpdateChannelOrdering);
-      } catch (error) {
-        handleError(error, { context: 'Update Channel Ordering' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ bulkUpdateChannelOrdering: BulkUpdateChannelOrderingResult }>(
+        BULK_UPDATE_CHANNEL_ORDERING_MUTATION,
+        { input }
+      );
+      return bulkUpdateChannelOrderingResultSchema.parse(data.bulkUpdateChannelOrdering);
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
@@ -1840,17 +1727,11 @@ const syncChannelModelsPayloadSchema = z.object({
 export function useSyncChannelModels() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: { channelID: string; pattern?: string }) => {
-      try {
-        const data = await graphqlRequest<{ syncChannelModels: unknown }>(SYNC_CHANNEL_MODELS_MUTATION, input);
-        return syncChannelModelsPayloadSchema.parse(data.syncChannelModels);
-      } catch (error) {
-        handleError(error, { context: 'Sync Channel Models' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ syncChannelModels: unknown }>(SYNC_CHANNEL_MODELS_MUTATION, input);
+      return syncChannelModelsPayloadSchema.parse(data.syncChannelModels);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
@@ -1861,7 +1742,6 @@ export function useSyncChannelModels() {
 
 export function useFetchModels() {
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: {
@@ -1872,18 +1752,13 @@ export function useFetchModels() {
       region?: string;
       channelID?: string;
     }) => {
-      try {
-        const data = await graphqlRequest<{
-          fetchModels: {
-            models: Array<{ id: string }>;
-            error?: string | null;
-          };
-        }>(FETCH_MODELS_QUERY, { input });
-        return data.fetchModels;
-      } catch (error) {
-        handleError(error, { context: 'Fetch Models' });
-        throw error;
-      }
+      const data = await graphqlRequest<{
+        fetchModels: {
+          models: Array<{ id: string }>;
+          error?: string | null;
+        };
+      }>(FETCH_MODELS_QUERY, { input });
+      return data.fetchModels;
     },
     onSuccess: (data) => {
       if (data.error) {
@@ -2045,20 +1920,14 @@ export function useChannelDisabledAPIKeys(channelId: string, options?: { enabled
 export function useDisableChannelAPIKey() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ channelID, key }: { channelID: string; key: string }) => {
-      try {
-        const data = await graphqlRequest<{ disableChannelAPIKey: boolean }>(DISABLE_CHANNEL_API_KEY_MUTATION, {
-          channelID,
-          key,
-        });
-        return data.disableChannelAPIKey;
-      } catch (error) {
-        handleError(error, { context: 'Disable Channel API Key' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ disableChannelAPIKey: boolean }>(DISABLE_CHANNEL_API_KEY_MUTATION, {
+        channelID,
+        key,
+      });
+      return data.disableChannelAPIKey;
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['channelDisabledAPIKeys', variables.channelID] });
@@ -2072,20 +1941,14 @@ export function useDisableChannelAPIKey() {
 export function useEnableChannelAPIKey() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ channelID, key }: { channelID: string; key: string }) => {
-      try {
-        const data = await graphqlRequest<{ enableChannelAPIKey: boolean }>(ENABLE_CHANNEL_API_KEY_MUTATION, {
-          channelID,
-          key,
-        });
-        return data.enableChannelAPIKey;
-      } catch (error) {
-        handleError(error, { context: 'Enable Channel API Key' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ enableChannelAPIKey: boolean }>(ENABLE_CHANNEL_API_KEY_MUTATION, {
+        channelID,
+        key,
+      });
+      return data.enableChannelAPIKey;
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['channelDisabledAPIKeys', variables.channelID] });
@@ -2099,19 +1962,13 @@ export function useEnableChannelAPIKey() {
 export function useEnableAllChannelAPIKeys() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ channelID }: { channelID: string }) => {
-      try {
-        const data = await graphqlRequest<{ enableAllChannelAPIKeys: boolean }>(ENABLE_ALL_CHANNEL_API_KEYS_MUTATION, {
-          channelID,
-        });
-        return data.enableAllChannelAPIKeys;
-      } catch (error) {
-        handleError(error, { context: 'Enable All Channel API Keys' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ enableAllChannelAPIKeys: boolean }>(ENABLE_ALL_CHANNEL_API_KEYS_MUTATION, {
+        channelID,
+      });
+      return data.enableAllChannelAPIKeys;
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['channelDisabledAPIKeys', variables.channelID] });
@@ -2125,20 +1982,14 @@ export function useEnableAllChannelAPIKeys() {
 export function useEnableSelectedChannelAPIKeys() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ channelID, keys }: { channelID: string; keys: string[] }) => {
-      try {
-        const data = await graphqlRequest<{ enableSelectedChannelAPIKeys: boolean }>(ENABLE_SELECTED_CHANNEL_API_KEYS_MUTATION, {
-          channelID,
-          keys,
-        });
-        return data.enableSelectedChannelAPIKeys;
-      } catch (error) {
-        handleError(error, { context: 'Enable Selected API Keys' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ enableSelectedChannelAPIKeys: boolean }>(ENABLE_SELECTED_CHANNEL_API_KEYS_MUTATION, {
+        channelID,
+        keys,
+      });
+      return data.enableSelectedChannelAPIKeys;
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['channelDisabledAPIKeys', variables.channelID] });
@@ -2152,20 +2003,14 @@ export function useEnableSelectedChannelAPIKeys() {
 export function useDeleteDisabledChannelAPIKeys() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ channelID, keys }: { channelID: string; keys: string[] }) => {
-      try {
-        const data = await graphqlRequest<{ deleteDisabledChannelAPIKeys: { success: boolean; message?: string } }>(
-          DELETE_DISABLED_CHANNEL_API_KEYS_MUTATION,
-          { channelID, keys }
-        );
-        return data.deleteDisabledChannelAPIKeys;
-      } catch (error) {
-        handleError(error, { context: 'Delete Disabled API Keys' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ deleteDisabledChannelAPIKeys: { success: boolean; message?: string } }>(
+        DELETE_DISABLED_CHANNEL_API_KEYS_MUTATION,
+        { channelID, keys }
+      );
+      return data.deleteDisabledChannelAPIKeys;
     },
     onSuccess: (data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['channelDisabledAPIKeys', variables.channelID] });

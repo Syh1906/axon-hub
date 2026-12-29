@@ -4,7 +4,7 @@ import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/
 import { graphqlRequest } from '@/gql/graphql';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import { useErrorHandler } from '@/hooks/use-error-handler';
+import { formatSafeGraphQLError, notifyGraphQLError } from '@/lib/error-parser';
 import {
   channelsNeedingPageRefresh,
   channelsWithoutPendingRefresh,
@@ -67,7 +67,6 @@ export function useUpstreamRefreshPending(channelId?: string) {
 
 export function useRefreshChannelUpstreams() {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
   const { t } = useTranslation();
   return useMutation({
     mutationKey: ['channel-upstream-refresh'],
@@ -75,9 +74,9 @@ export function useRefreshChannelUpstreams() {
       const ids = [...new Set(variables.channelIds)];
       if (variables.refreshUsage) {
         void refreshChannelTodayUsage(queryClient, ids).catch((error) => {
-          const failure = handleError(error, { showToast: false });
-          if (failure.type === 'canceled') return;
-          const id = loadErrorRequestId(error);
+          const failure = formatSafeGraphQLError(error, { fallbackKey: 'channels.todayUsage.refreshFailed' });
+          if (failure.kind === 'canceled' || failure.kind === 'auth') return;
+          const id = failure.requestId ?? loadErrorRequestId(error);
           toast.error(t('channels.todayUsage.refreshFailed'), {
             id: 'channel-today-usage-refresh-failed',
             description: id ? t('common.loadFailure.requestId', { id }) : failure.message,
@@ -124,7 +123,7 @@ export function useRefreshChannelUpstreams() {
       }
     },
     onError: (error, variables) => {
-      if (!variables.silent) handleError(error, t('channels.upstream.refreshFailed'));
+      if (!variables.silent) notifyGraphQLError(error, { fallbackKey: 'channels.upstream.refreshFailed' });
     },
   });
 }
@@ -153,7 +152,6 @@ export function useRefreshUpstreamOnPage(channelIds: string[], readyIds: Readonl
 
 export function useSaveChannelUpstream(channelId: string) {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
   const { t } = useTranslation();
   return useMutation({
     mutationFn: async (input: UpstreamInput) => {
@@ -170,7 +168,6 @@ export function useSaveChannelUpstream(channelId: string) {
       queryClient.invalidateQueries({ queryKey: ['channelModelPrices'] });
       toast.success(t('channels.upstream.saved'));
     },
-    onError: (error) => handleError(error, t('channels.routing.saveFailed')),
   });
 }
 

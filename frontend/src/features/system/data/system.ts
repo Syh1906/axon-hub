@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { graphqlRequest, GraphQLRequestError } from '@/gql/graphql';
+import { GraphQLRequestError, graphqlMultipartRequest, graphqlRequest } from '@/gql/graphql';
 import { toast } from 'sonner';
-import { getTokenFromStorage, useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/stores/authStore';
 import i18n from '@/lib/i18n';
 import { useErrorHandler } from '@/hooks/use-error-handler';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -544,9 +544,6 @@ export function useUpdateBrandSettings() {
       queryClient.invalidateQueries({ queryKey: ['brandSettings'] });
       toast.success(i18n.t('common.success.systemUpdated'));
     },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
-    },
   });
 }
 
@@ -562,9 +559,6 @@ export function useUpdateStoragePolicy() {
       queryClient.invalidateQueries({ queryKey: ['storagePolicy'] });
       toast.success(i18n.t('common.success.systemUpdated'));
     },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
-    },
   });
 }
 
@@ -576,9 +570,6 @@ export function useTriggerGcCleanup() {
     },
     onSuccess: () => {
       toast.success(i18n.t('system.storage.policy.runCleanupSuccess'));
-    },
-    onError: () => {
-      toast.error(i18n.t('system.storage.policy.runCleanupError'));
     },
   });
 }
@@ -619,7 +610,6 @@ export function useRetryPolicy(options?: { enabled?: boolean }) {
 
 export function useUpdateRetryPolicy() {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: RetryPolicyInput) => {
@@ -629,9 +619,6 @@ export function useUpdateRetryPolicy() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['retryPolicy'] });
       toast.success(i18n.t('common.success.systemUpdated'));
-    },
-    onError: (error) => {
-      handleError(error, i18n.t('common.errors.systemUpdateFailed'));
     },
   });
 }
@@ -664,9 +651,6 @@ export function useUpdateWebhookNotifierConfig() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['webhookNotifierConfig'] });
       toast.success(i18n.t('common.success.systemUpdated'));
-    },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
     },
   });
 }
@@ -702,9 +686,6 @@ export function useUpdateDefaultDataStorage() {
       queryClient.invalidateQueries({ queryKey: ['defaultDataStorageID'] });
       toast.success(i18n.t('common.success.systemUpdated'));
     },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
-    },
   });
 }
 
@@ -729,9 +710,6 @@ export function useCompleteOnboarding() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['onboardingInfo'] });
     },
-    onError: () => {
-      toast.error(i18n.t('common.errors.onboardingFailed'));
-    },
   });
 }
 
@@ -749,9 +727,6 @@ export function useCompleteSystemModelSettingOnboarding() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['onboardingInfo'] });
     },
-    onError: () => {
-      toast.error(i18n.t('common.errors.onboardingFailed'));
-    },
   });
 }
 
@@ -768,9 +743,6 @@ export function useCompleteAutoDisableChannelOnboarding() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['onboardingInfo'] });
-    },
-    onError: () => {
-      toast.error(i18n.t('common.errors.onboardingFailed'));
     },
   });
 }
@@ -798,7 +770,6 @@ export function useCheckForUpdate(includeBeta = false) {
 }
 
 export function useExportCacheDiagnostics() {
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async () => {
@@ -819,14 +790,10 @@ export function useExportCacheDiagnostics() {
       URL.revokeObjectURL(url);
       toast.success(i18n.t('system.diagnostics.cache.exportSuccess'));
     },
-    onError: (error) => {
-      handleError(error, i18n.t('system.diagnostics.cache.exportFailed'));
-    },
   });
 }
 
 export function useClearCache() {
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async () => {
@@ -842,9 +809,6 @@ export function useClearCache() {
       }
 
       toast.error(data.message || i18n.t('system.diagnostics.cache.clearFailed'));
-    },
-    onError: (error) => {
-      handleError(error, i18n.t('system.diagnostics.cache.clearFailed'));
     },
   });
 }
@@ -1055,9 +1019,6 @@ export function useUpdateModelSettings() {
       queryClient.invalidateQueries({ queryKey: ['models'] });
       toast.success(i18n.t('common.success.systemUpdated'));
     },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
-    },
   });
 }
 
@@ -1133,9 +1094,6 @@ export function useUpdateChannelSetting() {
       queryClient.invalidateQueries({ queryKey: ['channelProbeData'] });
       toast.success(i18n.t('common.success.systemUpdated'));
     },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
-    },
   });
 }
 
@@ -1185,9 +1143,6 @@ export function useUpdateGeneralSettings() {
       queryClient.invalidateQueries({ queryKey: ['dashboardCostStats'] });
       toast.success(i18n.t('common.success.systemUpdated'));
     },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
-    },
   });
 }
 
@@ -1219,9 +1174,6 @@ export function useUpdateVideoStorageSettings() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['videoStorageSettings'] });
       toast.success(i18n.t('common.success.systemUpdated'));
-    },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
     },
   });
 }
@@ -1256,9 +1208,6 @@ export function useUpdateSecuritySettings() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['securitySettings'] });
       toast.success(i18n.t('common.success.systemUpdated'));
-    },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
     },
   });
 }
@@ -1342,9 +1291,6 @@ export function useBackup() {
         toast.error(data.message || i18n.t('system.backup.failed'));
       }
     },
-    onError: () => {
-      toast.error(i18n.t('system.backup.failed'));
-    },
   });
 }
 
@@ -1353,31 +1299,15 @@ export function useRestore() {
 
   return useMutation({
     mutationFn: async ({ file, input }: { file: File; input: RestoreOptionsInput }) => {
-      const formData = new FormData();
-      formData.append(
-        'operations',
-        JSON.stringify({
-          query: RESTORE_MUTATION,
-          variables: { file: null, input },
-        })
+      const data = await graphqlMultipartRequest<{ restore?: RestorePayload }>(
+        RESTORE_MUTATION,
+        { file: null, input },
+        { 'variables.file': file }
       );
-      formData.append('map', JSON.stringify({ '0': ['variables.file'] }));
-      formData.append('0', file);
-
-      const token = getTokenFromStorage();
-      const response = await fetch('/admin/graphql', {
-        method: 'POST',
-        headers: {
-          Authorization: token ? `Bearer ${token}` : '',
-        },
-        body: formData,
-      });
-
-      const result = await response.json();
-      if (result.errors) {
-        throw new Error(result.errors[0].message);
+      if (!data?.restore) {
+        throw new GraphQLRequestError('Request failed', { isAuthError: false });
       }
-      return result.data.restore as RestorePayload;
+      return data.restore;
     },
     onSuccess: (data) => {
       if (data.success) {
@@ -1386,9 +1316,6 @@ export function useRestore() {
       } else {
         toast.error(data.message || i18n.t('system.restore.failed'));
       }
-    },
-    onError: (error: Error) => {
-      toast.error(error.message || i18n.t('system.restore.failed'));
     },
   });
 }
@@ -1490,9 +1417,6 @@ export function useUpdateAutoBackupSettings() {
       queryClient.invalidateQueries({ queryKey: ['autoBackupSettings'] });
       toast.success(i18n.t('common.success.systemUpdated'));
     },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
-    },
   });
 }
 
@@ -1511,9 +1435,6 @@ export function useTriggerAutoBackup() {
       } else {
         toast.error(data.message || i18n.t('system.autoBackup.triggerFailed'));
       }
-    },
-    onError: () => {
-      toast.error(i18n.t('system.autoBackup.triggerFailed'));
     },
   });
 }
@@ -1586,9 +1507,6 @@ export function useSaveProxyPreset() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['proxyPresets'] });
     },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
-    },
   });
 }
 
@@ -1603,9 +1521,6 @@ export function useDeleteProxyPreset() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['proxyPresets'] });
       toast.success(i18n.t('common.success.systemUpdated'));
-    },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
     },
   });
 }
@@ -1677,7 +1592,6 @@ export function useUpdateUpstreamTransportSettings() {
       await client.invalidateQueries({ queryKey: ['upstreamTransportSettings'] });
       toast.success(i18n.t('common.success.systemUpdated'));
     },
-    onError: () => toast.error(i18n.t('common.errors.systemUpdateFailed')),
   });
 }
 
@@ -1722,7 +1636,6 @@ export function useResponsesWebSocketSettings() {
       const refreshed = client.getQueryState(queryKey);
       if (refreshed?.status === 'success' && !refreshed.isInvalidated) toast.success(i18n.t('common.success.systemUpdated'));
     },
-    onError: () => toast.error(i18n.t('common.errors.systemUpdateFailed')),
   });
   return { query, update, canReadSystemSettings };
 }
@@ -1761,9 +1674,6 @@ export function useUpdateUserAgentPassThroughSettings() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['userAgentPassThroughSettings'] });
       toast.success(i18n.t('common.success.systemUpdated'));
-    },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
     },
   });
 }
@@ -1822,9 +1732,6 @@ export function useUpdatePassThroughSettings() {
       queryClient.invalidateQueries({ queryKey: ['passThroughSettings'] });
       toast.success(i18n.t('common.success.systemUpdated'));
     },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
-    },
   });
 }
 
@@ -1880,9 +1787,6 @@ export function useUpdateUsageCostInjectionSettings() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['usageCostInjectionSettings'] });
       toast.success(i18n.t('common.success.systemUpdated'));
-    },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
     },
   });
 }
@@ -1942,9 +1846,6 @@ export function useUpdateQuotaRoutingSettings() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['quotaRoutingSettings'] });
       toast.success(i18n.t('common.success.systemUpdated'));
-    },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
     },
   });
 }
@@ -2019,9 +1920,6 @@ export function useUpdateProviderQuotaCollectionSettings() {
       queryClient.invalidateQueries({ queryKey: ['provider-quotas'] });
       toast.success(i18n.t('common.success.systemUpdated'));
     },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
-    },
   });
 }
 
@@ -2078,9 +1976,6 @@ export function useUpdateCatalogSettings() {
       queryClient.invalidateQueries({ queryKey: ['catalogSettings'] });
       queryClient.invalidateQueries({ queryKey: ['providers-catalog'] });
       toast.success(i18n.t('common.success.systemUpdated'));
-    },
-    onError: () => {
-      toast.error(i18n.t('common.errors.systemUpdateFailed'));
     },
   });
 }

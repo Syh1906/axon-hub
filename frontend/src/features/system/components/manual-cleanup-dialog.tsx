@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Loader2, Play } from 'lucide-react';
 import { nanoid } from 'nanoid';
 import { useTranslation } from 'react-i18next';
+import { classifyMutationOutcome, formatInlineError } from '@/lib/error-parser';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -22,7 +23,17 @@ export function ManualCleanupDialog({ options, disabled }: { options: CleanupOpt
   const task = useCleanupTask();
   const storage = useStorageOverview();
   const start = useStartCleanupTask();
+  const resetStart = start.reset;
   const active = cleanupIsActive(task.data);
+  useEffect(() => {
+    // Once the server confirms an active task, clear both the frozen retry payload
+    // and any stale start error so reopening after completion starts cleanly.
+    if (active && (submitted.current || start.isError)) {
+      submitted.current = null;
+      key.current = nanoid();
+      resetStart();
+    }
+  }, [active, start.isError, resetStart]);
   const input = useMemo(() => {
     const value: TriggerGcCleanupInput = { requestsCleanupDays: 0, usageLogsCleanupDays: 0 };
     for (const resource of CLEANUP_RESOURCES)
@@ -78,8 +89,13 @@ export function ManualCleanupDialog({ options, disabled }: { options: CleanupOpt
       await start.mutateAsync(request);
       submitted.current = null;
       setOpen(false);
-    } catch {
-      /* Query the server state before retrying the same submission. */
+    } catch (error) {
+      const outcome = classifyMutationOutcome(error);
+      if (outcome.kind === 'rejected' || outcome.kind === 'local' || outcome.kind === 'auth') {
+        submitted.current = null;
+        key.current = nanoid();
+      }
+      /* Uncertain errors keep submitted.current frozen so retries reuse the same submissionKey. */
     }
   }
   return (
@@ -179,17 +195,27 @@ export function ManualCleanupDialog({ options, disabled }: { options: CleanupOpt
           <p className='text-muted-foreground text-xs'>{t('system.maintenance.protectionHint')}</p>
           {invalid && <p className='text-destructive text-sm'>{t('system.maintenance.invalidDays')}</p>}
           {preview.isError && <p className='text-muted-foreground text-sm'>{t('system.storage.policy.runCleanupPreviewFailed')}</p>}
-          {(start.isError || active || (!!submitted.current && !start.isPending)) && (
-            <Alert variant={active ? 'default' : 'destructive'}>
-              <AlertDescription>{t(active ? 'system.maintenance.existingTask' : 'system.maintenance.startError')}</AlertDescription>
-            </Alert>
-          )}
+          {(() => {
+            const alertText = active
+              ? t('system.maintenance.existingTask')
+              : start.isError
+                ? formatInlineError(start.error, 'system.maintenance.startError')
+                : !!submitted.current && !start.isPending
+                  ? t('system.maintenance.startError')
+                  : '';
+            if (!alertText) return null;
+            return (
+              <Alert variant={active ? 'default' : 'destructive'}>
+                <AlertDescription>{alertText}</AlertDescription>
+              </Alert>
+            );
+          })()}
         </div>
         <DialogFooter>
           <Button variant='outline' onClick={() => setOpen(false)}>
             {t('system.storage.policy.runCleanupCancel')}
           </Button>
-          <Button disabled={!selected || invalid || start.isPending || active} onClick={submit}>
+          <Button disabled={disabled || !selected || invalid || start.isPending || active} onClick={submit}>
             {start.isPending && <Loader2 className='animate-spin' />}
             {t('system.maintenance.startSelected')}
           </Button>

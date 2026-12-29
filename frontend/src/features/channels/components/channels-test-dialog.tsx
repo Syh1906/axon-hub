@@ -10,10 +10,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import LongText from '@/components/long-text';
 import { useTestChannel, useUpdateChannel } from '../data/channels';
 import { Channel } from '../data/schema';
 import { ErrorDisplay } from '../utils/error-formatter';
+import { formatInlineError } from '@/lib/error-parser';
 
 type TestStatus = 'not_started' | 'testing' | 'success' | 'failed';
 
@@ -38,7 +38,7 @@ export function ChannelsTestDialog({ open, onOpenChange, channel }: Props) {
   const [localSupportedModels, setLocalSupportedModels] = useState<string[]>(channel.supportedModels);
   const [isTesting, setIsTesting] = useState(false);
   const [isRemovePopoverOpen, setIsRemovePopoverOpen] = useState(false);
-  const testChannel = useTestChannel();
+  const testChannel = useTestChannel({ silent: true });
   const updateChannel = useUpdateChannel();
 
   // Filter models based on search query
@@ -109,7 +109,7 @@ export function ChannelsTestDialog({ open, onOpenChange, channel }: Props) {
         [modelName]: {
           ...prev[modelName],
           status: 'failed',
-          error: error instanceof Error ? error.message : 'Unknown error',
+          error: formatInlineError(error, 'common.errors.internalServerError'),
         },
       }));
     }

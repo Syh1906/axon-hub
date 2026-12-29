@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { formatInlineError } from '@/lib/error-parser';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -55,7 +56,7 @@ function VerificationPanel({ channel, container }: { channel: ProbeChannel; cont
   const [selected, setSelected] = useState('');
   const model = models.includes(selected) ? selected : (models[0] ?? '');
   const query = useWebSocketEvidence(channel.id, model);
-  const verify = useVerifyChannelWebSocket();
+  const verify = useVerifyChannelWebSocket({ silent: true });
   const evidence = query.data;
   const expires = evidence?.expiresAt ? Date.parse(evidence.expiresAt) : 0;
   const [now, setNow] = useState(Date.now);
@@ -153,11 +154,18 @@ function VerificationPanel({ channel, container }: { channel: ProbeChannel; cont
             {t('channels.ws.credential')}　{evidence.credential || t('channels.ws.defaultCredential')}
           </p>
         )}
-        {(verify.error || query.error) && (
-          <p className='text-destructive text-xs' role='alert'>
-            {(verify.error || query.error)?.message}
-          </p>
-        )}
+        {(() => {
+          const alertText = verify.error
+            ? formatInlineError(verify.error, 'common.errors.somethingWentWrong')
+            : query.error
+              ? formatInlineError(query.error, 'common.errors.loadFailed')
+              : '';
+          return alertText ? (
+            <p className='text-destructive text-xs' role='alert'>
+              {alertText}
+            </p>
+          ) : null;
+        })()}
       </div>
     </section>
   );

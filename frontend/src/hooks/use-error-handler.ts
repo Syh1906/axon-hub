@@ -9,7 +9,7 @@ import {
 } from '@/lib/error-parser';
 
 export interface ErrorHandlerOptions {
-  /** Context/operation name for the error (e.g., "Create API Key") */
+  /** Legacy caller label (no-op); pass `fallbackKey` for fallback copy. */
   context?: string;
   /** Optional i18n fallback key when the error cannot be safely classified */
   fallbackKey?: string;
@@ -27,7 +27,19 @@ export function useErrorHandler() {
     const { fallbackKey, onDuplicate, onErrorCode, showToast = true } = opts;
     const formatOpts = fallbackKey ? { fallbackKey } : undefined;
 
-    const graphqlErrors = parseGraphQLErrors(error);
+    // Preserve transport precedence: canceled, auth, and HTTP 5xx/408 never invoke
+    // business callbacks (onErrorCode / onDuplicate) with untrusted extensions.
+    const rawStatus =
+      typeof error === 'object' && error !== null && 'status' in error && typeof error.status === 'number'
+        ? error.status
+        : undefined;
+    const isCanceled = error instanceof DOMException && error.name === 'AbortError';
+    const isAuth =
+      typeof error === 'object' && error !== null && 'isAuthError' in error && error.isAuthError === true;
+    const transportOverridesBusiness =
+      isCanceled || isAuth || rawStatus === 401 || rawStatus === 408 || (typeof rawStatus === 'number' && rawStatus >= 500);
+
+    const graphqlErrors = transportOverridesBusiness ? [] : parseGraphQLErrors(error);
     if (graphqlErrors.length > 0) {
       const firstError = graphqlErrors[0];
       const { code, extensions } = firstError;

@@ -184,7 +184,10 @@ function GroupChannelPicker({ project, excluded, onAdd }: { project: string; exc
               {t('kg.rate.more')}
             </Button>
           )}
-          {list.error && <p role='alert'>{formatInlineError(list.error, 'common.errors.loadFailed')}</p>}
+          {(() => {
+            const msg = list.error ? formatInlineError(list.error, 'common.errors.loadFailed') : '';
+            return msg ? <p role='alert'>{msg}</p> : null;
+          })()}
         </div>
       )}
     </>
@@ -358,8 +361,14 @@ function RateForm({
         </fieldset>
       )}
       <div role='region' aria-label={t('kg.rate.channel')} tabIndex={0} className='min-h-0 overflow-auto'>
-        {savedNames.error && <p role='alert'>{formatInlineError(savedNames.error, 'common.errors.loadFailed')}</p>}
-        {upstream.error && <p role='alert'>{formatInlineError(upstream.error, 'common.errors.loadFailed')}</p>}
+        {(() => {
+          const msg = savedNames.error ? formatInlineError(savedNames.error, 'common.errors.loadFailed') : '';
+          return msg ? <p role='alert'>{msg}</p> : null;
+        })()}
+        {(() => {
+          const msg = upstream.error ? formatInlineError(upstream.error, 'common.errors.loadFailed') : '';
+          return msg ? <p role='alert'>{msg}</p> : null;
+        })()}
         <table className='w-full min-w-max text-left text-sm'>
           <thead className='bg-background sticky top-0 z-10'>
             <tr className='text-muted-foreground border-b'>
@@ -453,7 +462,10 @@ function RateForm({
             {t(!scope && !term && !showOutside ? emptyGroupMessage : 'kg.rate.noMatches')}
           </p>
         )}
-        {saveError && <p role='alert' className='text-destructive text-sm'>{formatInlineError(saveError)}</p>}
+        {(() => {
+          const msg = saveError ? formatInlineError(saveError) : '';
+          return msg ? <p role='alert' className='text-destructive text-sm'>{msg}</p> : null;
+        })()}
       </div>
       {lastPage > 0 && (
         <div className='flex items-center justify-end gap-2 text-sm'>
@@ -568,7 +580,10 @@ export function ChannelRateDialog({ target, onClose }: { target: Target; onClose
               : t(target.groupID ? 'kg.rate.groupHint' : 'kg.rate.hint')}
           </DialogDescription>
         </DialogHeader>
-        {query.error && <p role='alert' className='text-destructive text-sm'>{formatInlineError(query.error, 'common.errors.loadFailed')}</p>}
+        {(() => {
+          const msg = query.error ? formatInlineError(query.error, 'common.errors.loadFailed') : '';
+          return msg ? <p role='alert' className='text-destructive text-sm'>{msg}</p> : null;
+        })()}
         {query.isLoading && <p>{t('kg.loading')}</p>}
         {query.data && channelsPending && (
           <p role='status' className='text-muted-foreground text-sm'>

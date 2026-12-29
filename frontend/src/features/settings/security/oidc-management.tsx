@@ -8,6 +8,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog';
 import { graphqlRequest } from '@/gql/graphql';
 import { UNLINK_OIDC_IDENTITY_MUTATION } from '@/gql/users';
 import { authApi } from '@/lib/api-client';
+import { notifyGraphQLError } from '@/lib/error-parser';
 import { Link as LinkIcon, Unlink } from 'lucide-react';
 
 interface OidcManagementProps {
@@ -26,8 +27,8 @@ export default function OidcManagement({ providers }: OidcManagementProps) {
       if (res.data && res.data.url) {
         window.location.href = res.data.url;
       }
-    } catch (error: any) {
-      toast.error(t('security.oidc.linkError', 'Failed to initiate linking: ') + error.message);
+    } catch (error) {
+      notifyGraphQLError(error);
     }
   };
 
@@ -42,8 +43,8 @@ export default function OidcManagement({ providers }: OidcManagementProps) {
       queryClient.invalidateQueries({ queryKey: ['oidc-providers'] });
       queryClient.invalidateQueries({ queryKey: ['me'] });
       setUnlinkTarget(null);
-    } catch (error: any) {
-      toast.error(t('security.oidc.unlinkError', 'Failed to unlink provider: ') + error.message);
+    } catch (error) {
+      notifyGraphQLError(error);
     } finally {
       setIsUnlinking(false);
     }

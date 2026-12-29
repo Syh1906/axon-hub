@@ -90,9 +90,6 @@ export default function ProfileForm() {
 
       toast.success(t('profile.form.messages.updateSuccess'));
     },
-    onError: () => {
-      toast.error(t('common.errors.internalServerError'));
-    },
   });
 
   const handleAvatarUpload = (event: React.ChangeEvent<HTMLInputElement>) => {

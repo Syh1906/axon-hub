@@ -73,8 +73,8 @@ export function usePluginGrantFlow() {
       }
       toast.success(successMessage);
       return true;
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t(source.kind === 'file' ? 'plugins.upload.failed' : 'plugins.market.failed'));
+    } catch {
+      // Mutation error is surfaced once by the global default handler.
       return false;
     }
   };
@@ -108,13 +108,13 @@ export function usePluginGrantFlow() {
         }
         toast.success(t('plugins.market.upgraded'));
         setGrant(null);
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : t('plugins.actions.failed'));
+      } catch {
+        // Mutation error is surfaced once by the global default handler.
       }
       return;
     }
     try {
-      // useEnablePlugin reports its own errors.
+      // Mutation error is surfaced once by the global default handler.
       await enablePlugin.mutateAsync({ id: grant.plugin.id, grantedPermissions, grantedNetwork });
       toast.success(grant.mode === 'edit' ? t('plugins.grant.saved') : t('plugins.actions.enabled'));
       setGrant(null);

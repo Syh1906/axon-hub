@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { formatInlineError, notifyGraphQLError } from '@/lib/error-parser';
 import { extractNumberID } from '@/lib/utils';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Button } from '@/components/ui/button';
@@ -22,7 +23,10 @@ function RuleList({ channelID, channelName }: Scope) {
   const [editor, setEditor] = useState<{ index: number; rule: ReplyRule } | null>(null);
   const [limits, setLimits] = useState<Pick<ReplyConfig, 'maxBytes' | 'waitMs' | 'onLimit'> | null>(null);
   const data = local.data;
-  if (local.isError || global.isError) return <p role='alert'>{(local.error ?? global.error)?.message}</p>;
+  if (local.isError || global.isError) {
+    const loadErrorText = formatInlineError(local.error ?? global.error, 'common.errors.loadFailed');
+    return loadErrorText ? <p role='alert'>{loadErrorText}</p> : null;
+  }
   if (!data || !global.data) return <p role='status'>{t('common.loading')}</p>;
   const inherited = channelID && global.data.mode !== 'off' ? (global.data.rules ?? []) : [];
   const own = data.rules ?? [];
@@ -36,7 +40,9 @@ function RuleList({ channelID, channelName }: Scope) {
     toast.success(tr('saved'));
   };
   const saveInline = (next: ReplyConfig) => {
-    void saveConfig(next).catch((e) => toast.error(e.message));
+    void saveConfig(next).catch((error) => {
+      notifyGraphQLError(error);
+    });
   };
   const withDraft = (draft: ReplyRule) => {
     const rules = [...own];

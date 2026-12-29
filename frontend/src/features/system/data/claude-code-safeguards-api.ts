@@ -3,7 +3,6 @@ import { graphqlRequest } from '@/gql/graphql';
 import { toast } from 'sonner';
 import { useAuthStore } from '@/stores/authStore';
 import i18n from '@/lib/i18n';
-import { useErrorHandler } from '@/hooks/use-error-handler';
 import { usePermissions } from '@/hooks/usePermissions';
 import type { ClaudeCodeSafeguardsConfig, ClaudeCodeSafeguardsSettings } from './claude-code-safeguards';
 
@@ -36,7 +35,6 @@ export function useClaudeCodeSafeguardsSettings() {
 
 export function useSaveClaudeCodeSafeguardsSettings() {
   const client = useQueryClient();
-  const { handleError } = useErrorHandler();
   return useMutation({
     mutationFn: async (input: ClaudeCodeSafeguardsConfig | null) => {
       if (input === null) {
@@ -56,6 +54,5 @@ export function useSaveClaudeCodeSafeguardsSettings() {
       await client.invalidateQueries({ queryKey: ['claudeCodeSafeguardsSettings'] });
       toast.success(i18n.t('system.claudeCode.saved'));
     },
-    onError: (error) => handleError(error, i18n.t('system.claudeCode.saveFailed')),
   });
 }

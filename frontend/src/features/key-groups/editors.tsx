@@ -93,7 +93,10 @@ export function TemplateChoice({ value, onChange }: { value?: number; onChange: 
           ...(query.data ?? []).map((v) => ({ value: extractNumberID(v.id), label: v.name })),
         ]}
       />
-      {query.error && <p role='alert'>{formatInlineError(query.error, 'common.errors.loadFailed')}</p>}
+      {(() => {
+        const msg = query.error ? formatInlineError(query.error, 'common.errors.loadFailed') : '';
+        return msg ? <p role='alert'>{msg}</p> : null;
+      })()}
     </>
   );
 }

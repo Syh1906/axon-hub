@@ -83,9 +83,6 @@ export function useCreateUser() {
       queryClient.invalidateQueries({ queryKey: ['users'] });
       toast.success(t('users.messages.createSuccess'));
     },
-    onError: () => {
-      toast.error(t('common.errors.internalServerError'));
-    },
   });
 }
 
@@ -101,9 +98,6 @@ export function useUpdateUser() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['users'] });
       toast.success(t('users.messages.updateSuccess'));
-    },
-    onError: () => {
-      toast.error(t('common.errors.internalServerError'));
     },
   });
 }
@@ -123,9 +117,6 @@ export function useUpdateUserStatus() {
       const statusText = variables.status === 'activated' ? t('users.status.activated') : t('users.status.deactivated');
       toast.success(t('users.messages.statusUpdateSuccess', { status: statusText }));
     },
-    onError: () => {
-      toast.error(t('common.errors.internalServerError'));
-    },
   });
 }
 
@@ -141,10 +132,6 @@ export function useDeleteUser() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['users'] });
       toast.success(t('users.messages.deleteSuccess'));
-    },
-    onError: (error: any) => {
-      const message = error?.response?.errors?.[0]?.message || t('common.errors.internalServerError');
-      toast.error(message);
     },
   });
 }

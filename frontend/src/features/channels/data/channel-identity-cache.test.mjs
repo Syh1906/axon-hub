@@ -31,7 +31,7 @@ test('编辑渠道保存标签后，只有观察中的普通和分页渠道榜�
     ...shared, useInfiniteQuery: (options) => options, useMemo: (fn) => fn(),
   });
   const save = readHook('./channels.ts', 'useUpdateChannelSettings', {
-    ...shared, useMutation: (options) => options, useErrorHandler: () => ({}), invalidateChannelIdentityQueries,
+    ...shared, useMutation: (options) => options, invalidateChannelIdentityQueries,
   })();
   const subscriptions = [];
   const reads = new Map();

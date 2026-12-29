@@ -274,22 +274,20 @@ export function useCreateChannelOverrideTemplate() {
 
   return useMutation({
     mutationFn: async (input: CreateChannelOverrideTemplateInput) => {
-      try {
-        const data = await graphqlRequest<{ createChannelOverrideTemplate: ChannelOverrideTemplate }>(CREATE_CHANNEL_OVERRIDE_TEMPLATE, {
-          input,
-        });
-        return channelOverrideTemplateSchema.parse(data.createChannelOverrideTemplate);
-      } catch (error) {
-        handleError(error, {
-          context: 'Create Channel Template',
-          onDuplicate: reportTemplateNameConflict(t, input.name),
-        });
-        throw error;
-      }
+      const data = await graphqlRequest<{ createChannelOverrideTemplate: ChannelOverrideTemplate }>(CREATE_CHANNEL_OVERRIDE_TEMPLATE, {
+        input,
+      });
+      return channelOverrideTemplateSchema.parse(data.createChannelOverrideTemplate);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['channelOverrideTemplates'] });
       toast.success(t('channels.templates.messages.createSuccess'));
+    },
+    onError: (error, input) => {
+      handleError(error, {
+        context: 'Create Channel Template',
+        onDuplicate: reportTemplateNameConflict(t, input.name),
+      });
     },
   });
 }
@@ -301,23 +299,21 @@ export function useUpdateChannelOverrideTemplate() {
 
   return useMutation({
     mutationFn: async ({ id, input }: { id: string; input: UpdateChannelOverrideTemplateInput }) => {
-      try {
-        const data = await graphqlRequest<{ updateChannelOverrideTemplate: ChannelOverrideTemplate }>(UPDATE_CHANNEL_OVERRIDE_TEMPLATE, {
-          id,
-          input,
-        });
-        return channelOverrideTemplateSchema.parse(data.updateChannelOverrideTemplate);
-      } catch (error) {
-        handleError(error, {
-          context: 'Update Channel Template',
-          onDuplicate: reportTemplateNameConflict(t, input.name),
-        });
-        throw error;
-      }
+      const data = await graphqlRequest<{ updateChannelOverrideTemplate: ChannelOverrideTemplate }>(UPDATE_CHANNEL_OVERRIDE_TEMPLATE, {
+        id,
+        input,
+      });
+      return channelOverrideTemplateSchema.parse(data.updateChannelOverrideTemplate);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['channelOverrideTemplates'] });
       toast.success(t('channels.templates.messages.updateSuccess'));
+    },
+    onError: (error, { input }) => {
+      handleError(error, {
+        context: 'Update Channel Template',
+        onDuplicate: reportTemplateNameConflict(t, input.name),
+      });
     },
   });
 }
@@ -325,17 +321,11 @@ export function useUpdateChannelOverrideTemplate() {
 export function useDeleteChannelOverrideTemplate() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (id: string) => {
-      try {
-        const data = await graphqlRequest<{ deleteChannelOverrideTemplate: boolean }>(DELETE_CHANNEL_OVERRIDE_TEMPLATE, { id });
-        return data.deleteChannelOverrideTemplate;
-      } catch (error) {
-        handleError(error, { context: 'Delete Channel Template' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ deleteChannelOverrideTemplate: boolean }>(DELETE_CHANNEL_OVERRIDE_TEMPLATE, { id });
+      return data.deleteChannelOverrideTemplate;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['channelOverrideTemplates'] });
@@ -347,20 +337,14 @@ export function useDeleteChannelOverrideTemplate() {
 export function useApplyChannelOverrideTemplate() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: ApplyChannelOverrideTemplateInput) => {
-      try {
-        const data = await graphqlRequest<{ applyChannelOverrideTemplate: ApplyChannelOverrideTemplatePayload }>(
-          APPLY_CHANNEL_OVERRIDE_TEMPLATE,
-          { input }
-        );
-        return applyChannelOverrideTemplatePayloadSchema.parse(data.applyChannelOverrideTemplate);
-      } catch (error) {
-        handleError(error, { context: 'Apply Channel Template' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ applyChannelOverrideTemplate: ApplyChannelOverrideTemplatePayload }>(
+        APPLY_CHANNEL_OVERRIDE_TEMPLATE,
+        { input }
+      );
+      return applyChannelOverrideTemplatePayloadSchema.parse(data.applyChannelOverrideTemplate);
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });
@@ -372,20 +356,14 @@ export function useApplyChannelOverrideTemplate() {
 export function useClearChannelOverrideTemplates() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: ClearChannelOverrideTemplatesInput) => {
-      try {
-        const data = await graphqlRequest<{ clearChannelOverrideTemplates: ClearChannelOverrideTemplatesPayload }>(
-          CLEAR_CHANNEL_OVERRIDE_TEMPLATES,
-          { input }
-        );
-        return clearChannelOverrideTemplatesPayloadSchema.parse(data.clearChannelOverrideTemplates);
-      } catch (error) {
-        handleError(error, { context: 'Clear Channel Templates' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ clearChannelOverrideTemplates: ClearChannelOverrideTemplatesPayload }>(
+        CLEAR_CHANNEL_OVERRIDE_TEMPLATES,
+        { input }
+      );
+      return clearChannelOverrideTemplatesPayloadSchema.parse(data.clearChannelOverrideTemplates);
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['channels'] });

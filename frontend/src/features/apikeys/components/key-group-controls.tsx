@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { formatInlineError } from '@/lib/error-parser';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
@@ -30,13 +31,14 @@ function KeyGroupQuickFilter() {
       options={[...options, ...unavailable].map((group) => ({ value: String(group.id), label: group.name }))}
       value={groupFilters.map(String)}
       onValueChange={(values) => setGroupFilters(values.map(Number))}
-      footer={
-        groups.error ? (
+      footer={(() => {
+        const errText = groups.error ? formatInlineError(groups.error, 'common.errors.loadFailed') : '';
+        return errText ? (
           <p role='alert' className='p-2 text-sm'>
-            {groups.error.message}
+            {errText}
           </p>
-        ) : undefined
-      }
+        ) : undefined;
+      })()}
     />
   );
 }
@@ -93,7 +95,10 @@ function KeyGroupDefaults() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
-          {groups.error && <p role='alert'>{groups.error.message}</p>}
+          {(() => {
+            const errText = groups.error ? formatInlineError(groups.error, 'common.errors.loadFailed') : '';
+            return errText ? <p role='alert'>{errText}</p> : null;
+          })()}
           <div className='flex max-h-60 flex-col gap-2 overflow-auto'>
             {options
               .filter((g) => g.name.toLowerCase().includes(search.toLowerCase()))

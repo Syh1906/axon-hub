@@ -10,6 +10,7 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '
 import { Input } from '@/components/ui/input';
 import { useAuthStore } from '@/stores/authStore';
 import { graphqlRequest } from '@/gql/graphql';
+import { notifyGraphQLError } from '@/lib/error-parser';
 import { UPDATE_MY_PASSWORD_MUTATION } from '@/gql/users';
 
 const getFormSchema = (hasPassword: boolean) => {
@@ -63,12 +64,9 @@ export default function SecurityForm() {
 
       toast.success(t('security.messages.passwordChangeSuccess', 'Password changed successfully'));
       form.reset();
-    } catch (error: any) {
+    } catch (error) {
       console.error('Failed to change password:', error);
-      toast.error(
-        t('security.messages.passwordChangeError', 'Failed to change password: ') +
-          (error.response?.errors?.[0]?.message || error.message || t('common.errors.unknown')),
-      );
+      notifyGraphQLError(error);
     } finally {
       setIsUpdating(false);
     }

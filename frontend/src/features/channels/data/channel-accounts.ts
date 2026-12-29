@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { graphqlRequest } from '@/gql/graphql';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { formatSafeGraphQLError, notifyGraphQLError } from '@/lib/error-parser';
 import { upstreamStateFields } from './channel-upstream';
 import { publishUpstreamStates } from './channel-upstream-refresh';
 import { channelUpstreamStateSchema } from './schema';
@@ -31,6 +32,8 @@ function useStateMutation<T>(channelId: string, field: string, declaration: stri
       await queryClient.invalidateQueries({ queryKey: ['channels'] });
     },
     onError: (error) => {
+      const safe = formatSafeGraphQLError(error, { fallbackKey: 'channels.accounts.saveFailed' });
+      if (safe.kind === 'canceled' || safe.kind === 'auth') return;
       const message = error instanceof Error ? error.message : '';
       if (field === 'saveChannelUpstreamAccount' && message === 'NOT_FOUND') return;
       if (field === 'saveChannelUpstreamAccount' && (message === 'UNAUTHORIZED' || message === 'ACCOUNT_MISMATCH')) {
@@ -41,7 +44,11 @@ function useStateMutation<T>(channelId: string, field: string, declaration: stri
       const code = ['ACCOUNT_ID_REQUIRED', 'ACCOUNT_MISMATCH', 'ACCOUNT_ALREADY_EXISTS', 'UNAUTHORIZED', 'FORBIDDEN', 'UPSTREAM_REJECTED'].find((code) =>
         message.includes(code)
       );
-      toast.error(code ? t(`channels.upstream.errors.${code}`) : t('channels.accounts.saveFailed'));
+      if (code) {
+        toast.error(t(`channels.upstream.errors.${code}`));
+        return;
+      }
+      notifyGraphQLError(error, { fallbackKey: 'channels.accounts.saveFailed' });
     },
   });
 }

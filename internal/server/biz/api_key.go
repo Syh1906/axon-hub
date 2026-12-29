@@ -441,7 +441,7 @@ func (s *APIKeyService) requireProjectAdmin(ctx context.Context, userID, project
 		string(scopes.ScopeWriteUsers),
 		string(scopes.ScopeWriteRoles),
 	}, &projectID); err != nil {
-		return fmt.Errorf("permission denied: project API keys require project admin permissions")
+		return xerrors.ForbiddenError("permission denied: project API keys require project admin permissions")
 	}
 
 	return nil
@@ -461,7 +461,7 @@ func (s *APIKeyService) requireServiceAccountScopeGrant(ctx context.Context, use
 	}
 
 	if err := NewPermissionValidator().CanGrantAPIKeyScopes(ctx, currentUser, scopesToGrant, projectID); err != nil {
-		return fmt.Errorf("insufficient permissions to grant the requested API key scopes: %w", err)
+		return xerrors.ForbiddenError("insufficient permissions to grant the requested API key scopes").WithCause(err)
 	}
 
 	return nil

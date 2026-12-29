@@ -3,9 +3,12 @@ package biz
 import (
 	"context"
 	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
 	"github.com/stretchr/testify/require"
 
 	"github.com/looplj/axonhub/internal/authz"
@@ -135,10 +138,31 @@ func TestUpdateAPIKey_AllowedIPsNonEmptyAndClearMutuallyExclusive(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, []string{"10.0.0.0/8", "192.168.1.1"}, updated.AllowedIps)
 
+	// Capture every executed SQL statement via ent Debug driver to assert that
+	// PostgreSQL's single-assignment rule ("allowed_ips" appears at most once in
+	// any UPDATE SET clause) holds for both direct update and management replace/clear.
+	var mu sync.Mutex
+	var updateSQLs []string
+	debugClient := ent.NewClient(ent.Driver(dialect.DebugWithContext(client.Driver(), func(_ context.Context, args ...any) {
+		line := fmt.Sprint(args...)
+		if strings.Contains(strings.ToUpper(line), "UPDATE ") && strings.Contains(strings.ToLower(line), "api_keys") {
+			mu.Lock()
+			updateSQLs = append(updateSQLs, line)
+			mu.Unlock()
+		}
+	})))
+	debugCtx := ent.NewContext(ctx, debugClient)
+
+	_, err = service.UpdateAPIKey(debugCtx, created.ID, ent.UpdateAPIKeyInput{
+		AllowedIps:      []string{"10.1.0.0/16"},
+		ClearAllowedIps: true,
+	})
+	require.NoError(t, err)
+
 	// Also verify management row replacement (non-empty) followed by explicit clear.
 	refreshed, err := client.APIKey.Get(ctx, created.ID)
 	require.NoError(t, err)
-	results, err := service.ApplyKeyManagement(ctx, nil, "ip-replace", []*KeyManagementRow{{
+	results, err := service.ApplyKeyManagement(debugCtx, nil, "ip-replace", []*KeyManagementRow{{
 		RowID:         "r1",
 		Action:        "updateKey",
 		TargetID:      &refreshed.ID,
@@ -154,7 +178,7 @@ func TestUpdateAPIKey_AllowedIPsNonEmptyAndClearMutuallyExclusive(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, []string{"172.16.0.0/12"}, afterReplace.AllowedIps)
 
-	results, err = service.ApplyKeyManagement(ctx, nil, "ip-clear", []*KeyManagementRow{{
+	results, err = service.ApplyKeyManagement(debugCtx, nil, "ip-clear", []*KeyManagementRow{{
 		RowID:         "r2",
 		Action:        "updateKey",
 		TargetID:      &afterReplace.ID,
@@ -169,4 +193,20 @@ func TestUpdateAPIKey_AllowedIPsNonEmptyAndClearMutuallyExclusive(t *testing.T) 
 	afterClear, err := client.APIKey.Get(ctx, created.ID)
 	require.NoError(t, err)
 	require.Empty(t, afterClear.AllowedIps)
+
+	mu.Lock()
+	captured := append([]string(nil), updateSQLs...)
+	mu.Unlock()
+	require.GreaterOrEqual(t, len(captured), 3, "expected captured UPDATE SQLs for direct replace, management replace, and management clear")
+	for _, stmt := range captured {
+		lower := strings.ToLower(stmt)
+		setIdx := strings.Index(lower, " set ")
+		whereIdx := strings.Index(lower, " where ")
+		require.Greater(t, setIdx, -1, "unexpected UPDATE SQL without SET: %s", stmt)
+		setClause := lower[setIdx:]
+		if whereIdx > setIdx {
+			setClause = lower[setIdx:whereIdx]
+		}
+		require.LessOrEqual(t, strings.Count(setClause, "allowed_ips"), 1, "UPDATE must never assign allowed_ips twice in one statement: %s", stmt)
+	}
 }

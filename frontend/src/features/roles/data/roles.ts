@@ -4,6 +4,7 @@ import { graphqlRequest } from '@/gql/graphql';
 import { toast } from 'sonner';
 import i18n from '@/lib/i18n';
 import { useErrorHandler } from '@/hooks/use-error-handler';
+import { notifyGraphQLError } from '@/lib/error-parser';
 import { Role, RoleConnection, CreateRoleInput, UpdateRoleInput, roleConnectionSchema, roleSchema } from './schema';
 
 // GraphQL queries and mutations
@@ -129,18 +130,11 @@ export function useRole(id: string) {
 // Mutation hooks
 export function useCreateRole() {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
-  const { t } = useTranslation();
 
   return useMutation({
     mutationFn: async (input: CreateRoleInput) => {
-      try {
-        const data = await graphqlRequest<{ createRole: Role }>(CREATE_ROLE_MUTATION, { input });
-        return roleSchema.parse(data.createRole);
-      } catch (error) {
-        handleError(error, { context: t('roles.dialogs.create.title') });
-        throw error;
-      }
+      const data = await graphqlRequest<{ createRole: Role }>(CREATE_ROLE_MUTATION, { input });
+      return roleSchema.parse(data.createRole);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['roles'] });
@@ -151,18 +145,11 @@ export function useCreateRole() {
 
 export function useUpdateRole() {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
-  const { t } = useTranslation();
 
   return useMutation({
     mutationFn: async ({ id, input }: { id: string; input: UpdateRoleInput }) => {
-      try {
-        const data = await graphqlRequest<{ updateRole: Role }>(UPDATE_ROLE_MUTATION, { id, input });
-        return roleSchema.parse(data.updateRole);
-      } catch (error) {
-        handleError(error, { context: t('roles.dialogs.edit.title') });
-        throw error;
-      }
+      const data = await graphqlRequest<{ updateRole: Role }>(UPDATE_ROLE_MUTATION, { id, input });
+      return roleSchema.parse(data.updateRole);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['roles'] });
@@ -174,16 +161,10 @@ export function useUpdateRole() {
 
 export function useDeleteRole() {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (id: string) => {
-      try {
-        await graphqlRequest(DELETE_ROLE_MUTATION, { id });
-      } catch (error) {
-        handleError(error, { context: 'Delete Role' });
-        throw error;
-      }
+      await graphqlRequest(DELETE_ROLE_MUTATION, { id });
     },
     onMutate: async (id: string) => {
       await queryClient.cancelQueries({ queryKey: ['roles'] });
@@ -205,10 +186,11 @@ export function useDeleteRole() {
 
       return { previousQueries };
     },
-    onError: (_error, _id, context) => {
+    onError: (error, _id, context) => {
       context?.previousQueries.forEach(([key, data]) => {
         queryClient.setQueryData(key, data);
       });
+      notifyGraphQLError(error);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['roles'] });
@@ -219,16 +201,10 @@ export function useDeleteRole() {
 
 export function useBulkDeleteRoles() {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (ids: string[]) => {
-      try {
-        await graphqlRequest(BULK_DELETE_ROLES_MUTATION, { ids });
-      } catch (error) {
-        handleError(error, i18n.t('roles.errors.deleteRolesBulkFailed'));
-        throw error;
-      }
+      await graphqlRequest(BULK_DELETE_ROLES_MUTATION, { ids });
     },
     onSuccess: (_, ids) => {
       queryClient.invalidateQueries({ queryKey: ['roles'] });

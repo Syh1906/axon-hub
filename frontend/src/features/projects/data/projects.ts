@@ -183,17 +183,11 @@ export function useMyProjects() {
 // Mutation hooks
 export function useCreateProject() {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: CreateProjectInput) => {
-      try {
-        const data = await graphqlRequest<{ createProject: Project }>(CREATE_PROJECT_MUTATION, { input });
-        return projectSchema.parse(data.createProject);
-      } catch (error) {
-        handleError(error, i18n.t('projects.errors.createProjectFailed'));
-        throw error;
-      }
+      const data = await graphqlRequest<{ createProject: Project }>(CREATE_PROJECT_MUTATION, { input });
+      return projectSchema.parse(data.createProject);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -205,17 +199,11 @@ export function useCreateProject() {
 
 export function useUpdateProject() {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ id, input }: { id: string; input: UpdateProjectInput }) => {
-      try {
-        const data = await graphqlRequest<{ updateProject: Project }>(UPDATE_PROJECT_MUTATION, { id, input });
-        return projectSchema.parse(data.updateProject);
-      } catch (error) {
-        handleError(error, i18n.t('projects.errors.updateProjectFailed'));
-        throw error;
-      }
+      const data = await graphqlRequest<{ updateProject: Project }>(UPDATE_PROJECT_MUTATION, { id, input });
+      return projectSchema.parse(data.updateProject);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -228,20 +216,14 @@ export function useUpdateProject() {
 
 export function useArchiveProject() {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (id: string) => {
-      try {
-        const data = await graphqlRequest<{ updateProjectStatus: Project }>(UPDATE_PROJECT_STATUS_MUTATION, {
-          id,
-          status: 'archived',
-        });
-        return projectSchema.parse(data.updateProjectStatus);
-      } catch (error) {
-        handleError(error, i18n.t('projects.errors.archiveProjectFailed'));
-        throw error;
-      }
+      const data = await graphqlRequest<{ updateProjectStatus: Project }>(UPDATE_PROJECT_STATUS_MUTATION, {
+        id,
+        status: 'archived',
+      });
+      return projectSchema.parse(data.updateProjectStatus);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -254,20 +236,14 @@ export function useArchiveProject() {
 
 export function useActivateProject() {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (id: string) => {
-      try {
-        const data = await graphqlRequest<{ updateProjectStatus: Project }>(UPDATE_PROJECT_STATUS_MUTATION, {
-          id,
-          status: 'active',
-        });
-        return projectSchema.parse(data.updateProjectStatus);
-      } catch (error) {
-        handleError(error, i18n.t('projects.errors.activateProjectFailed'));
-        throw error;
-      }
+      const data = await graphqlRequest<{ updateProjectStatus: Project }>(UPDATE_PROJECT_STATUS_MUTATION, {
+        id,
+        status: 'active',
+      });
+      return projectSchema.parse(data.updateProjectStatus);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -280,19 +256,13 @@ export function useActivateProject() {
 
 export function useDeleteProject() {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
   const selectedProjectId = useSelectedProjectId();
   const { clearSelectedProjectId } = useProjectStore();
 
   return useMutation({
     mutationFn: async (id: string) => {
-      try {
-        const data = await graphqlRequest<{ deleteProject: boolean }>(DELETE_PROJECT_MUTATION, { id });
-        return data.deleteProject;
-      } catch (error) {
-        handleError(error, i18n.t('projects.errors.deleteProjectFailed'));
-        throw error;
-      }
+      const data = await graphqlRequest<{ deleteProject: boolean }>(DELETE_PROJECT_MUTATION, { id });
+      return data.deleteProject;
     },
     onSuccess: (_, deletedId) => {
       // Invalidate queries
@@ -332,17 +302,11 @@ const UPDATE_PROJECT_PROFILES_MUTATION = `
 
 export function useUpdateProjectProfiles() {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ id, input }: { id: string; input: UpdateProjectProfilesInput }) => {
-      try {
-        const data = await graphqlRequest<{ updateProjectProfiles: Project }>(UPDATE_PROJECT_PROFILES_MUTATION, { id, input });
-        return data.updateProjectProfiles;
-      } catch (error) {
-        handleError(error, i18n.t('projects.profiles.errors.updateFailed'));
-        throw error;
-      }
+      const data = await graphqlRequest<{ updateProjectProfiles: Project }>(UPDATE_PROJECT_PROFILES_MUTATION, { id, input });
+      return data.updateProjectProfiles;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['projects'] });

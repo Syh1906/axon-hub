@@ -125,8 +125,5 @@ export function useRefreshProvidersCatalog() {
       queryClient.invalidateQueries({ queryKey: ['providers-catalog', false] });
       toast.success(i18n.t('models.catalog.refreshSuccess'));
     },
-    onError: () => {
-      toast.error(i18n.t('models.catalog.refreshFailed'));
-    },
   });
 }

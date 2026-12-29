@@ -1,7 +1,6 @@
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { graphqlRequest } from '@/gql/graphql';
+import { GraphQLRequestError, graphqlMultipartRequest, graphqlRequest } from '@/gql/graphql';
 import { toast } from 'sonner';
-import { ensureFreshAccessToken } from '@/lib/auth-session';
 import i18n from '@/lib/i18n';
 
 export const PLUGIN_SECRET_MASK = '******';
@@ -309,36 +308,15 @@ export async function installPlugin(
   grantedPermissions: string[] | null,
   grantedNetwork: string[] | null
 ): Promise<PluginInstallResult> {
-  const formData = new FormData();
-  formData.append(
-    'operations',
-    JSON.stringify({
-      query: INSTALL_PLUGIN_MUTATION,
-      variables: { file: null, grantedPermissions, grantedNetwork },
-    })
+  const data = await graphqlMultipartRequest<{ installPlugin?: PluginInstallResult }>(
+    INSTALL_PLUGIN_MUTATION,
+    { file: null, grantedPermissions, grantedNetwork },
+    { 'variables.file': file }
   );
-  formData.append('map', JSON.stringify({ '0': ['variables.file'] }));
-  formData.append('0', file);
-
-  const token = await ensureFreshAccessToken();
-  const headers: Record<string, string> = {};
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const response = await fetch('/admin/graphql', {
-    method: 'POST',
-    headers,
-    body: formData,
-  });
-
-  const failure = () => new Error(i18n.t('plugins.upload.failed'));
-  if (!response.headers.get('content-type')?.includes('application/json')) {
-    throw failure();
+  if (!data?.installPlugin) {
+    throw new GraphQLRequestError('Request failed', { isAuthError: false });
   }
-  const result = await response.json().catch(() => { throw failure(); });
-  if (result.errors?.length) {
-    throw new Error(result.errors[0].message);
-  }
-  if (!response.ok || !result.data?.installPlugin) throw failure();
-  return result.data.installPlugin as PluginInstallResult;
+  return data.installPlugin;
 }
 
 function refreshPluginQueries(client: QueryClient) {
@@ -426,9 +404,6 @@ export function useEnablePlugin() {
       refreshPluginQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: ['pluginMarket'] });
     },
-    onError: (error: Error) => {
-      toast.error(error.message || i18n.t('plugins.actions.failed'));
-    },
   });
 }
 
@@ -439,9 +414,6 @@ export function useDisablePlugin() {
     onSuccess: () => {
       refreshPluginQueries(queryClient);
       toast.success(i18n.t('plugins.actions.disabled'));
-    },
-    onError: (error: Error) => {
-      toast.error(error.message || i18n.t('plugins.actions.failed'));
     },
   });
 }
@@ -455,9 +427,6 @@ export function useUpdatePluginSettings() {
       refreshPluginQueries(queryClient);
       toast.success(i18n.t('plugins.config.saved'));
     },
-    onError: (error: Error) => {
-      toast.error(error.message || i18n.t('plugins.actions.failed'));
-    },
   });
 }
 
@@ -469,9 +438,6 @@ export function useDeletePlugin() {
       refreshPluginQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: ['pluginMarket'] });
       toast.success(i18n.t('plugins.actions.deleted'));
-    },
-    onError: (error: Error) => {
-      toast.error(error.message || i18n.t('plugins.actions.failed'));
     },
   });
 }

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { graphqlRequest } from '@/gql/graphql';
 import { toast } from 'sonner';
 import { useAuthStore } from '@/stores/authStore';
+import { formatInlineError } from '@/lib/error-parser';
 import i18n from '@/lib/i18n';
 import { useErrorHandler } from '@/hooks/use-error-handler';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -116,7 +117,6 @@ export function useCodexCatalogChannels() {
 
 export function useUpdateCodexCompatibilitySettings() {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: UpdateCodexCompatibilitySettingsInput) => {
@@ -130,9 +130,6 @@ export function useUpdateCodexCompatibilitySettings() {
       await queryClient.invalidateQueries({ queryKey: ['codexCompatibilitySettings'] });
       await queryClient.invalidateQueries({ queryKey: ['codexCompatibilityEnabled'] });
       toast.success(i18n.t('common.success.systemUpdated'));
-    },
-    onError: (error) => {
-      handleError(error, i18n.t('common.errors.systemUpdateFailed'));
     },
   });
 }
@@ -171,7 +168,12 @@ export function useCodexCatalogTest(selectedChannelID: number | null) {
       if (controller.signal.aborted) {
         return;
       }
-      dispatch({ type: 'rejected', seq, message: error instanceof Error ? error.message : i18n.t('common.errors.unknownError') });
+      const safeMessage = formatInlineError(error, 'common.errors.somethingWentWrong');
+      if (!safeMessage) {
+        dispatch({ type: 'cancelled' });
+        return;
+      }
+      dispatch({ type: 'rejected', seq, message: safeMessage });
     }
   }, [selectedChannelID]);
 

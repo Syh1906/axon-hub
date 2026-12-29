@@ -3,7 +3,6 @@
 import { useState } from 'react';
 import { IconAlertTriangle } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner';
 import { formatUserName } from '@/lib/utils';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Input } from '@/components/ui/input';
@@ -30,11 +29,10 @@ export function UsersDeleteDialog({ open, onOpenChange, currentRow }: Props) {
 
     try {
       await deleteUser.mutateAsync(currentRow.id);
-      toast.success(t('common.success.userDeleted'));
       onOpenChange(false);
       setValue('');
-    } catch (error) {
-      toast.error(t('common.errors.somethingWentWrong'));
+    } catch {
+      // Mutation error is surfaced once by the global default handler.
     }
   };
 

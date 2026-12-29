@@ -89,6 +89,8 @@ export function useSaveReplyRules(channelID?: string) {
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: ['reply-rules', channelID ?? null], exact: true });
     },
+    // Callers handle feedback explicitly (list inline toast vs editor modal alert) to avoid duplicate reports.
+    onError: () => {},
   });
 }
 export async function testReplyRules(config: ReplyConfig, sample: unknown) {

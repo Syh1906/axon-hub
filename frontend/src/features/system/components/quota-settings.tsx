@@ -52,17 +52,17 @@ export function QuotaSettings() {
   }, []);
 
   const handleCollectionSubmit = useCallback(
-    async (e: React.FormEvent) => {
+    (e: React.FormEvent) => {
       e.preventDefault();
-      await updateProviderQuotaCollectionSettings.mutateAsync(collectionFormData);
+      updateProviderQuotaCollectionSettings.mutate(collectionFormData);
     },
     [collectionFormData, updateProviderQuotaCollectionSettings]
   );
 
   const handleRoutingSubmit = useCallback(
-    async (e: React.FormEvent) => {
+    (e: React.FormEvent) => {
       e.preventDefault();
-      await updateQuotaRoutingSettings.mutateAsync({ defaultMode: routingMode });
+      updateQuotaRoutingSettings.mutate({ defaultMode: routingMode });
     },
     [routingMode, updateQuotaRoutingSettings]
   );

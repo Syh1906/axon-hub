@@ -150,23 +150,17 @@ export function useDataStorages(variables?: Record<string, any>) {
 export function useArchiveDataStorage() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (id: string) => {
-      try {
-        const data = await graphqlRequest<{ updateDataStorage: Pick<DataStorage, 'id' | 'status'> }>(UPDATE_DATA_STORAGE_STATUS_MUTATION, {
-          id,
-          input: {
-            status: 'archived',
-          },
-        });
+      const data = await graphqlRequest<{ updateDataStorage: Pick<DataStorage, 'id' | 'status'> }>(UPDATE_DATA_STORAGE_STATUS_MUTATION, {
+        id,
+        input: {
+          status: 'archived',
+        },
+      });
 
-        return dataStorageSchema.pick({ id: true, status: true }).parse(data.updateDataStorage);
-      } catch (error) {
-        handleError(error, { context: 'Archive Data Storage' });
-        throw error;
-      }
+      return dataStorageSchema.pick({ id: true, status: true }).parse(data.updateDataStorage);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['dataStorages'] });
@@ -178,22 +172,16 @@ export function useArchiveDataStorage() {
 export function useCreateDataStorage() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: CreateDataStorageInput) => {
-      try {
-        // Validate input
-        const validatedInput = createDataStorageInputSchema.parse(input);
-        const data = await graphqlRequest<{ createDataStorage: DataStorage }>(CREATE_DATA_STORAGE_MUTATION, {
-          input: validatedInput,
-        });
-        // Validate response data
-        return dataStorageSchema.parse(data.createDataStorage);
-      } catch (error) {
-        handleError(error, { context: t('dataStorages.dialogs.create.title') });
-        throw error;
-      }
+      // Validate input
+      const validatedInput = createDataStorageInputSchema.parse(input);
+      const data = await graphqlRequest<{ createDataStorage: DataStorage }>(CREATE_DATA_STORAGE_MUTATION, {
+        input: validatedInput,
+      });
+      // Validate response data
+      return dataStorageSchema.parse(data.createDataStorage);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['dataStorages'] });
@@ -205,23 +193,17 @@ export function useCreateDataStorage() {
 export function useUpdateDataStorage() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ id, input }: { id: string; input: UpdateDataStorageInput }) => {
-      try {
-        // Validate input
-        const validatedInput = updateDataStorageInputSchema.parse(input);
-        const data = await graphqlRequest<{ updateDataStorage: DataStorage }>(UPDATE_DATA_STORAGE_MUTATION, {
-          id,
-          input: validatedInput,
-        });
-        // Use schema that includes credentials since this is for update
-        return dataStorageWithCredentialsSchema.parse(data.updateDataStorage);
-      } catch (error) {
-        handleError(error, { context: t('dataStorages.dialogs.edit.title') });
-        throw error;
-      }
+      // Validate input
+      const validatedInput = updateDataStorageInputSchema.parse(input);
+      const data = await graphqlRequest<{ updateDataStorage: DataStorage }>(UPDATE_DATA_STORAGE_MUTATION, {
+        id,
+        input: validatedInput,
+      });
+      // Use schema that includes credentials since this is for update
+      return dataStorageWithCredentialsSchema.parse(data.updateDataStorage);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['dataStorages'] });

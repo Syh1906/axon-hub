@@ -141,26 +141,19 @@ export function useRole(id: string) {
 // Mutation hooks
 export function useCreateRole() {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
   const selectedProjectId = useSelectedProjectId();
-  const { t } = useTranslation();
 
   return useMutation({
     mutationFn: async (input: CreateRoleInput) => {
-      try {
-        // Ensure projectID is set from the selected project
-        const inputWithProjectId = {
-          ...input,
-          level: 'project',
-          projectID: input.projectID || selectedProjectId,
-        };
-        const headers = selectedProjectId ? { 'X-Project-ID': selectedProjectId } : undefined;
-        const data = await graphqlRequest<{ createRole: Role }>(CREATE_ROLE_MUTATION, { input: inputWithProjectId }, headers);
-        return roleSchema.parse(data.createRole);
-      } catch (error) {
-        handleError(error, { context: t('roles.dialogs.create.title') });
-        throw error;
-      }
+      // Ensure projectID is set from the selected project
+      const inputWithProjectId = {
+        ...input,
+        level: 'project',
+        projectID: input.projectID || selectedProjectId,
+      };
+      const headers = selectedProjectId ? { 'X-Project-ID': selectedProjectId } : undefined;
+      const data = await graphqlRequest<{ createRole: Role }>(CREATE_ROLE_MUTATION, { input: inputWithProjectId }, headers);
+      return roleSchema.parse(data.createRole);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['project-roles'] });
@@ -171,20 +164,13 @@ export function useCreateRole() {
 
 export function useUpdateRole() {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
-  const { t } = useTranslation();
   const selectedProjectId = useSelectedProjectId();
 
   return useMutation({
     mutationFn: async ({ id, input }: { id: string; input: UpdateRoleInput }) => {
-      try {
-        const headers = selectedProjectId ? { 'X-Project-ID': selectedProjectId } : undefined;
-        const data = await graphqlRequest<{ updateRole: Role }>(UPDATE_ROLE_MUTATION, { id, input }, headers);
-        return roleSchema.parse(data.updateRole);
-      } catch (error) {
-        handleError(error, { context: t('roles.dialogs.edit.title') });
-        throw error;
-      }
+      const headers = selectedProjectId ? { 'X-Project-ID': selectedProjectId } : undefined;
+      const data = await graphqlRequest<{ updateRole: Role }>(UPDATE_ROLE_MUTATION, { id, input }, headers);
+      return roleSchema.parse(data.updateRole);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['project-roles'] });
@@ -196,18 +182,12 @@ export function useUpdateRole() {
 
 export function useDeleteRole() {
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
   const selectedProjectId = useSelectedProjectId();
 
   return useMutation({
     mutationFn: async (id: string) => {
-      try {
-        const headers = selectedProjectId ? { 'X-Project-ID': selectedProjectId } : undefined;
-        await graphqlRequest(DELETE_ROLE_MUTATION, { id }, headers);
-      } catch (error) {
-        handleError(error, i18n.t('common.errors.internalServerError'));
-        throw error;
-      }
+      const headers = selectedProjectId ? { 'X-Project-ID': selectedProjectId } : undefined;
+      await graphqlRequest(DELETE_ROLE_MUTATION, { id }, headers);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['project-roles'] });

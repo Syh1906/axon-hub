@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { formatInlineError } from '@/lib/error-parser';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -35,7 +36,10 @@ export function KeyGroupField({
           </SelectGroup>
         </SelectContent>
       </Select>
-      {groups.error && <p role='alert'>{groups.error.message}</p>}
+      {(() => {
+        const errText = groups.error ? formatInlineError(groups.error, 'common.errors.loadFailed') : '';
+        return errText ? <p role='alert'>{errText}</p> : null;
+      })()}
     </div>
   );
 }

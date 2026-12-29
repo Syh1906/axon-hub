@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { graphqlRequest } from '@/gql/graphql';
+import { notifyGraphQLError } from '@/lib/error-parser';
 
 const evidenceSchema = z.object({
   state: z.enum(['unknown', 'handshake_only', 'verified', 'unavailable']),
@@ -37,8 +38,9 @@ export function useWebSocketEvidence(channelID: string, modelID: string) {
   });
 }
 
-export function useVerifyChannelWebSocket() {
+export function useVerifyChannelWebSocket(options?: { silent?: boolean }) {
   const cache = useQueryClient();
+  const silent = options?.silent ?? false;
   return useMutation({
     retry: false,
     mutationFn: async (input: { channelID: string; modelID: string; reuseVerified: boolean }) => {
@@ -52,6 +54,11 @@ export function useVerifyChannelWebSocket() {
     },
     onSuccess(result, { channelID, modelID }) {
       cache.setQueryData(evidenceKey(channelID, modelID), result);
+    },
+    onError(error) {
+      if (!silent) {
+        notifyGraphQLError(error);
+      }
     },
   });
 }

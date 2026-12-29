@@ -6,7 +6,6 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { IconPlayerPlay } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -20,6 +19,7 @@ import { Channel } from '../data/schema';
 import { mergeChannelSettingsForUpdate } from '../utils/merge';
 import { ErrorDisplay } from '../utils/error-formatter';
 import { useProxyPresets, useSaveProxyPreset } from '@/features/system/data/system';
+import { formatInlineError } from '@/lib/error-parser';
 import { usePermissions } from '@/hooks/usePermissions';
 
 interface Props {
@@ -63,7 +63,7 @@ type ProxyConfig = z.infer<typeof proxyConfigSchema>;
 export function ChannelsProxyDialog({ open, onOpenChange, currentRow }: Props) {
   const { t } = useTranslation();
   const updateChannel = useUpdateChannel();
-  const testChannel = useTestChannel();
+  const testChannel = useTestChannel({ silent: true });
   const [isTesting, setIsTesting] = useState(false);
   const { data: proxyPresets = [] } = useProxyPresets();
   const saveProxyPreset = useSaveProxyPreset();
@@ -116,7 +116,6 @@ export function ChannelsProxyDialog({ open, onOpenChange, currentRow }: Props) {
           settings: nextSettings,
         },
       });
-      toast.success(t('channels.messages.updateSuccess'));
       // Auto-save to proxy presets (preserve existing name if available)
       if (hasSystemScope('write_settings') && values.type === ProxyType.URL && values.url) {
         const existingPreset = proxyPresets.find((p) => p.url === values.url);
@@ -128,8 +127,8 @@ export function ChannelsProxyDialog({ open, onOpenChange, currentRow }: Props) {
         });
       }
       onOpenChange(false);
-    } catch (_error) {
-      toast.error(t('common.errors.internalServerError'));
+    } catch {
+      // Errors are surfaced by the mutation toast.
     }
   };
 
@@ -160,22 +159,14 @@ export function ChannelsProxyDialog({ open, onOpenChange, currentRow }: Props) {
 
       setTestResult({
         success: result.success,
-        message: result.success ? result.message : result.error || 'Unknown error',
+        message: result.success ? result.message : result.error || t('channels.dialogs.proxy.testFailed'),
         latency: result.latency,
       });
-
-      if (result.success) {
-        toast.success(t('channels.dialogs.proxy.testSuccess'));
-      } else {
-        toast.error(result.error || t('channels.dialogs.proxy.testFailed'));
-      }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       setTestResult({
         success: false,
-        message: errorMessage,
+        message: formatInlineError(error, 'channels.dialogs.proxy.testFailed'),
       });
-      toast.error(errorMessage);
     } finally {
       setIsTesting(false);
     }

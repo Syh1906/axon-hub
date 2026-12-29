@@ -43,7 +43,7 @@ export function ChannelsHealthGateDialog({ open, onOpenChange }: Props) {
       await reset.mutateAsync({ channelID: currentRow.id, actualModel });
       toast.success(t('channels.healthGate.resetSuccess'));
     } catch {
-      toast.error(t('channels.healthGate.resetError'));
+      // Errors are surfaced by the mutation toast.
     }
   };
 

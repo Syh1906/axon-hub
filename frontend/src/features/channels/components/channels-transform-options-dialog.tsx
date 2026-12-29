@@ -6,7 +6,6 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Plus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -171,10 +170,9 @@ export function ChannelsTransformOptionsDialog({ open, onOpenChange, currentRow 
           settings: nextSettings,
         },
       });
-      toast.success(t('channels.messages.updateSuccess'));
       onOpenChange(false);
-    } catch (_error) {
-      toast.error(t('common.errors.internalServerError'));
+    } catch {
+      // Errors are surfaced by the mutation toast.
     }
   };
 

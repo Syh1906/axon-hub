@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { z } from 'zod';
 import { useTranslation } from 'react-i18next';
+import { formatInlineError } from '@/lib/error-parser';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -163,7 +164,12 @@ export function ReplyRuleEditor({ initial, scope, onClose, onSave, testConfig }:
       }
       setResult(await testReplyRules(testConfig(draft), input));
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const isLocalValidation = e instanceof SyntaxError || e instanceof z.ZodError;
+      if (isLocalValidation) {
+        setError(e.message);
+      } else {
+        setError(formatInlineError(e, 'common.errors.somethingWentWrong'));
+      }
     } finally {
       setBusy(false);
     }

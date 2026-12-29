@@ -199,8 +199,8 @@ export function UsersActionDialog({ currentRow, open, onOpenChange }: Props) {
 
       form.reset();
       onOpenChange(false);
-    } catch (error) {
-      toast.error(t('common.errors.userSaveFailed'));
+    } catch {
+      // Mutation error is surfaced once by the global default handler.
     }
   };
 

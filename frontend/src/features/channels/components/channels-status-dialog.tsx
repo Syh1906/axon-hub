@@ -8,6 +8,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog';
 import { useUpdateChannelStatus, useTestChannel } from '../data/channels';
 import { Channel } from '../data/schema';
 import { ErrorDisplay } from '../utils/error-formatter';
+import { formatInlineError } from '@/lib/error-parser';
 
 interface Props {
   open: boolean;
@@ -18,7 +19,7 @@ interface Props {
 export function ChannelsStatusDialog({ open, onOpenChange, currentRow }: Props) {
   const { t } = useTranslation();
   const updateChannelStatus = useUpdateChannelStatus();
-  const testChannel = useTestChannel();
+  const testChannel = useTestChannel({ silent: true });
   const [testResult, setTestResult] = useState<{
     success: boolean;
     latency?: number;
@@ -36,7 +37,8 @@ export function ChannelsStatusDialog({ open, onOpenChange, currentRow }: Props) 
       });
       onOpenChange(false);
       setTestResult(null);
-    } catch (error) {
+    } catch {
+      // Mutation error is surfaced once by the global default handler.
     }
   };
 
@@ -55,7 +57,7 @@ export function ChannelsStatusDialog({ open, onOpenChange, currentRow }: Props) 
     } catch (error) {
       setTestResult({
         success: false,
-        error: error instanceof Error ? error.message : 'Unknown error occurred',
+        error: formatInlineError(error, 'common.errors.internalServerError'),
       });
     }
   };

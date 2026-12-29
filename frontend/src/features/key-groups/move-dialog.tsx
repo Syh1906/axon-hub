@@ -116,7 +116,10 @@ export function MoveDialog({ group, onClose }: { group: Group; onClose: () => vo
               );
             })}
         </div>
-        {query.error && <p role='alert'>{formatInlineError(query.error, 'common.errors.loadFailed')}</p>}
+        {(() => {
+          const msg = query.error ? formatInlineError(query.error, 'common.errors.loadFailed') : '';
+          return msg ? <p role='alert'>{msg}</p> : null;
+        })()}
         {query.isPending && <p>{t('kg.loading')}</p>}
         {query.hasNextPage && (
           <Button variant='outline' disabled={query.isFetchingNextPage} onClick={() => query.fetchNextPage()}>

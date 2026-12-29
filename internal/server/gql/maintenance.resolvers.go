@@ -7,10 +7,10 @@ package gql
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/looplj/axonhub/internal/authz"
+	"github.com/looplj/axonhub/internal/pkg/xerrors"
 	"github.com/looplj/axonhub/internal/scopes"
 	"github.com/looplj/axonhub/internal/server/gc"
 )
@@ -18,7 +18,7 @@ import (
 // StartCleanupTask is the resolver for the startCleanupTask field.
 func (r *mutationResolver) StartCleanupTask(ctx context.Context, input gc.TriggerGcCleanupInput) (*gc.CleanupTask, error) {
 	if !scopes.UserHasScope(ctx, scopes.ScopeWriteSettings) {
-		return nil, fmt.Errorf("permission denied: requires write:settings scope")
+		return nil, xerrors.ForbiddenError("permission denied: requires write:settings scope")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -28,7 +28,7 @@ func (r *mutationResolver) StartCleanupTask(ctx context.Context, input gc.Trigge
 // SetCleanupTaskPaused is the resolver for the setCleanupTaskPaused field.
 func (r *mutationResolver) SetCleanupTaskPaused(ctx context.Context, id string, paused bool) (*gc.CleanupTask, error) {
 	if !scopes.UserHasScope(ctx, scopes.ScopeWriteSettings) {
-		return nil, fmt.Errorf("permission denied: requires write:settings scope")
+		return nil, xerrors.ForbiddenError("permission denied: requires write:settings scope")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -38,7 +38,7 @@ func (r *mutationResolver) SetCleanupTaskPaused(ctx context.Context, id string, 
 // CleanupTask is the resolver for the cleanupTask field.
 func (r *queryResolver) CleanupTask(ctx context.Context) (*gc.CleanupTask, error) {
 	if !scopes.UserHasScope(ctx, scopes.ScopeReadSettings) {
-		return nil, fmt.Errorf("permission denied: requires read:settings scope")
+		return nil, xerrors.ForbiddenError("permission denied: requires read:settings scope")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -48,7 +48,7 @@ func (r *queryResolver) CleanupTask(ctx context.Context) (*gc.CleanupTask, error
 // StorageOverview is the resolver for the storageOverview field.
 func (r *queryResolver) StorageOverview(ctx context.Context) (*gc.StorageOverview, error) {
 	if !scopes.UserHasScope(ctx, scopes.ScopeReadSettings) {
-		return nil, fmt.Errorf("permission denied: requires read:settings scope")
+		return nil, xerrors.ForbiddenError("permission denied: requires read:settings scope")
 	}
 	return r.gcWorker.StorageOverview(authz.WithSystemBypass(ctx, "maintenance-storage-overview"))
 }

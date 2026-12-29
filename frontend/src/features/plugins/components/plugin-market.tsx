@@ -11,6 +11,7 @@ import {
   IconSearch,
 } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
+import { formatInlineError } from '@/lib/error-parser';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { usePluginMarket, type PluginMarketEntry } from '../data/plugins';
@@ -54,7 +55,7 @@ export function PluginMarket({ search, canManage, busy, onInstall }: PluginMarke
       <PluginEmptyState
         icon={<IconBuildingStore />}
         title={t('plugins.market.loadFailed')}
-        description={marketQuery.error instanceof Error ? marketQuery.error.message : undefined}
+        description={formatInlineError(marketQuery.error, 'plugins.market.loadFailed') || undefined}
         action={
           <Button type='button' variant='outline' size='sm' onClick={() => marketQuery.refetch()}>
             {t('plugins.page.retry')}

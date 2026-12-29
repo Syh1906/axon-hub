@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { IconKey, IconLoader2, IconPlayerPlay, IconTrash, IconUpload } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
+import { formatInlineError } from '@/lib/error-parser';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -282,7 +283,7 @@ export function ChannelsAPIKeyManagementDialog({ open, onOpenChange }: ChannelsA
       if (!abortRef.current) {
         setTestResults((prev) => ({ ...prev, [key]: result }));
       }
-    } catch {
+    } catch (error) {
       if (!abortRef.current) {
         setTestResults((prev) => ({
           ...prev,
@@ -290,7 +291,7 @@ export function ChannelsAPIKeyManagementDialog({ open, onOpenChange }: ChannelsA
             keyPrefix: maskAPIKey(key),
             success: false,
             latency: 0,
-            error: t('channels.dialogs.testAPIKeys.requestFailed'),
+            error: formatInlineError(error, 'channels.dialogs.testAPIKeys.requestFailed'),
             disabled: false,
           },
         }));
@@ -323,7 +324,7 @@ export function ChannelsAPIKeyManagementDialog({ open, onOpenChange }: ChannelsA
         if (!abortRef.current) {
           setTestResults((prev) => ({ ...prev, [key]: result }));
         }
-      } catch {
+      } catch (error) {
         if (!abortRef.current) {
           setTestResults((prev) => ({
             ...prev,
@@ -331,7 +332,7 @@ export function ChannelsAPIKeyManagementDialog({ open, onOpenChange }: ChannelsA
               keyPrefix: maskAPIKey(key),
               success: false,
               latency: 0,
-              error: t('channels.dialogs.testAPIKeys.requestFailed'),
+              error: formatInlineError(error, 'channels.dialogs.testAPIKeys.requestFailed'),
               disabled: false,
             },
           }));

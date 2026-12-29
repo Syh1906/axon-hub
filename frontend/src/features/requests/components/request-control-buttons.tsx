@@ -33,7 +33,6 @@ function ControlDialog({ target, close }: { target: Target; close: () => void })
       else toast.info(t(`requests.control.${action}.unavailable`));
       close();
     },
-    onError: () => toast.error(t(`requests.control.${action}.failed`)),
     onSettled: () => {
       for (const key of ['requests', 'request-continuations', 'request', 'request-executions', 'request-log-status-counts']) {
         void client.invalidateQueries({ queryKey: [key] });

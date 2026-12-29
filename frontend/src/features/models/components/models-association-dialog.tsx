@@ -5,6 +5,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { IconPlus, IconTrash, IconChevronDown, IconChevronUp, IconInfoCircle } from '@tabler/icons-react';
 import { useQueryModels } from '@/gql/models';
 import { useTranslation } from 'react-i18next';
+import { formatInlineError } from '@/lib/error-parser';
 import { extractNumberIDAsNumber } from '@/lib/utils';
 import { useDebounce } from '@/hooks/use-debounce';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -902,7 +903,7 @@ export function ModelsAssociationDialog() {
         }
       } catch (error) {
         if (active) {
-          setPreviewError(error instanceof Error ? error.message : t('common.errors.loadFailed'));
+          setPreviewError(formatInlineError(error, 'common.errors.loadFailed'));
           setConnections([]);
         }
       }

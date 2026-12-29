@@ -238,10 +238,9 @@ export function ChannelsOverrideDialog({ open, onOpenChange, currentRow }: Props
           settings: nextSettings,
         },
       });
-      toast.success(t('channels.messages.updateSuccess'));
       onOpenChange(false);
-    } catch (_error) {
-      toast.error(t('common.errors.internalServerError'));
+    } catch {
+      // Errors are surfaced by the mutation toast.
     }
   };
 

@@ -5,7 +5,6 @@ import { z } from 'zod';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner';
 import { Info } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -130,10 +129,9 @@ export function ChannelsRateLimitDialog({ open, onOpenChange, currentRow }: Prop
           settings: nextSettings,
         },
       });
-      toast.success(t('channels.messages.updateSuccess'));
       onOpenChange(false);
-    } catch (_error) {
-      toast.error(t('common.errors.internalServerError'));
+    } catch {
+      // Errors are surfaced by the mutation toast.
     }
   };
 

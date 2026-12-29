@@ -6,6 +6,7 @@ import { IconCheck, IconCopy, IconMailPlus } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { apiRequest } from '@/lib/api-client';
+import { notifyGraphQLError } from '@/lib/error-parser';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { extractNumberIDAsNumber } from '@/lib/utils';
 import { useSelectedProjectId } from '@/stores/projectStore';
@@ -80,7 +81,7 @@ export function UsersInviteDialog({ open, onOpenChange }: Props) {
       setInviteLink(url.toString());
       toast.success(t('users.messages.invitationCreated'));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : t('common.errors.internalServerError'));
+      notifyGraphQLError(error);
     }
   };
 

@@ -52,7 +52,6 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         onError: () => {
           completedRef.current = false;
           setShowPrompt(true);
-          toast.error(t('common.errors.onboardingFailed'));
         },
       });
     },

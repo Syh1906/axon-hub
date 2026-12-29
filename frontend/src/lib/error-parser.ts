@@ -84,8 +84,8 @@ export function classifyMutationOutcome(error: unknown): MutationOutcomeClassifi
       return { kind: 'auth', requestId };
     }
 
-    // Any HTTP 5xx (even if body contains extensions) or server timeout/internal error stays uncertain.
-    if (typeof err.status === 'number' && err.status >= 500) {
+    // Any HTTP 5xx or HTTP 408 Request Timeout (even if body contains extensions) stays uncertain.
+    if (typeof err.status === 'number' && (err.status >= 500 || err.status === 408)) {
       return { kind: 'uncertain', requestId };
     }
 

@@ -340,6 +340,44 @@ test('useErrorHandler invokes onErrorCode/onDuplicate, skips non-GraphQL errors,
   assert.equal(dupRes.type, 'duplicate');
   assert.equal(__toasts.length, 0);
 
+  // HTTP 500 carrying DUPLICATE_NAME/CONFLICT must bypass onDuplicate/onErrorCode and report server error
+  resetToasts();
+  let dupCalledOn500 = false;
+  let codeCalledOn500 = false;
+  const server500Dup = handleError(
+    {
+      name: 'GraphQLRequestError',
+      status: 500,
+      requestId: 'req-500-dup',
+      message: 'duplicate',
+      extensions: { code: 'DUPLICATE_NAME', resource: 'template', field: 'name', value: 'leaked' },
+    },
+    {
+      onDuplicate: () => {
+        dupCalledOn500 = true;
+      },
+      onErrorCode: () => {
+        codeCalledOn500 = true;
+        return true;
+      },
+    }
+  );
+  assert.equal(dupCalledOn500, false);
+  assert.equal(codeCalledOn500, false);
+  assert.equal(server500Dup.type, 'unknown');
+  assert.equal(__toasts.length, 1);
+  assert.equal(__toasts[0].msg, 'common.errors.internalServerError');
+
+  // HTTP 408 Request Timeout even with FORBIDDEN stays uncertain in classifyMutationOutcome
+  const timeoutOutcome = classifyMutationOutcome({
+    name: 'GraphQLRequestError',
+    status: 408,
+    requestId: 'req-408',
+    extensions: { code: 'FORBIDDEN' },
+  });
+  assert.equal(timeoutOutcome.kind, 'uncertain');
+  assert.equal(timeoutOutcome.requestId, 'req-408');
+
   // Non-string extensions.code never throws TypeError in code.toLowerCase()
   resetToasts();
   const malformedRes = handleError(
@@ -348,4 +386,178 @@ test('useErrorHandler invokes onErrorCode/onDuplicate, skips non-GraphQL errors,
   );
   assert.equal(malformedRes.code, 'INTERNAL_SERVER_ERROR');
   assert.equal(malformedRes.type, 'internal_server_error');
+});
+
+test('production useDeleteRole rolls back optimistic cache and surfaces exactly one safe toast on failure', async () => {
+  resetToasts();
+  const rolesSource = ts.transpileModule(
+    readFileSync(join(import.meta.dirname, '../features/roles/data/roles.ts'), 'utf8'),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }
+  ).outputText;
+
+  const client = new QueryClient({
+    defaultOptions: {
+      mutations: {
+        onError: (error) => {
+          notifyGraphQLError(error);
+        },
+      },
+    },
+  });
+
+  const initialData = {
+    edges: [
+      { node: { id: 'role-1', name: 'Admin' }, cursor: 'c1' },
+      { node: { id: 'role-2', name: 'Viewer' }, cursor: 'c2' },
+    ],
+    totalCount: 2,
+  };
+  client.setQueryData(['roles', 'list'], initialData);
+
+  const serverError = Object.assign(new Error('role in use'), {
+    name: 'GraphQLRequestError',
+    status: 500,
+    requestId: 'req-role-del-500',
+  });
+  let inFlightCache = null;
+  const deps = {
+    '@tanstack/react-query': {
+      useQueryClient: () => client,
+      useQuery: (opts) => opts,
+      useMutation: (opts) => opts,
+    },
+    'react-i18next': { useTranslation: () => ({ t: (k) => k }) },
+    '@/gql/graphql': {
+      graphqlRequest: async () => {
+        inFlightCache = client.getQueryData(['roles', 'list']);
+        throw serverError;
+      },
+    },
+    sonner: { toast: { success() {}, error() {} } },
+    '@/lib/i18n': { default: { t: (k) => k } },
+    '@/hooks/use-error-handler': { useErrorHandler: () => ({ handleError() {} }) },
+    '@/lib/error-parser': { notifyGraphQLError },
+    './schema': { roleConnectionSchema: {}, roleSchema: {} },
+  };
+  const exports = {};
+  new Function('require', 'exports', rolesSource)((name) => {
+    assert.ok(name in deps, `unexpected dependency in roles.ts: ${name}`);
+    return deps[name];
+  }, exports);
+
+  const observer = new MutationObserver(client, exports.useDeleteRole());
+  await assert.rejects(observer.mutate('role-1'), (err) => err === serverError);
+
+  assert.equal(inFlightCache?.totalCount, 1, 'optimistic delete must remove role-1 before request settles');
+  assert.deepEqual(
+    inFlightCache?.edges.map((e) => e.node.id),
+    ['role-2']
+  );
+  assert.deepEqual(client.getQueryData(['roles', 'list']), initialData, 'optimistic delete must roll back on failure');
+  assert.equal(__toasts.length, 1, 'rollback onError must notify exactly once without duplicating global handler');
+  assert.equal(__toasts[0].msg, 'common.errors.internalServerError');
+  assert.match(String(__toasts[0].opts?.description ?? ''), /req-role-del-500/);
+});
+
+test('production useTestChannel enforces silent mode and single-toast behavior across GraphQL errors and business failure', async () => {
+  const channelsSource = ts.transpileModule(
+    readFileSync(join(import.meta.dirname, '../features/channels/data/channels.ts'), 'utf8'),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }
+  ).outputText;
+
+  let nextImpl = async () => ({ testChannel: { latency: 12, success: true } });
+  const directToasts = [];
+  const client = new QueryClient({
+    defaultOptions: {
+      mutations: {
+        onError: (error) => {
+          notifyGraphQLError(error);
+        },
+      },
+    },
+  });
+
+  const chainProxy = new Proxy(function () {}, {
+    get: () => chainProxy,
+    apply: () => chainProxy,
+  });
+  const deps = {
+    react: { useEffect() {} },
+    zod: require('zod'),
+    '@tanstack/react-query': {
+      keepPreviousData: undefined,
+      useQueryClient: () => client,
+      useQuery: (opts) => opts,
+      useMutation: (opts) => opts,
+    },
+    '@/gql/graphql': {
+      graphqlRequest: (...args) => nextImpl(...args),
+    },
+    '@/gql/prices': { MODEL_PRICE_FIELDS: '' },
+    'react-i18next': { useTranslation: () => ({ t: (k) => k }) },
+    sonner: {
+      toast: {
+        success: (msg) => directToasts.push({ kind: 'success', msg }),
+        error: (msg) => directToasts.push({ kind: 'error', msg }),
+      },
+    },
+    '@/stores/projectStore': { useSelectedProjectId: () => '1' },
+    '@/hooks/use-error-handler': { useErrorHandler: () => ({ handleError() {} }) },
+    '@/lib/error-parser': { notifyGraphQLError },
+    '../utils/merge': { mergeChannelSettingsForUpdate: (v) => v },
+    './channel-create-operations': { CREATE_CHANNEL_MUTATION: '', DUPLICATE_CHANNEL_MUTATION: '', BULK_CREATE_CHANNELS_MUTATION: '' },
+    './channel-identity-cache': { invalidateChannelIdentityQueries: async () => {} },
+    './channel-query-error': { shouldNotifyChannelQueryError: () => false },
+    './channel-upstream-refresh': { invalidateChannelUpstreamStates: async () => {} },
+    './channel-query-fields': new Proxy({}, { get: () => '' }),
+    './channel-probe': { useChannelProbeData: () => ({}) },
+    './schema': new Proxy({}, { get: () => chainProxy }),
+  };
+  const exports = {};
+  new Function('require', 'exports', channelsSource)((name) => {
+    assert.ok(name in deps, `unexpected dependency in channels.ts: ${name}`);
+    return deps[name];
+  }, exports);
+
+  const serverErr = Object.assign(new Error('upstream boom'), {
+    name: 'GraphQLRequestError',
+    status: 502,
+    requestId: 'req-ch-502',
+  });
+
+  // 1. silent: true suppresses both thrown GraphQL error and business success:false
+  resetToasts();
+  directToasts.length = 0;
+  nextImpl = async () => {
+    throw serverErr;
+  };
+  const silentObserver = new MutationObserver(client, exports.useTestChannel({ silent: true }));
+  await assert.rejects(silentObserver.mutate({ channelID: '1' }), (err) => err === serverErr);
+  assert.equal(__toasts.length, 0, 'silent useTestChannel must suppress global and hook error toasts');
+  assert.equal(directToasts.length, 0);
+
+  nextImpl = async () => ({ testChannel: { latency: 0, success: false, error: 'bad api key' } });
+  const silentBiz = await silentObserver.mutate({ channelID: '1' });
+  assert.equal(silentBiz.success, false);
+  assert.equal(__toasts.length, 0);
+  assert.equal(directToasts.length, 0, 'silent useTestChannel must suppress business failure toast');
+
+  // 2. default (non-silent) surfaces exactly one safe toast on GraphQL throw and one on success:false
+  resetToasts();
+  directToasts.length = 0;
+  nextImpl = async () => {
+    throw serverErr;
+  };
+  const loudObserver = new MutationObserver(client, exports.useTestChannel());
+  await assert.rejects(loudObserver.mutate({ channelID: '1' }), (err) => err === serverErr);
+  assert.equal(__toasts.length, 1, 'default useTestChannel must notify exactly once via notifyGraphQLError');
+  assert.equal(__toasts[0].msg, 'common.errors.internalServerError');
+
+  resetToasts();
+  directToasts.length = 0;
+  nextImpl = async () => ({ testChannel: { latency: 0, success: false, error: 'bad api key' } });
+  await loudObserver.mutate({ channelID: '1' });
+  assert.equal(directToasts.length, 1);
+  assert.equal(directToasts[0].kind, 'error');
+  assert.equal(directToasts[0].msg, 'bad api key');
 });

@@ -4,6 +4,7 @@ import { RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/stores/authStore';
 import { apiRequest } from '@/lib/api-client';
+import { formatInlineError } from '@/lib/error-parser';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
@@ -46,9 +47,13 @@ export function CodexPublicCatalogPanel({ canEdit }: { canEdit: boolean }) {
     onError: () => client.invalidateQueries({ queryKey: key }),
   });
   const data = query.data;
-  const saveError = action.variables !== 'check' ? action.error?.message : undefined;
+  const saveError =
+    action.variables !== 'check' && action.error ? formatInlineError(action.error, 'common.errors.somethingWentWrong') : undefined;
   const checkError =
-    data?.lastError || (action.variables === 'check' && action.context?.checkedAt === data?.checkedAt ? action.error?.message : undefined);
+    data?.lastError ||
+    (action.variables === 'check' && action.context?.checkedAt === data?.checkedAt && action.error
+      ? formatInlineError(action.error, 'common.errors.somethingWentWrong')
+      : undefined);
   const disabled = !canEdit || data?.blocked || action.isPending;
   const format = (value: number | null) => (value == null ? '—' : value.toLocaleString(i18n.language));
   return (

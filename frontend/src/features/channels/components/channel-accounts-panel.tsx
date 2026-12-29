@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { notifyGraphQLError } from '@/lib/error-parser';
 import { useSystemTime } from '@/hooks/use-system-time';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -67,8 +68,8 @@ function AccountForm({
           : t(`channels.upstream.errors.${result.errorCode}`, { defaultValue: t('channels.upstream.verifyFailed') })
       );
       if (result.success) refresh.mutate({ channelIds: [state.channelId], force: true, includeDisabled: true });
-    } catch {
-      toast.error(t('channels.upstream.verifyFailed'));
+    } catch (error) {
+      notifyGraphQLError(error, { fallbackKey: 'channels.upstream.verifyFailed' });
     } finally {
       setVerifying(false);
     }

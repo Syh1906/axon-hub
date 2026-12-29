@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useTranslation } from 'react-i18next';
+import { formatInlineError } from '@/lib/error-parser';
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -304,10 +305,15 @@ export function RulesActionDialog() {
                   </label>
                   <div className='rounded-md bg-muted p-3 text-sm'>
                     {previewMutation.isError ? (
-                      <div className='flex items-start gap-2 text-destructive'>
-                        <AlertCircle className='h-4 w-4 mt-0.5 flex-shrink-0' />
-                        <span>{previewMutation.error instanceof Error ? previewMutation.error.message : t('promptProtectionRules.test.invalidPattern')}</span>
-                      </div>
+                      (() => {
+                        const previewErr = formatInlineError(previewMutation.error, 'promptProtectionRules.test.invalidPattern');
+                        return previewErr ? (
+                          <div className='flex items-start gap-2 text-destructive'>
+                            <AlertCircle className='h-4 w-4 mt-0.5 flex-shrink-0' />
+                            <span>{previewErr}</span>
+                          </div>
+                        ) : null;
+                      })()
                     ) : previewMutation.data?.hasMatch ? (
                       <div className='flex items-start gap-2 text-green-600 dark:text-green-400'>
                         <CheckCircle2 className='h-4 w-4 mt-0.5 flex-shrink-0' />

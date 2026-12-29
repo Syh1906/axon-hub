@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { graphqlRequest } from '@/gql/graphql';
-import { useErrorHandler } from '@/hooks/use-error-handler';
 import {
   CreatePromptProtectionRuleInput,
   PreviewPromptProtectionRuleInput,
@@ -155,17 +154,11 @@ export function useQueryPromptProtectionRules(args: QueryRulesArgs) {
 export function useCreatePromptProtectionRule() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: CreatePromptProtectionRuleInput) => {
-      try {
-        const data = await graphqlRequest<{ createPromptProtectionRule: PromptProtectionRule }>(CREATE_RULE_MUTATION, { input });
-        return promptProtectionRuleSchema.parse(data.createPromptProtectionRule);
-      } catch (error) {
-        handleError(error, { context: t('promptProtectionRules.dialogs.create.title') });
-        throw error;
-      }
+      const data = await graphqlRequest<{ createPromptProtectionRule: PromptProtectionRule }>(CREATE_RULE_MUTATION, { input });
+      return promptProtectionRuleSchema.parse(data.createPromptProtectionRule);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['prompt-protection-rules'] });
@@ -177,17 +170,11 @@ export function useCreatePromptProtectionRule() {
 export function useUpdatePromptProtectionRule() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ id, input }: { id: string; input: UpdatePromptProtectionRuleInput }) => {
-      try {
-        const data = await graphqlRequest<{ updatePromptProtectionRule: PromptProtectionRule }>(UPDATE_RULE_MUTATION, { id, input });
-        return promptProtectionRuleSchema.parse(data.updatePromptProtectionRule);
-      } catch (error) {
-        handleError(error, { context: t('promptProtectionRules.dialogs.edit.title') });
-        throw error;
-      }
+      const data = await graphqlRequest<{ updatePromptProtectionRule: PromptProtectionRule }>(UPDATE_RULE_MUTATION, { id, input });
+      return promptProtectionRuleSchema.parse(data.updatePromptProtectionRule);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['prompt-protection-rules'] });
@@ -199,16 +186,10 @@ export function useUpdatePromptProtectionRule() {
 export function useDeletePromptProtectionRule() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (id: string) => {
-      try {
-        await graphqlRequest(DELETE_RULE_MUTATION, { id });
-      } catch (error) {
-        handleError(error, { context: 'Delete Prompt Protection Rule' });
-        throw error;
-      }
+      await graphqlRequest(DELETE_RULE_MUTATION, { id });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['prompt-protection-rules'] });
@@ -220,16 +201,10 @@ export function useDeletePromptProtectionRule() {
 export function useUpdatePromptProtectionRuleStatus() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ id, status }: { id: string; status: 'enabled' | 'disabled' }) => {
-      try {
-        await graphqlRequest(UPDATE_RULE_STATUS_MUTATION, { id, status });
-      } catch (error) {
-        handleError(error, { context: 'Update Prompt Protection Rule Status' });
-        throw error;
-      }
+      await graphqlRequest(UPDATE_RULE_STATUS_MUTATION, { id, status });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['prompt-protection-rules'] });
@@ -241,16 +216,10 @@ export function useUpdatePromptProtectionRuleStatus() {
 export function useBulkDeletePromptProtectionRules() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (ids: string[]) => {
-      try {
-        await graphqlRequest(BULK_DELETE_RULES_MUTATION, { ids });
-      } catch (error) {
-        handleError(error, { context: 'Bulk Delete Prompt Protection Rules' });
-        throw error;
-      }
+      await graphqlRequest(BULK_DELETE_RULES_MUTATION, { ids });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['prompt-protection-rules'] });
@@ -262,16 +231,10 @@ export function useBulkDeletePromptProtectionRules() {
 export function useBulkEnablePromptProtectionRules() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (ids: string[]) => {
-      try {
-        await graphqlRequest(BULK_ENABLE_RULES_MUTATION, { ids });
-      } catch (error) {
-        handleError(error, { context: 'Bulk Enable Prompt Protection Rules' });
-        throw error;
-      }
+      await graphqlRequest(BULK_ENABLE_RULES_MUTATION, { ids });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['prompt-protection-rules'] });
@@ -286,22 +249,17 @@ export function usePreviewPromptProtectionRule() {
       const data = await graphqlRequest<{ previewPromptProtectionRule: PromptProtectionRulePreviewResult }>(PREVIEW_RULE_MUTATION, { input });
       return promptProtectionRulePreviewResultSchema.parse(data.previewPromptProtectionRule);
     },
+    onError: () => {},
   });
 }
 
 export function useBulkDisablePromptProtectionRules() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (ids: string[]) => {
-      try {
-        await graphqlRequest(BULK_DISABLE_RULES_MUTATION, { ids });
-      } catch (error) {
-        handleError(error, { context: 'Bulk Disable Prompt Protection Rules' });
-        throw error;
-      }
+      await graphqlRequest(BULK_DISABLE_RULES_MUTATION, { ids });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['prompt-protection-rules'] });

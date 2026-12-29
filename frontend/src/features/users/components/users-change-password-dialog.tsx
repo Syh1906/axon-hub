@@ -6,6 +6,7 @@ import { graphqlRequest } from '@/gql/graphql';
 import { UPDATE_USER_MUTATION } from '@/gql/users';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { notifyGraphQLError } from '@/lib/error-parser';
 import { formatUserName } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -47,8 +48,8 @@ export function UsersChangePasswordDialog({ currentRow, open, onOpenChange }: Pr
       form.reset();
       onOpenChange(false);
     } catch (error) {
-          toast.error(t('common.errors.internalServerError'));
-        }
+      notifyGraphQLError(error);
+    }
   };
 
   return (

@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { RefreshCw, Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { notifyGraphQLError } from '@/lib/error-parser';
 import { cn } from '@/lib/utils';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Button } from '@/components/ui/button';
@@ -226,8 +227,8 @@ export function RefreshPageUpstreamsButton({ channelIds }: { channelIds: string[
       } else {
         toast.success(summary);
       }
-    } catch {
-      toast.error(t('channels.upstream.refreshFailed'));
+    } catch (error) {
+      notifyGraphQLError(error, { fallbackKey: 'channels.upstream.refreshFailed' });
     } finally {
       setRunning(false);
     }

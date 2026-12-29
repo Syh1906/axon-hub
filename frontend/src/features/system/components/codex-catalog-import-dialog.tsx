@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { apiRequest } from '@/lib/api-client';
+import { formatInlineError, LocalValidationError } from '@/lib/error-parser';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -57,7 +58,7 @@ export function CodexCatalogImportDialog({
       let catalog;
       if (source === 'manual') {
         const cache = JSON.parse(raw);
-        if (!Array.isArray(cache?.models)) throw new Error(t('system.codex.import.invalid'));
+        if (!Array.isArray(cache?.models)) throw new LocalValidationError(t('system.codex.import.invalid'));
         catalog = { models: cache.models, client_version: cache.client_version };
         setCacheInfo([cache.client_version, cache.fetched_at].filter(Boolean).join(' · '));
       }
@@ -71,7 +72,13 @@ export function CodexCatalogImportDialog({
       else setPreview(result);
     } catch (cause) {
       setPreview(undefined);
-      setError(cause instanceof SyntaxError ? t('system.codex.import.invalid') : cause instanceof Error ? cause.message : String(cause));
+      if (cause instanceof SyntaxError) {
+        setError(t('system.codex.import.invalid'));
+      } else if (cause instanceof LocalValidationError) {
+        setError(cause.message);
+      } else {
+        setError(formatInlineError(cause, 'common.errors.somethingWentWrong'));
+      }
     } finally {
       setBusy(false);
     }

@@ -145,6 +145,8 @@ export function usePauseCleanupTask() {
     onSuccess: (task) => {
       client.setQueryData(['cleanupTask'], task);
     },
+    // CleanupTaskProgress renders pause/resume errors inline; suppress global fallback toast.
+    onError: () => {},
     onSettled: () => {
       void client.invalidateQueries({ queryKey: ['cleanupTask'] });
     },

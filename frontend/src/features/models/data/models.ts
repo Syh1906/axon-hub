@@ -4,7 +4,6 @@ import { graphqlRequest } from '@/gql/graphql';
 import { MODEL_PRICE_FIELDS } from '@/gql/prices';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import { useErrorHandler } from '@/hooks/use-error-handler';
 import { modelPriceSchema } from '@/features/channels/data/schema';
 import { Model, ModelConnection, CreateModelInput, UpdateModelInput, modelConnectionSchema, modelSchema } from './schema';
 import { modelCardInputSchema } from './schema';
@@ -629,7 +628,6 @@ export function useQueryAllModels(args: QueryAllModelsArgs, options?: { enabled?
 export function useCreateModel() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (input: CreateModelInput) => {
@@ -642,16 +640,12 @@ export function useCreateModel() {
       queryClient.invalidateQueries({ queryKey: ['models'] });
       toast.success(t('models.messages.createSuccess'));
     },
-    onError: (error) => {
-      handleError(error, { context: t('models.dialogs.create.title') });
-    },
   });
 }
 
 export function useBulkCreateModels() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (inputs: CreateModelInput[]) => {
@@ -664,16 +658,12 @@ export function useBulkCreateModels() {
       queryClient.invalidateQueries({ queryKey: ['models'] });
       toast.success(t('models.messages.bulkCreateSuccess', { count: variables.length }));
     },
-    onError: (error) => {
-      handleError(error, { context: 'Bulk Create Models' });
-    },
   });
 }
 
 export function useUpdateModel() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ id, input }: { id: string; input: UpdateModelInput }) => {
@@ -687,16 +677,12 @@ export function useUpdateModel() {
       queryClient.invalidateQueries({ queryKey: ['models'] });
       toast.success(t('models.messages.updateSuccess'));
     },
-    onError: (error) => {
-      handleError(error, { context: t('models.dialogs.edit.title') });
-    },
   });
 }
 
 export function useDeleteModel() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (id: string) => {
@@ -705,9 +691,6 @@ export function useDeleteModel() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['models'] });
       toast.success(t('models.messages.deleteSuccess'));
-    },
-    onError: (error) => {
-      handleError(error, { context: 'Delete Model' });
     },
   });
 }
@@ -721,7 +704,6 @@ const UPDATE_MODEL_STATUS_MUTATION = `
 export function useUpdateModelStatus() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async ({ id, status }: { id: string; status: 'enabled' | 'archived' }) => {
@@ -733,27 +715,17 @@ export function useUpdateModelStatus() {
       const statusKey = variables.status === 'archived' ? 'archiveSuccess' : 'restoreSuccess';
       toast.success(t(`models.messages.${statusKey}`));
     },
-    onError: (error, variables) => {
-      const contextKey = variables.status === 'archived' ? 'archiveTitle' : 'restoreTitle';
-      handleError(error, { context: t(`models.dialogs.status.${contextKey}`) });
-    },
   });
 }
 
 export function useBulkDisableModels() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (ids: string[]) => {
-      try {
-        const data = await graphqlRequest<{ bulkDisableModels: boolean }>(BULK_DISABLE_MODELS_MUTATION, { ids });
-        return data.bulkDisableModels;
-      } catch (error) {
-        handleError(error, { context: 'Bulk Disable Models' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ bulkDisableModels: boolean }>(BULK_DISABLE_MODELS_MUTATION, { ids });
+      return data.bulkDisableModels;
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['models'] });
@@ -765,17 +737,11 @@ export function useBulkDisableModels() {
 export function useBulkEnableModels() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (ids: string[]) => {
-      try {
-        const data = await graphqlRequest<{ bulkEnableModels: boolean }>(BULK_ENABLE_MODELS_MUTATION, { ids });
-        return data.bulkEnableModels;
-      } catch (error) {
-        handleError(error, { context: 'Bulk Enable Models' });
-        throw error;
-      }
+      const data = await graphqlRequest<{ bulkEnableModels: boolean }>(BULK_ENABLE_MODELS_MUTATION, { ids });
+      return data.bulkEnableModels;
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['models'] });
@@ -917,7 +883,10 @@ export async function queryModelChannelConnections(
 }
 
 export function useQueryModelChannelConnections(requestModelID?: string, previewModelID?: string) {
-  return useMutation({ mutationFn: (associations: ModelAssociationInput[]) => queryModelChannelConnections(associations, requestModelID, previewModelID) });
+  return useMutation({
+    mutationFn: (associations: ModelAssociationInput[]) => queryModelChannelConnections(associations, requestModelID, previewModelID),
+    onError: () => {},
+  });
 }
 
 // Re-read before appending so unrelated settings and recently added rules survive.

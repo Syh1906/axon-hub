@@ -8,6 +8,7 @@ import { graphqlRequest } from '@/gql/graphql';
 import { ROLES_QUERY } from '@/gql/roles';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { notifyGraphQLError } from '@/lib/error-parser';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -185,7 +186,7 @@ export function UsersAddToProjectDialog({ currentRow, open, onOpenChange }: Prop
       form.reset();
       onOpenChange(false);
     } catch (error) {
-      toast.error(t('common.errors.somethingWentWrong'));
+      notifyGraphQLError(error);
     } finally {
       setSubmitting(false);
     }

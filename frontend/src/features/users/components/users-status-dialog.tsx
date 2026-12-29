@@ -1,9 +1,7 @@
 'use client';
 
-import { useState } from 'react';
 import { IconUserCheck, IconUserOff } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner';
 import { formatUserName } from '@/lib/utils';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { User } from '../data/schema';
@@ -29,9 +27,9 @@ export function UsersStatusDialog({ open, onOpenChange, currentRow }: Props) {
         status: newStatus,
       });
       onOpenChange(false);
-    } catch (error) {
-          toast.error(t('common.errors.somethingWentWrong'));
-        }
+    } catch {
+      // Mutation error is surfaced once by the global default handler.
+    }
   };
 
   return (

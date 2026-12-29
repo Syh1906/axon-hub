@@ -6,6 +6,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { notifyGraphQLError } from '@/lib/error-parser';
 import { useHorizontalScroll } from '@/hooks/use-horizontal-scroll';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Button } from '@/components/ui/button';
@@ -981,7 +982,7 @@ export function useChannelActionDialog({ currentRow, duplicateFromRow, open, onO
       setXaiSSOToken('');
       toast.success(t('channels.dialogs.xaiSso.messages.imported'));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
+      notifyGraphQLError(error, { fallbackKey: 'common.errors.somethingWentWrong' });
     } finally {
       setIsImportingXAISSO(false);
     }
@@ -1445,7 +1446,6 @@ export function useChannelActionDialog({ currentRow, duplicateFromRow, open, onO
       });
 
       if (result.error) {
-        toast.error(result.error);
         return;
       }
 
