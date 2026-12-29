@@ -17,6 +17,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/apikey"
 	"github.com/looplj/axonhub/internal/ent/apikeychannelrate"
 	"github.com/looplj/axonhub/internal/ent/budgetaccount"
+	"github.com/looplj/axonhub/internal/pkg/xerrors"
 )
 
 // DeletedAPIKeyPrefix identifies non-secret deletion records retained by backups.
@@ -40,13 +41,13 @@ func apiKeyCacheIdentity(key *ent.APIKey) string {
 // The complete selection commits together; authorization or storage failures
 // leave every selected key unchanged.
 func (s *APIKeyService) DeleteAPIKeys(ctx context.Context, ids []int) error {
-	projectID, err := s.managementProject(ctx)
+	projectID, ctx, err := s.managementProjectWithUser(ctx)
 	if err != nil {
 		return err
 	}
 	ids = lo.Uniq(ids)
 	if len(ids) == 0 {
-		return fmt.Errorf("select at least one API key")
+		return xerrors.InvalidInputError("select at least one API key")
 	}
 	slices.Sort(ids)
 	var originals []string
@@ -74,15 +75,12 @@ func (s *APIKeyService) DeleteAPIKeys(ctx context.Context, ids []int) error {
 			return err
 		}
 		if len(keys) != len(ids) {
-			return fmt.Errorf("selected API keys no longer exist or are not accessible; reload before deleting")
+			return xerrors.NewCodedError(xerrors.ErrCodeNotFound, "selected API keys no longer exist or are not accessible; reload before deleting")
 		}
 		actor, _ := contexts.GetUser(ctx)
 		for _, key := range keys {
-			if key.Type == apikey.TypeNoauth {
-				return fmt.Errorf("system API keys cannot be deleted")
-			}
-			if key.Type == apikey.TypePersonal && key.UserID != actor.ID {
-				return fmt.Errorf("personal API keys can only be deleted by their creator")
+			if err := checkWritableAPIKey(actor, key, "deleted"); err != nil {
+				return err
 			}
 		}
 		for _, key := range keys {
@@ -96,7 +94,7 @@ func (s *APIKeyService) DeleteAPIKeys(ctx context.Context, ids []int) error {
 				return err
 			}
 			if count != 1 {
-				return fmt.Errorf("API key changed during deletion; reload before deleting")
+				return xerrors.ConflictError("API key changed during deletion; reload before deleting")
 			}
 			originals = append(originals, key.Key)
 		}
@@ -106,10 +104,7 @@ func (s *APIKeyService) DeleteAPIKeys(ctx context.Context, ids []int) error {
 			return err
 		}
 		runAfterCommit(ctx, func(committedCtx context.Context) {
-			for _, key := range originals {
-				s.APIKeyCache.Invalidate(buildAPIKeyCacheKey(key))
-			}
-			s.invalidateAPIKeyCaches(committedCtx, originals...)
+			s.evictAPIKeyCaches(committedCtx, originals...)
 		})
 		return nil
 	})

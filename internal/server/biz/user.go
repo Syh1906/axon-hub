@@ -177,9 +177,7 @@ func (s *UserService) UpdateUser(ctx context.Context, id int, input ent.UpdateUs
 		return nil, fmt.Errorf("failed to update user: %w", err)
 	}
 
-	runAfterCommit(ctx, func(ctx context.Context) {
-		s.invalidateUserCache(ctx, id)
-	})
+	s.invalidateUserCache(ctx, id)
 
 	return user, nil
 }
@@ -257,9 +255,7 @@ func (s *UserService) UpdateUserStatus(ctx context.Context, id int, status user.
 			}
 		}
 
-		runAfterCommit(ctx, func(ctx context.Context) {
-			s.invalidateUserCache(ctx, id)
-		})
+		s.invalidateUserCache(ctx, id)
 
 		return nil
 	})
@@ -290,7 +286,7 @@ func (s *UserService) GetUserByID(ctx context.Context, id int) (*ent.User, error
 		WithProjects().
 		WithProjectUsers().
 		WithOidcIdentities().
-		Only(ctx)
+		Only(contexts.WithPrimaryRead(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("failed to get user: %w", err)
 	}
@@ -310,15 +306,20 @@ func buildUserCacheKey(id int) string {
 	return fmt.Sprintf("user:v2:%d", id)
 }
 
-// invalidateUserCache removes a user from cache.
+// invalidateUserCache removes a user from cache strictly after the surrounding
+// transaction commits so concurrent requests never repopulate uncommitted roles.
 func (s *UserService) invalidateUserCache(ctx context.Context, id int) {
 	cacheKey := buildUserCacheKey(id)
-	_ = s.UserCache.Delete(ctx, cacheKey)
+	runAfterCommit(ctx, func(committedCtx context.Context) {
+		_ = s.UserCache.Delete(committedCtx, cacheKey)
+	})
 }
 
-// clearUserCache clears all user cache.
+// clearUserCache clears all user cache strictly after the surrounding transaction commits.
 func (s *UserService) clearUserCache(ctx context.Context) {
-	_ = s.UserCache.Clear(ctx)
+	runAfterCommit(ctx, func(committedCtx context.Context) {
+		_ = s.UserCache.Clear(committedCtx)
+	})
 }
 
 // ConvertUserToUserInfo converts ent.User to objects.UserInfo.
@@ -495,10 +496,7 @@ func (s *UserService) afterMembershipSave(ctx context.Context, member *ent.UserP
 	if saveTx != ent.TxFromContext(ctx) {
 		member.Unwrap()
 	}
-	userID := member.UserID
-	runAfterCommit(ctx, func(ctx context.Context) {
-		s.invalidateUserCache(ctx, userID)
-	})
+	s.invalidateUserCache(ctx, member.UserID)
 }
 
 // RemoveUserFromProject removes a user from a project.

@@ -242,6 +242,7 @@
   "common.errors.userSaveFailed": "Failed to save user",
   "common.errors.duplicateName": "Name '{{value}}' already exists. Please choose a different name.",
   "common.errors.duplicateKey": "This item already exists. Please use different values.",
+  "common.errors.conflict": "This item was modified by another operation. Refresh and try again.",
   "common.errors.notFound": "{{resource}} not found",
   "common.errors.resourceFallback": "Resource",
   "common.errors.forbidden": "You don't have permission to perform this action",

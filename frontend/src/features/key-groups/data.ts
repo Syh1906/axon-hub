@@ -1,5 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { graphqlRequest } from '@/gql/graphql';
+import { LocalValidationError } from '@/lib/error-parser';
+import i18n from '@/lib/i18n';
 import { useSelectedProjectId } from '@/stores/projectStore';
 import { buildGUID } from '@/lib/utils';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -49,14 +51,16 @@ export type Group = {
 };
 export type Member = {
   id: string;
+  userID: string | null;
   name: string;
   type: string;
   status: string;
   updatedAt: string;
   groupRef: number | null;
-  allowedIps: string[];
+  allowedIps: string[] | null;
   profiles: { activeProfile: string } | null;
 };
+export const normalizeAllowedIps = (ips: string[] | null | undefined): string[] => ips ?? [];
 type GroupPage = {
   items: Group[];
   total: number;
@@ -65,13 +69,13 @@ type GroupPage = {
   nextGrantExpiry: string | null;
   pluginColumns?: GroupReport | null;
 };
-export const memberFields = 'id name type status updatedAt groupRef allowedIps profiles { activeProfile }';
+export const memberFields = 'id userID name type status updatedAt groupRef allowedIps profiles { activeProfile }';
 const resultFields = 'rowID success error groupID keyIDs';
 export function useManagementAPI() {
   const project = useSelectedProjectId();
   const cache = useQueryClient();
   const request = <T>(query: string, variables?: Record<string, unknown>) => {
-    if (!project) throw new Error('Project required');
+    if (!project) throw new LocalValidationError(i18n.t('apikeys.delete.projectRequired'));
     return graphqlRequest<T>(query, variables, { 'X-Project-ID': project });
   };
   return {

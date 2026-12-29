@@ -1,6 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { nanoid } from 'nanoid';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { classifyMutationOutcome, LocalValidationError } from '@/lib/error-parser';
 import { useSelectedProjectId } from '@/stores/projectStore';
 import { extractNumberID } from '@/lib/utils';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -10,8 +12,21 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { useKeyGroups } from '@/features/apikeys/data/groups';
 import { useManagementAPI, type ManagementRow, type Result } from './data';
 import { csvCell } from './drafts';
-import { managementError } from './errors';
-import { notifyPendingRecovery, pendingKey, readPending, savePending } from './pending';
+import { formatSafeManagementError, managementError } from './errors';
+import { notifyPendingRecovery, notifyPendingSettled, pendingKey, readPending, savePending, subscribePendingSettled } from './pending';
+
+const PRE_EXECUTION_REJECTION_CODES: Record<string, true> = {
+  FORBIDDEN: true,
+  INVALID_INPUT: true,
+  VALIDATION_FAILED: true,
+};
+
+export function shouldReleasePendingOnTopLevelError(recover: boolean, error: unknown): boolean {
+  if (recover) return false;
+  const outcome = classifyMutationOutcome(error);
+  if (outcome.kind === 'auth' || outcome.kind === 'local') return true;
+  return outcome.kind === 'rejected' && PRE_EXECUTION_REJECTION_CODES[outcome.code] === true;
+}
 
 export function useSubmission(
   restore = false,
@@ -33,6 +48,17 @@ export function useSubmission(
   const [uncertain, setUncertain] = useState(!!restored);
   const pending = useRef(restored);
   const [submitted, setSubmitted] = useState<ManagementRow[]>(restored?.rows ?? []);
+  useEffect(
+    () =>
+      subscribePendingSettled(() => {
+        if (pending.current && readPending(storageKey)?.id !== pending.current.id) {
+          pending.current = null;
+          setUncertain(false);
+          setError('');
+        }
+      }),
+    [storageKey]
+  );
   const inspect = async (rows: ManagementRow[]) => {
     if (running.current) return;
     running.current = true;
@@ -51,7 +77,8 @@ export function useSubmission(
       setPreviewRows(structuredClone(rows));
       setFingerprint(JSON.stringify(rows));
     } catch (e) {
-      setError((e as Error).message);
+      const msg = formatSafeManagementError(e);
+      if (msg) setError(msg);
     } finally {
       setBusy(false);
       running.current = false;
@@ -66,14 +93,20 @@ export function useSubmission(
     running.current = true;
     setBusy(true);
     setError('');
-    if (!recover) {
-      pending.current = { id: crypto.randomUUID(), rows: structuredClone(rows) };
-      savePending(storageKey, pending.current);
-      setSubmitted(structuredClone(rows));
-    }
-    const batch = pending.current;
+    let succeeded = false;
     try {
+      if (!recover) {
+        pending.current = { id: nanoid(), rows: structuredClone(rows) };
+        savePending(storageKey, pending.current);
+        setSubmitted(structuredClone(rows));
+      }
+      const batch = pending.current;
       if (!batch) return;
+      if (recover && readPending(storageKey)?.id !== batch.id) {
+        pending.current = null;
+        setUncertain(false);
+        return;
+      }
       const known = recover ? await api.recover(batch.id) : [];
       const remaining = batch.rows.filter((r) => !known.some((k) => k.rowID === r.rowID));
       const received = remaining.length ? await api.apply(batch.id, remaining) : [];
@@ -85,18 +118,34 @@ export function useSubmission(
       setUncertain(false);
       setFingerprint('');
       pending.current = null;
-      savePending(storageKey, null);
+      if (readPending(storageKey)?.id === batch.id) {
+        savePending(storageKey, null);
+      }
+      succeeded = true;
+      notifyPendingSettled();
       if (options.notifyCompletion) notifyPendingRecovery();
     } catch (e) {
-      setUncertain(true);
-      setError((e as Error).message);
-      if (!recover) notifyPendingRecovery();
+      if (shouldReleasePendingOnTopLevelError(recover, e)) {
+        const failedBatch = pending.current;
+        pending.current = null;
+        if (failedBatch && readPending(storageKey)?.id === failedBatch.id) {
+          savePending(storageKey, null);
+        }
+        setUncertain(false);
+        const msg = formatSafeManagementError(e);
+        if (msg) setError(msg);
+      } else {
+        setUncertain(true);
+        const msg = formatSafeManagementError(e, 'kg.error.uncertain');
+        if (msg) setError(msg);
+        if (!recover) notifyPendingRecovery();
+      }
     } finally {
       setBusy(false);
       running.current = false;
     }
     // 已收到服务端结果后，刷新失败不应把已完成的批次重新标为未知。
-    if (!pending.current) await api.refresh(options.verifyGroups, options.verifyKey);
+    if (succeeded) await api.refresh(options.verifyGroups, options.verifyKey);
   };
   return {
     busy,
@@ -167,21 +216,22 @@ export function SubmissionActions({ flow, rows, directLabel }: { flow: Submissio
   const approved = rows.filter((r) => flow.preview.some((p) => p.rowID === r.rowID && p.success));
   return (
     <div className='flex flex-col gap-2'>
-      {flow.error && (
-        <p role='alert' className='text-destructive text-sm'>
-          {flow.error}
-        </p>
-      )}
       {flow.uncertain ? (
         <>
-          <p role='status' className='text-sm'>
-            {t('kg.uncertain')}
+          <p role='alert' className='text-destructive text-sm'>
+            {flow.error || t('kg.uncertain')}
           </p>
           <Button disabled={flow.busy} onClick={() => flow.execute(true)}>
             {t('kg.recover')}
           </Button>
         </>
       ) : (
+        <>
+          {flow.error && (
+            <p role='alert' className='text-destructive text-sm'>
+              {flow.error}
+            </p>
+          )}
         <div className='flex flex-wrap items-center justify-end gap-3'>
           {!directLabel && valid && (
             <span className='text-sm'>{t('kg.previewCount', { valid: approved.length, invalid: rows.length - approved.length })}</span>
@@ -198,6 +248,7 @@ export function SubmissionActions({ flow, rows, directLabel }: { flow: Submissio
             {flow.busy ? t('kg.working') : (directLabel ?? t('kg.submitValid', { count: approved.length }))}
           </Button>
         </div>
+        </>
       )}
     </div>
   );
@@ -216,7 +267,7 @@ export function ResultsPanel({ flow, labels, onContinue }: { flow: Submission; l
       const ids = rows.flatMap((r) => r.keyIDs);
       const records = [];
       for (let i = 0; i < ids.length; i += 100) records.push(...(await api.credentials(ids.slice(i, i + 100))));
-      if (records.length !== ids.length) throw new Error(t('kg.resultsUnavailable'));
+      if (records.length !== ids.length) throw new LocalValidationError(t('kg.resultsUnavailable'));
       const texts = records.map((k) => {
         const row = rows.find((r) => r.keyIDs.includes(Number(extractNumberID(k.id))));
         const group =
@@ -235,7 +286,8 @@ export function ResultsPanel({ flow, labels, onContinue }: { flow: Submission; l
       } else await navigator.clipboard.writeText(content);
       toast.success(t(download ? 'kg.exported' : 'kg.copied'));
     } catch (e) {
-      toast.error((e as Error).message);
+      const msg = formatSafeManagementError(e);
+      if (msg) toast.error(msg);
     } finally {
       setCopying(false);
     }
@@ -305,7 +357,7 @@ export function ResultsPanel({ flow, labels, onContinue }: { flow: Submission; l
             navigator.clipboard
               .writeText(location.origin + '/v1')
               .then(() => toast.success(t('kg.copied')))
-              .catch((e) => toast.error(e.message))
+              .catch(() => toast.error(t('common.errors.copyFailed')))
           }
         >
           {t('kg.copyAPI')}
@@ -317,7 +369,7 @@ export function ResultsPanel({ flow, labels, onContinue }: { flow: Submission; l
             navigator.clipboard
               .writeText(location.origin + '/self-usage')
               .then(() => toast.success(t('kg.copied')))
-              .catch((e) => toast.error(e.message))
+              .catch(() => toast.error(t('common.errors.copyFailed')))
           }
         >
           {t('kg.copyUsage')}

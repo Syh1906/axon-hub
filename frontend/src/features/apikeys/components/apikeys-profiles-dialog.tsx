@@ -73,13 +73,21 @@ interface ApiKeyProfilesDialogProps {
   onOpenChange: (open: boolean) => void;
   onSubmit: (data: UpdateApiKeyProfilesInput) => void;
   loading?: boolean;
+  apiKeyName?: string;
   initialData?: {
     activeProfile: string;
     profiles: ApiKeyProfile[];
   };
 }
 
-export function ApiKeyProfilesDialog({ open, onOpenChange, onSubmit, loading = false, initialData }: ApiKeyProfilesDialogProps) {
+export function ApiKeyProfilesDialog({
+  open,
+  onOpenChange,
+  onSubmit,
+  loading = false,
+  apiKeyName,
+  initialData,
+}: ApiKeyProfilesDialogProps) {
   const { t } = useTranslation();
   const { selectedApiKey } = useApiKeysContext();
   const selectedProjectId = useSelectedProjectId();
@@ -294,7 +302,7 @@ export function ApiKeyProfilesDialog({ open, onOpenChange, onSubmit, loading = f
           </DialogTitle>
           <DialogDescription>
             {t('apikeys.profiles.description', {
-              name: selectedApiKey?.displayName ?? selectedApiKey?.name,
+              name: apiKeyName || selectedApiKey?.displayName || selectedApiKey?.name || '',
             })}
           </DialogDescription>
         </DialogHeader>

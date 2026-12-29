@@ -16,6 +16,8 @@ function managementAPI(client, onApply) {
       onApply(variables);
       return { applyKeyManagement: [{ rowID: 'edit', success: true, keyIDs: [17] }] };
     } },
+    '@/lib/error-parser': { LocalValidationError: class LocalValidationError extends Error { isLocalValidation = true; } },
+    '@/lib/i18n': { default: { t: (key) => key } },
     '@/stores/projectStore': { useSelectedProjectId: () => 'project-a' },
     '@/lib/utils': {},
     '@/hooks/usePermissions': {},

@@ -12,6 +12,7 @@ import { Switch } from '@/components/ui/switch';
 import { ScopesSelect } from '@/components/scopes-select';
 import { useApiKeysContext } from '../context/apikeys-context';
 import { useCreateApiKey } from '../data/apikeys';
+import { canCreateProjectApiKey } from '../data/permissions';
 import { CreateApiKeyInput, createApiKeyInputSchema } from '../data/schema';
 import { KeyGroupField } from './key-group-field';
 
@@ -19,8 +20,8 @@ export function ApiKeysCreateDialog() {
   const { t } = useTranslation();
   const { isDialogOpen, closeDialog, openDialog, setSelectedApiKey } = useApiKeysContext();
   const createApiKey = useCreateApiKey();
-  const { hasProjectScope } = usePermissions();
-  const canCreateProjectApiKey = hasProjectScope('write_users') && hasProjectScope('write_roles');
+  const { hasScope } = usePermissions();
+  const allowProjectApiKey = canCreateProjectApiKey(hasScope);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [ipRestrictionEnabled, setIPRestrictionEnabled] = useState(false);
   const [ipInput, setIpInput] = useState('');
@@ -40,10 +41,10 @@ export function ApiKeysCreateDialog() {
   const apiKeyType = form.watch('type');
 
   useEffect(() => {
-    if (!canCreateProjectApiKey && form.getValues('type') === 'user') {
+    if (!allowProjectApiKey && form.getValues('type') === 'user') {
       form.setValue('type', 'personal');
     }
-  }, [canCreateProjectApiKey, form]);
+  }, [allowProjectApiKey, form]);
 
   const onSubmit = async (data: CreateApiKeyInput) => {
     setIsSubmitting(true);
@@ -109,8 +110,8 @@ export function ApiKeysCreateDialog() {
                 <FormItem className='space-y-3'>
                   <FormLabel>{t('apikeys.dialogs.fields.type.label')}</FormLabel>
                   <FormControl>
-                    <RadioGroup onValueChange={field.onChange} defaultValue={field.value} className='flex flex-col space-y-1'>
-                      {canCreateProjectApiKey && (
+                    <RadioGroup onValueChange={field.onChange} value={field.value} className='flex flex-col space-y-1'>
+                      {allowProjectApiKey && (
                         <FormItem className='flex items-center space-y-0 space-x-3'>
                           <FormControl>
                             <RadioGroupItem value='user' />

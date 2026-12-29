@@ -7,20 +7,23 @@ import (
 
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
+	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/apikey"
 	"github.com/looplj/axonhub/internal/ent/apikeygroup"
 	"github.com/looplj/axonhub/internal/ent/apikeyprofiletemplate"
 	"github.com/looplj/axonhub/internal/pkg/budget"
+	"github.com/looplj/axonhub/internal/pkg/xerrors"
+	"github.com/looplj/axonhub/internal/scopes"
 )
 
 func validateManagementRows(rows []*KeyManagementRow) error {
 	if len(rows) == 0 || len(rows) > 100 {
-		return fmt.Errorf("submit between 1 and 100 rows")
+		return xerrors.InvalidInputError("submit between 1 and 100 rows")
 	}
 	seen := map[string]bool{}
 	for _, row := range rows {
 		if row == nil || row.RowID == "" || len(row.RowID) > 64 || seen[row.RowID] {
-			return fmt.Errorf("row IDs must be distinct and contain 1 to 64 characters")
+			return xerrors.InvalidInputError("row IDs must be distinct and contain 1 to 64 characters")
 		}
 		seen[row.RowID] = true
 	}
@@ -28,6 +31,10 @@ func validateManagementRows(rows []*KeyManagementRow) error {
 }
 
 func (s *APIKeyService) validateManagementRow(ctx context.Context, projectID int, row *KeyManagementRow) error {
+	return s.validateManagementRowWithKey(ctx, projectID, row, nil)
+}
+
+func (s *APIKeyService) validateManagementRowWithKey(ctx context.Context, projectID int, row *KeyManagementRow, lockedKey *ent.APIKey) error {
 	db := s.entFromContext(ctx)
 	if row == nil {
 		return fmt.Errorf("missing row")
@@ -122,19 +129,27 @@ func (s *APIKeyService) validateManagementRow(ctx context.Context, projectID int
 				}
 			}
 		} else {
-			key, err := db.APIKey.Query().Where(apikey.ProjectIDEQ(projectID), apikey.IDEQ(*row.TargetID)).Only(ctx)
-			if err != nil {
-				return err
+			key := lockedKey
+			if key == nil {
+				var err error
+				key, err = db.APIKey.Query().Where(apikey.ProjectIDEQ(projectID), apikey.IDEQ(*row.TargetID)).Only(ctx)
+				if err != nil {
+					return err
+				}
 			}
 			if row.UpdatedAt == nil || !row.UpdatedAt.Equal(key.UpdatedAt) {
 				return fmt.Errorf("key changed; reload before saving")
 			}
-			if key.Type == apikey.TypeNoauth {
-				return fmt.Errorf("system key cannot be managed here")
-			}
 			actor, _ := contexts.GetUser(ctx)
-			if key.Type == apikey.TypePersonal && key.UserID != actor.ID {
-				return fmt.Errorf("personal API key can only be modified by its creator")
+			if key.Type == apikey.TypeNoauth {
+				return xerrors.NewCodedErrorWithExtensions(
+					xerrors.ErrCodeForbidden,
+					"system key cannot be managed here",
+					map[string]any{"resource": "api_key_noauth"},
+				)
+			}
+			if err := checkWritableAPIKey(actor, key, "modified"); err != nil {
+				return err
 			}
 			name, group := key.Name, key.GroupRef
 			if row.Name != nil {
@@ -214,6 +229,25 @@ func (s *APIKeyService) validateManagementRow(ctx context.Context, projectID int
 		if key.Type == "service_account" && len(key.Scopes) == 0 {
 			return fmt.Errorf("service account scopes must be explicitly selected")
 		}
+		if key.Type == "user" || key.Type == "service_account" {
+			actor, _ := contexts.GetUser(ctx)
+			if actor == nil {
+				return fmt.Errorf("user not found in context")
+			}
+			validator := NewPermissionValidator()
+			if key.Type == "user" {
+				if err := validator.CanGrantScopes(ctx, []string{
+					string(scopes.ScopeWriteUsers),
+					string(scopes.ScopeWriteRoles),
+				}, &projectID); err != nil {
+					return fmt.Errorf("only project owner or admin can create user API keys")
+				}
+			} else if len(key.Scopes) > 0 {
+				if err := validator.CanGrantAPIKeyScopes(ctx, actor, key.Scopes, projectID); err != nil {
+					return fmt.Errorf("insufficient permissions to grant requested scopes")
+				}
+			}
+		}
 		if err := s.validateBudgetPatch(ctx, key.Budget); err != nil {
 			return err
 		}
@@ -261,7 +295,7 @@ func (s *APIKeyService) validateBudgetPatch(ctx context.Context, patch *KeyBudge
 }
 
 func (s *APIKeyService) PreviewKeyManagement(ctx context.Context, rows []*KeyManagementRow) ([]*KeyManagementResult, error) {
-	projectID, err := s.managementProject(ctx)
+	projectID, ctx, err := s.managementProjectWithUser(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -329,7 +363,7 @@ func (s *APIKeyService) PreviewKeyManagement(ctx context.Context, rows []*KeyMan
 		}
 		result.Success = err == nil
 		if err != nil {
-			result.Error = err.Error()
+			result.Error = sanitizeManagementRowError(ctx, err)
 		}
 		results = append(results, result)
 	}

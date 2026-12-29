@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 
-	"entgo.io/contrib/entgql"
 	"entgo.io/ent/privacy"
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/99designs/gqlgen/graphql/handler"
@@ -97,30 +96,8 @@ type GraphqlHandler struct {
 	executable graphql.ExecutableSchema
 }
 
-// skipMutationTransaction lists mutations that must not run inside the request
-// transaction. Channel tests perform long-running provider requests that can
-// outlive the admin request deadline, which would roll back a transaction bound
-// to it; matching on fields instead of operation names also covers anonymous
-// operations and the single-key test. BulkImportChannels manages one
-// transaction per row to preserve its partial-success behavior.
-var skipMutationTransaction = entgql.SkipIfHasFields(
-	"interruptRequest",
-	"terminateRequestSession",
-	"testChannel",
-	"testChannelAPIKeys",
-	"testChannelAPIKey",
-	"bulkImportChannels",
-	"refreshChannelUpstreams",
-	"verifyChannelUpstreamAccount",
-	"saveChannelUpstreamAccount",
-	"probeChannelAddress",
-	"detectChannelEndpoints",
-	"saveAPIKeyBudget",
-	"resetAPIKeyBudget",
-	"startCleanupTask",
-	"setCleanupTaskPaused",
-	"triggerGcCleanup",
-)
+// skipMutationTransactionFields is defined in transaction.go so fragment spreads,
+// inline fragments, aliases, and directives are resolved via graphql.CollectFields.
 
 // maxBackupUploadSize bounds what the restore mutation accepts through the
 // multipart transport. gqlgen defaults MaxUploadSize to 32 MiB, but a real
@@ -175,10 +152,7 @@ func NewGraphqlHandlers(deps Dependencies) *GraphqlHandler {
 		return next(withRequestUsageCache(withRequestSpeedCache(withKeyIdentityCache(withUsagePriceLoader(ctx, deps.Ent)))))
 	})
 	gqlSrv.AroundOperations(apiKeyReadOnly)
-	gqlSrv.Use(transactioner{entgql.Transactioner{
-		TxOpener:   deps.Ent,
-		SkipTxFunc: skipMutationTransaction,
-	}})
+	gqlSrv.Use(newTransactioner(deps.Ent))
 
 	gqlSrv.SetErrorPresenter(presentGraphqlError)
 
@@ -229,14 +203,7 @@ func newSchemaFromDeps(deps Dependencies) graphql.ExecutableSchema {
 	)
 }
 
-var (
-	skipTestChannelTransaction = entgql.SkipOperations("TestChannel", "TestChannelAPIKeys")
-	skipBulkImportTransaction  = entgql.SkipIfHasFields("bulkImportChannels")
-)
-
-func skipGraphqlTransaction(op *ast.OperationDefinition) bool {
-	return skipMutationTransaction(op)
-}
+// Plugin GraphQL shares newTransactioner with the admin surface.
 
 func presentGraphqlError(ctx context.Context, err error) *gqlerror.Error {
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -288,10 +255,7 @@ func newPluginGraphqlHandler(schema graphql.ExecutableSchema, client *ent.Client
 	srv.Use(extension.FixedComplexityLimit(pluginGraphqlComplexityLimit))
 	srv.Use(&loggingTracer{})
 	srv.AroundOperations(rejectPluginGraphqlOperation)
-	srv.Use(transactioner{entgql.Transactioner{
-		TxOpener:   client,
-		SkipTxFunc: skipGraphqlTransaction,
-	}})
+	srv.Use(newTransactioner(client))
 	srv.SetErrorPresenter(presentGraphqlError)
 	return &pluginGraphqlHTTPHandler{
 		handler: srv,

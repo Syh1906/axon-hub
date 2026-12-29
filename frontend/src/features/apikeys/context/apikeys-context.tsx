@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useRef } from 'react';
+import { createContext, useCallback, useContext, useState, useRef } from 'react';
 import { useSelectedProjectId } from '@/stores/projectStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { defaultGroupsKey, readDefaultGroups } from '../data/default-groups';
@@ -16,7 +16,15 @@ type ApiKeyDialogType =
   | 'bulkDisable'
   | 'bulkArchive'
   | 'bulkEnable'
+  | 'bulkDelete'
   | 'rotate';
+
+const BULK_DIALOG_TYPES: Partial<Record<ApiKeyDialogType, true>> = {
+  bulkDisable: true,
+  bulkArchive: true,
+  bulkEnable: true,
+  bulkDelete: true,
+};
 
 interface ApiKeysContextType {
   groupFilters: number[];
@@ -24,8 +32,9 @@ interface ApiKeysContextType {
   groupStorageKey: string;
   selectedApiKey: ApiKey | null;
   setSelectedApiKey: (apiKey: ApiKey | null) => void;
-  selectedApiKeys: ApiKey[];
-  setSelectedApiKeys: (apiKeys: ApiKey[]) => void;
+  bulkActionTargets: ApiKey[];
+  liveApiKeys: ApiKey[];
+  setLiveApiKeys: (apiKeys: ApiKey[]) => void;
   isDialogOpen: Record<ApiKeyDialogType, boolean>;
   openDialog: (type: ApiKeyDialogType, apiKey?: ApiKey | ApiKey[]) => void;
   closeDialog: (type?: ApiKeyDialogType) => void;
@@ -41,7 +50,8 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
   const groupStorageKey = defaultGroupsKey(user?.id ?? '', project ?? '');
   const [groupFilters, setGroupFilters] = useState<number[]>(() => readDefaultGroups(groupStorageKey));
   const [selectedApiKey, setSelectedApiKey] = useState<ApiKey | null>(null);
-  const [selectedApiKeys, setSelectedApiKeys] = useState<ApiKey[]>([]);
+  const [bulkActionTargets, setBulkActionTargets] = useState<ApiKey[]>([]);
+  const [liveApiKeys, setLiveApiKeys] = useState<ApiKey[]>([]);
   const [isDialogOpen, setIsDialogOpen] = useState<Record<ApiKeyDialogType, boolean>>({
     create: false,
     edit: false,
@@ -54,24 +64,31 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
     bulkDisable: false,
     bulkArchive: false,
     bulkEnable: false,
+    bulkDelete: false,
     rotate: false,
   });
   const resetRowSelectionRef = useRef<() => void>(() => {});
 
-  const openDialog = (type: ApiKeyDialogType, apiKey?: ApiKey | ApiKey[]) => {
+  const openDialog = useCallback((type: ApiKeyDialogType, apiKey?: ApiKey | ApiKey[]) => {
     if (apiKey) {
       if (Array.isArray(apiKey)) {
-        setSelectedApiKeys(apiKey);
+        if (BULK_DIALOG_TYPES[type]) {
+          // Freeze immutable target snapshot independently from live table selection.
+          setBulkActionTargets([...apiKey]);
+        }
       } else {
         setSelectedApiKey(apiKey);
       }
     }
     setIsDialogOpen((prev) => ({ ...prev, [type]: true }));
-  };
+  }, []);
 
-  const closeDialog = (type?: ApiKeyDialogType) => {
+  const closeDialog = useCallback((type?: ApiKeyDialogType) => {
     if (type) {
       setIsDialogOpen((prev) => ({ ...prev, [type]: false }));
+      if (BULK_DIALOG_TYPES[type]) {
+        setBulkActionTargets([]);
+      }
       if (
         type === 'delete' ||
         type === 'edit' ||
@@ -82,9 +99,6 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
         type === 'rotate'
       ) {
         setSelectedApiKey(null);
-      }
-      if (type === 'bulkDisable' || type === 'bulkArchive' || type === 'bulkEnable') {
-        setSelectedApiKeys([]);
       }
     } else {
       // Close all dialogs
@@ -100,12 +114,21 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
         bulkDisable: false,
         bulkArchive: false,
         bulkEnable: false,
+        bulkDelete: false,
         rotate: false,
       });
       setSelectedApiKey(null);
-      setSelectedApiKeys([]);
+      setBulkActionTargets([]);
     }
-  };
+  }, []);
+
+  const resetRowSelection = useCallback(() => {
+    resetRowSelectionRef.current();
+  }, []);
+
+  const setResetRowSelection = useCallback((fn: () => void) => {
+    resetRowSelectionRef.current = fn;
+  }, []);
 
   return (
     <ApiKeysContext.Provider
@@ -115,15 +138,14 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
         groupStorageKey,
         selectedApiKey,
         setSelectedApiKey,
-        selectedApiKeys,
-        setSelectedApiKeys,
+        bulkActionTargets,
+        liveApiKeys,
+        setLiveApiKeys,
         isDialogOpen,
         openDialog,
         closeDialog,
-        resetRowSelection: () => resetRowSelectionRef.current(),
-        setResetRowSelection: (fn: () => void) => {
-          resetRowSelectionRef.current = fn;
-        },
+        resetRowSelection,
+        setResetRowSelection,
       }}
     >
       {children}

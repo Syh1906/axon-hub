@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
+import { nanoid } from 'nanoid';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { classifyMutationOutcome, formatInlineError, notifyGraphQLError } from '@/lib/error-parser';
 import { useSelectedProjectId } from '@/stores/projectStore';
 import { cn } from '@/lib/utils';
 import { currencyFractionDigits } from '@/utils/currency-display';
@@ -68,17 +70,55 @@ export function BudgetResetPanel({ target, view, onClose, onLock, single }: Pane
   // 从密钥菜单直达重置时，外层弹窗刚读取过同一份详情。
   const detail = useBudget(target, true, undefined, single ? 0 : 1_000);
   const [snapshot, setSnapshot] = useState<BudgetView>();
-  const [operationID, setOperationID] = useState(() => crypto.randomUUID());
+  const [operationID, setOperationID] = useState(() => nanoid());
   const [choices, setChoices] = useState<Partial<Record<BudgetPeriod, ResetChoice>>>({});
+  const [reloading, setReloading] = useState(false);
+  const [reloadError, setReloadError] = useState('');
   const mutation = useBudgetMutation(target, true);
-  const busy = mutation.isPending;
+  const busy = mutation.isPending || reloading;
   const current = snapshot ?? view;
   const windows = resetWindows(current, single?.period);
   const input = resetInput(current, choices, operationID);
   const preview = useBudgetResetPreview(target, input, !!snapshot && !busy && !mutation.error);
-  const error = mutation.error ?? preview.error ?? (!snapshot ? detail.error : null);
-  const stale = error?.message.includes('reload the reset preview');
-  const retry = mutation.error && !stale ? mutation.variables : undefined;
+  const readError = !mutation.error ? (preview.error ?? (!snapshot ? detail.error : null)) : null;
+  const error = mutation.error ?? readError;
+  const mutationOutcome = mutation.error ? classifyMutationOutcome(mutation.error) : null;
+  const silentAuthError = mutationOutcome?.kind === 'auth';
+  const stale = mutationOutcome?.kind === 'rejected' && mutationOutcome.code === 'CONFLICT';
+  const notFound = mutationOutcome?.kind === 'rejected' && mutationOutcome.code === 'NOT_FOUND';
+  const rejected = mutationOutcome?.kind === 'rejected' && mutationOutcome.code !== 'CONFLICT';
+  const retry =
+    mutation.error && !stale && !rejected && !silentAuthError && mutationOutcome?.kind !== 'local'
+      ? mutation.variables
+      : undefined;
+  const visibleError = silentAuthError ? null : error;
+  const errorText = mutation.error
+    ? silentAuthError
+      ? ''
+      : mutationOutcome?.kind === 'local'
+        ? mutationOutcome.message
+        : stale
+          ? t('budgets.staleReset')
+          : notFound
+            ? t('apikeys.delete.errors.notFoundOrChanged')
+            : mutationOutcome?.kind === 'rejected'
+              ? mutationOutcome.code === 'FORBIDDEN'
+                ? mutationOutcome.resource === 'api_key_personal_owner'
+                  ? t('kg.error.personalOwnerOnly')
+                  : mutationOutcome.resource === 'api_key_noauth'
+                    ? t('kg.error.systemKeyProtected')
+                    : t('common.errors.forbidden')
+                : t('common.errors.validationError')
+              : mutationOutcome?.kind === 'uncertain'
+                ? t('budgets.resetUncertain')
+                : t('common.errors.internalServerError')
+    : readError
+      ? formatInlineError(readError, 'common.errors.loadFailed')
+      : '';
+  const errorRequestId =
+    mutation.error && mutationOutcome && 'requestId' in mutationOutcome && mutationOutcome.requestId
+      ? mutationOutcome.requestId
+      : undefined;
 
   const period = single?.period;
   useEffect(() => {
@@ -92,11 +132,25 @@ export function BudgetResetPanel({ target, view, onClose, onLock, single }: Pane
   }, [busy, onLock]);
 
   async function reload() {
-    mutation.reset();
-    setSnapshot(undefined);
-    setChoices({});
-    setOperationID(crypto.randomUUID());
-    await detail.refetch();
+    if (reloading || mutation.isPending) return;
+    setReloading(true);
+    setReloadError('');
+    try {
+      // Preserve the pending operationID and retry payload until fresh state is
+      // actually fetched; if refetch fails, the user can still retry safely.
+      const res = await detail.refetch();
+      if (!res.isError && res.data) {
+        mutation.reset();
+        setSnapshot(res.data);
+        const selected = res.data.windows.find((w) => w.period === period);
+        setChoices(selected && Number(selected.limit) > 0 ? { [selected.period]: defaultReset(selected) } : {});
+        setOperationID(nanoid());
+      } else if (res.isError) {
+        setReloadError(formatInlineError(res.error, 'common.errors.loadFailed'));
+      }
+    } finally {
+      setReloading(false);
+    }
   }
   async function refreshLists() {
     const scope = [user?.id, project];
@@ -106,6 +160,7 @@ export function BudgetResetPanel({ target, view, onClose, onLock, single }: Pane
     ]);
   }
   async function confirm() {
+    setReloadError('');
     try {
       await mutation.mutateAsync(retry ?? input);
     } catch {
@@ -118,7 +173,10 @@ export function BudgetResetPanel({ target, view, onClose, onLock, single }: Pane
       await refreshLists();
     } catch {
       toast.error(t('kg.quick.readFailed'), {
-        action: { label: t('budgets.reload'), onClick: () => void refreshLists().catch((e: Error) => toast.error(e.message)) },
+        action: {
+          label: t('budgets.reload'),
+          onClick: () => void refreshLists().catch((e: unknown) => notifyGraphQLError(e, { fallbackKey: 'kg.quick.readFailed' })),
+        },
       });
     }
   }
@@ -201,14 +259,16 @@ export function BudgetResetPanel({ target, view, onClose, onLock, single }: Pane
         )}
         {(!single || !windows[0]?.temporaryUntil) && <p className='text-muted-foreground text-xs'>{t('budgets.impact.' + target.kind)}</p>}
       </div>
-      {error && (
+      {visibleError && errorText && (
         <div role='alert' className='text-destructive flex shrink-0 items-center gap-2 text-sm'>
-          <span className='max-h-20 min-w-0 overflow-y-auto break-words'>{stale ? t('budgets.staleReset') : error.message}</span>
-          {!retry && (
-            <Button className='ml-auto' variant='link' size='sm' type='button' disabled={busy} onClick={reload}>
-              {t('budgets.reload')}
-            </Button>
-          )}
+          <span className='max-h-20 min-w-0 overflow-y-auto break-words'>
+            {errorText}
+            {errorRequestId ? ` (${t('common.loadFailure.requestId', { id: errorRequestId })})` : ''}
+            {reloadError ? ` · ${reloadError}` : ''}
+          </span>
+          <Button className='ml-auto' variant='link' size='sm' type='button' disabled={busy} onClick={reload}>
+            {t('budgets.reload')}
+          </Button>
         </div>
       )}
       <div className='flex shrink-0 items-center justify-end gap-2'>

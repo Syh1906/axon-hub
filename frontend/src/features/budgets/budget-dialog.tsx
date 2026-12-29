@@ -1,6 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { nanoid } from 'nanoid';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { classifyMutationOutcome, formatInlineError } from '@/lib/error-parser';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useCurrencyDisplayDecimals } from '@/hooks/use-currency-display';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -52,15 +55,27 @@ export function BudgetDialog({
 }) {
   const { t } = useTranslation();
   const query = useBudget(target);
-  const canReset = useCanResetBudget();
-  // 额度版本变化会重建设置表单。重置弹窗需独立保留待确认的操作编号。
+  const { apiKeyPermissions } = usePermissions();
+  const canSave = target.kind === 'group' ? apiKeyPermissions.canWrite : target.canManage;
+  const canReset = useCanResetBudget() && canSave;
+  // 锁定当前表单版本与未决恢复会话，避免后台刷新 revision 变化在提交中或未知态卸载表单。
   const [reset, setReset] = useState(false);
-  if (initialView === 'reset' && canReset && query.data) {
-    return <BudgetResetDialog target={target} view={query.data} onClose={onClose} />;
+  const [busy, setBusy] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [pinnedView, setPinnedView] = useState<BudgetView | null>(null);
+  useEffect(() => {
+    if (!query.data) return;
+    if (!locked) {
+      setPinnedView(query.data);
+    }
+  }, [query.data, locked]);
+  const activeView = pinnedView ?? query.data;
+  if (initialView === 'reset' && canReset && activeView) {
+    return <BudgetResetDialog target={target} view={activeView} onClose={onClose} />;
   }
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className='flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[800px]'>
+    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+      <DialogContent className='flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[800px]' showCloseButton={!busy}>
         <DialogHeader className='shrink-0 border-b px-6 py-5'>
           <DialogTitle>{t('budgets.title')}</DialogTitle>
           <DialogDescription>{target.name}</DialogDescription>
@@ -70,17 +85,29 @@ export function BudgetDialog({
             {t('budgets.loading')}
           </p>
         )}
-        {query.error && (
+        {query.error && !activeView && (
           <div className='space-y-3 p-6' role='alert'>
-            <p>{query.error.message}</p>
+            <p>{formatInlineError(query.error, 'common.errors.loadFailed')}</p>
             <Button onClick={() => query.refetch()}>{t('budgets.reload')}</Button>
           </div>
         )}
-        {query.data && (
+        {activeView && (
           <BudgetForm
-            key={target.kind + target.ownerID + query.data.revision}
+            key={target.kind + ':' + target.ownerID + ':' + activeView.revision}
             target={target}
-            view={query.data}
+            view={activeView}
+            canSave={canSave}
+            canReset={canReset}
+            onBusyChange={setBusy}
+            onLockChange={setLocked}
+            onReload={async () => {
+              const result = await query.refetch();
+              if (!result.isError && result.data) {
+                setPinnedView(result.data);
+                return { data: result.data };
+              }
+              return { error: result.error };
+            }}
             onClose={onClose}
             onReset={() => setReset(true)}
             initialView={initialView}
@@ -93,21 +120,38 @@ export function BudgetDialog({
     </Dialog>
   );
 }
+type FrozenBudgetPayload = {
+  rules: BudgetRule[];
+  timezone: string;
+  expiresAt: string | null;
+  revision: number;
+  operationID: string;
+};
+
 function BudgetForm({
   target,
   view,
+  canSave,
+  canReset,
+  onBusyChange,
+  onLockChange,
+  onReload,
   onClose,
   onReset,
   initialView,
 }: {
   target: BudgetTarget;
   view: BudgetView;
+  canSave: boolean;
+  canReset: boolean;
+  onBusyChange: (busy: boolean) => void;
+  onLockChange: (locked: boolean) => void;
+  onReload: () => Promise<{ data?: BudgetView; error?: unknown }>;
   onClose: () => void;
   onReset: () => void;
   initialView: 'settings' | 'usage' | 'reset';
 }) {
   const { t } = useTranslation();
-  const writable = useCanResetBudget();
   const [rules, setRules] = useState<BudgetRule[]>(() =>
     view.windows.map((w) => ({
       period: w.period,
@@ -120,31 +164,110 @@ function BudgetForm({
   const [timezone, setTimezone] = useState(view.timezone);
   const [expiry, setExpiry] = useState(localDate(view.expiresAt));
   const [details, setDetails] = useState(initialView === 'usage');
-  const [operationID] = useState(() => crypto.randomUUID());
+  const [operationID, setOperationID] = useState(() => nanoid());
+  // Freeze submitted payload + operationID on uncertain outcomes so a subsequent
+  // edit cannot silently replay the first committed operation as a false success.
+  const [frozenPayload, setFrozenPayload] = useState<FrozenBudgetPayload | null>(null);
+  const [reloading, setReloading] = useState(false);
+  const [reloadError, setReloadError] = useState('');
+  const [saveError, setSaveError] = useState<{ message: string; stale: boolean; uncertain: boolean; requestId?: string } | null>(null);
   const mutation = useBudgetMutation(target);
+  const busy = mutation.isPending || reloading;
+  const sessionLocked = busy || !!frozenPayload;
+  useEffect(() => {
+    onBusyChange(busy);
+    return () => onBusyChange(false);
+  }, [busy, onBusyChange]);
+  useEffect(() => {
+    onLockChange(sessionLocked);
+    return () => onLockChange(false);
+  }, [sessionLocked, onLockChange]);
+  const writable = canSave && !frozenPayload && !busy;
   const patch = (index: number, change: Partial<BudgetRule>) =>
     setRules((values) => values.map((value, i) => (i === index ? { ...value, ...change } : value)));
   const { data: settings } = useGeneralSettings();
   const currency = settings?.currencyCode || 'USD';
   const currencyDisplayDecimals = useCurrencyDisplayDecimals();
   async function save() {
-    try {
-      new Intl.DateTimeFormat('en', { timeZone: timezone });
-      if (rules.some((r, i) => enabled[i] && (!/^\d+(\.\d{1,8})?$/.test(r.limit) || Number(r.limit) <= 0))) {
-        toast.error(t('budgets.invalidAmount'));
+    let payload: FrozenBudgetPayload;
+    if (frozenPayload) {
+      payload = frozenPayload;
+    } else {
+      try {
+        new Intl.DateTimeFormat('en', { timeZone: timezone });
+      } catch {
+        setSaveError({ message: t('common.errors.validationError'), stale: false, uncertain: false });
         return;
       }
-      await mutation.mutateAsync({
+      if (rules.some((r, i) => enabled[i] && (!/^\d+(\.\d{1,8})?$/.test(r.limit) || Number(r.limit) <= 0))) {
+        setSaveError({ message: t('budgets.invalidAmount'), stale: false, uncertain: false });
+        return;
+      }
+      payload = {
         rules: rules.map((r, i) => ({ ...r, limit: enabled[i] ? r.limit : '0' })),
         timezone,
         expiresAt: expiry ? new Date(expiry).toISOString() : null,
         revision: view.revision,
         operationID,
-      });
+      };
+    }
+    setReloadError('');
+    setSaveError(null);
+    try {
+      await mutation.mutateAsync(payload);
+      setFrozenPayload(null);
       toast.success(t('budgets.saved'));
       onClose();
     } catch (error) {
-      toast.error((error as Error).message);
+      const outcome = classifyMutationOutcome(error);
+      if (outcome.kind === 'auth') return;
+      if (outcome.kind === 'local') {
+        setFrozenPayload(null);
+        setSaveError({ message: outcome.message, stale: false, uncertain: false });
+        return;
+      }
+      if (outcome.kind === 'rejected') {
+        setFrozenPayload(null);
+        setOperationID(nanoid());
+        if (outcome.code === 'CONFLICT') {
+          setSaveError({ message: t('kg.error.stale'), stale: true, uncertain: false, requestId: outcome.requestId });
+        } else if (outcome.code === 'NOT_FOUND') {
+          setSaveError({
+            message: t('apikeys.delete.errors.notFoundOrChanged'),
+            stale: true,
+            uncertain: false,
+            requestId: outcome.requestId,
+          });
+        } else if (outcome.code === 'FORBIDDEN') {
+          setSaveError({
+            message:
+              outcome.resource === 'api_key_personal_owner'
+                ? t('kg.error.personalOwnerOnly')
+                : outcome.resource === 'api_key_noauth'
+                  ? t('kg.error.systemKeyProtected')
+                  : t('common.errors.forbidden'),
+            stale: false,
+            uncertain: false,
+            requestId: outcome.requestId,
+          });
+        } else {
+          setSaveError({
+            message: t('common.errors.validationError'),
+            stale: false,
+            uncertain: false,
+            requestId: outcome.requestId,
+          });
+        }
+        return;
+      }
+      // Outcome uncertain: freeze submitted payload and operationID until reconciled.
+      setFrozenPayload(payload);
+      setSaveError({
+        message: t('budgets.saveUncertain'),
+        stale: false,
+        uncertain: true,
+        requestId: outcome.kind === 'uncertain' ? outcome.requestId : undefined,
+      });
     }
   }
   return (
@@ -335,12 +458,61 @@ function BudgetForm({
           <Button
             variant='outline'
             size='sm'
-            disabled={!writable || mutation.isPending || (!view.hasLimits && !view.accountingStartedAt)}
+            disabled={!canReset || !!frozenPayload || busy || (!view.hasLimits && !view.accountingStartedAt)}
             onClick={onReset}
           >
             {t('budgets.reset')}
           </Button>
         </div>
+        {saveError && (
+          <div
+            role='alert'
+            className='bg-destructive/10 text-destructive border-destructive/30 flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm'
+          >
+            <span className='min-w-0 flex-1 break-words'>
+              {saveError.message}
+              {saveError.requestId ? ` (${t('common.loadFailure.requestId', { id: saveError.requestId })})` : ''}
+              {reloadError ? ` · ${reloadError}` : ''}
+            </span>
+            {(saveError.stale || saveError.uncertain) && (
+              <Button
+                variant='link'
+                size='sm'
+                type='button'
+                disabled={busy}
+                onClick={async () => {
+                  setReloading(true);
+                  setReloadError('');
+                  try {
+                    const res = await onReload();
+                    if (res.data) {
+                      setRules(
+                        res.data.windows.map((w) => ({
+                          period: w.period,
+                          mode: w.pendingRule?.mode ?? w.mode,
+                          limit: w.limit,
+                          minute: w.pendingRule?.minute ?? w.minute,
+                        }))
+                      );
+                      setEnabled(res.data.windows.map((w) => Number(w.limit) > 0));
+                      setTimezone(res.data.timezone);
+                      setExpiry(localDate(res.data.expiresAt));
+                      setFrozenPayload(null);
+                      setSaveError(null);
+                      setOperationID(nanoid());
+                    } else if (res.error) {
+                      setReloadError(formatInlineError(res.error, 'common.errors.loadFailed'));
+                    }
+                  } finally {
+                    setReloading(false);
+                  }
+                }}
+              >
+                {t('budgets.reload')}
+              </Button>
+            )}
+          </div>
+        )}
         {details && (
           <>
             <BudgetTable view={view} currency={currency} currencyDisplayDecimals={currencyDisplayDecimals} />
@@ -350,12 +522,12 @@ function BudgetForm({
       </div>
       <DialogFooter className='shrink-0 items-center border-t px-6 py-4'>
         <span className='text-muted-foreground mr-auto text-xs'>{t('budgets.saveHelp')}</span>
-        <Button variant='outline' onClick={onClose} disabled={mutation.isPending}>
+        <Button variant='outline' onClick={onClose} disabled={busy}>
           {t('common.buttons.cancel')}
         </Button>
-        {writable && (
-          <Button onClick={save} disabled={mutation.isPending}>
-            {t('common.buttons.save')}
+        {canSave && (
+          <Button onClick={save} disabled={busy || !!saveError?.stale}>
+            {t(frozenPayload ? 'budgets.retrySave' : 'common.buttons.save')}
           </Button>
         )}
       </DialogFooter>

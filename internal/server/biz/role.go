@@ -100,9 +100,14 @@ func (s *RoleService) CreateRole(ctx context.Context, input ent.CreateRoleInput)
 		return nil, xerrors.DuplicateNameError("role", input.Name)
 	}
 
+	roleScopes := input.Scopes
+	if roleScopes == nil {
+		roleScopes = []string{}
+	}
+
 	role, err := client.Role.Create().
 		SetName(input.Name).
-		SetScopes(input.Scopes).
+		SetScopes(roleScopes).
 		SetLevel(level).
 		SetProjectID(projectIDValue).
 		Save(ctx)

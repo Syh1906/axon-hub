@@ -12,6 +12,7 @@ import (
 	"entgo.io/ent/dialect/sql"
 
 	stdsql "database/sql"
+	"errors"
 
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
@@ -19,6 +20,8 @@ import (
 	"github.com/looplj/axonhub/internal/ent/apikey"
 	"github.com/looplj/axonhub/internal/ent/apikeygroup"
 	"github.com/looplj/axonhub/internal/ent/apikeyoperation"
+	"github.com/looplj/axonhub/internal/log"
+	"github.com/looplj/axonhub/internal/pkg/xerrors"
 	"github.com/looplj/axonhub/internal/scopes"
 )
 
@@ -28,22 +31,203 @@ func managementDigest(value any) string {
 	return hex.EncodeToString(hash[:])
 }
 
-func (s *APIKeyService) managementProject(ctx context.Context) (int, error) {
-	if err := authz.RequireScope(ctx, scopes.ScopeWriteAPIKeys); err != nil {
-		return 0, err
+func (s *APIKeyService) managementProjectWithUser(ctx context.Context) (int, context.Context, error) {
+	ctx, _, err := s.resolveAuthoritativeUser(ctx)
+	if err != nil {
+		return 0, ctx, err
 	}
-	return s.groupProject(ctx, true)
+	if err := authz.RequireScope(ctx, scopes.ScopeWriteAPIKeys); err != nil {
+		return 0, ctx, xerrors.NewCodedErrorWithExtensions(
+			xerrors.ErrCodeForbidden,
+			err.Error(),
+			map[string]any{"resource": "project_scope"},
+		).WithCause(err)
+	}
+	return s.groupProjectWithUser(contexts.WithPrimaryRead(ctx), true)
+}
+
+func (s *APIKeyService) invalidateAPIKeyCachesByIDs(ctx context.Context, projectID int, ids []int) {
+	if len(ids) == 0 {
+		return
+	}
+	evictCtx := context.WithoutCancel(ctx)
+	db := s.entFromContext(evictCtx)
+	keys, err := authz.RunAsHost(evictCtx, db, "reconcile-api-key-cache-invalidation", func(hostCtx context.Context) ([]string, error) {
+		rows, err := db.APIKey.Query().
+			Where(apikey.ProjectIDEQ(projectID), apikey.IDIn(ids...)).
+			Select(apikey.FieldKey).
+			All(contexts.WithPrimaryRead(hostCtx))
+		if err != nil {
+			return nil, err
+		}
+		out := make([]string, 0, len(rows))
+		for _, k := range rows {
+			if k.Key != "" {
+				out = append(out, k.Key)
+			}
+		}
+		return out, nil
+	})
+	if err != nil {
+		log.Warn(ctx, "failed to load reconciled API keys for cache invalidation", log.Cause(err))
+		return
+	}
+	s.evictAPIKeyCaches(evictCtx, keys...)
+}
+
+var allowedManagementRowMessages = map[string]struct{}{
+	"fixed balance changed; reload before saving":                                   {},
+	"fixed balance cannot be negative":                                              {},
+	"fixed balance must be empty to disable":                                        {},
+	"invalid fixed credit change":                                                   {},
+	"budget schedule changes before the grant deadline":                             {},
+	"existing temporary budget expires at a different time":                         {},
+	"temporary budget window changed; reopen before saving":                         {},
+	"invalid temporary amount":                                                      {},
+	"budget amount exceeds storage range":                                           {},
+	"group name already exists":                                                     {},
+	"group changed; reload before saving":                                           {},
+	"key changed; reload before saving":                                             {},
+	"budget changed; reload before saving":                                          {},
+	"budget settings changed; reload before saving":                                 {},
+	"group name required":                                                           {},
+	"group name must contain 1 to 128 characters":                                   {},
+	"name must contain 1 to 128 characters":                                         {},
+	"key name must contain 1 to 128 characters":                                     {},
+	"service account scopes must be explicitly selected":                            {},
+	"personal API key can only be modified by its creator or a system owner":        {},
+	"system key cannot be managed here":                                             {},
+	"operation row already committed with different input":                          {},
+	"only project owner or admin can create user API keys":                          {},
+	"insufficient permissions to grant requested scopes":                            {},
+	"template does not belong to current project":                                   {},
+	"template has no profiles":                                                      {},
+	"template has no profile":                                                       {},
+	"unsupported management action":                                                 {},
+	"at most 100 initial keys per row":                                              {},
+	"missing key":                                                                   {},
+	"missing row":                                                                   {},
+	"missing budget rule":                                                           {},
+	"invalid key type":                                                              {},
+	"new keys inherit the group budget":                                             {},
+	"user not found in context":                                                     {},
+	"authenticated user is required":                                                {},
+	"invalid timezone":                                                              {},
+	"duplicate budget period":                                                       {},
+	"invalid budget amount":                                                         {},
+	"budget amount cannot be negative":                                              {},
+}
+
+func isAllowedManagementRowMessage(msg string) bool {
+	if _, ok := allowedManagementRowMessages[msg]; ok {
+		return true
+	}
+	lower := strings.ToLower(msg)
+	for _, prefix := range []string{
+		"duplicate name in submitted scope:",
+		"duplicate key name in group:",
+		"invalid ip",
+		"invalid cidr",
+		"api key in target group",
+		"budget ",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	if strings.Contains(msg, "API Key in target group") && strings.HasSuffix(msg, "already exists") {
+		return true
+	}
+	return false
+}
+
+// sanitizeManagementRowError uses a strict allowlist so only known business
+// validation/conflict messages or structured CodedErrors reach GraphQL row results;
+// all other unknown/internal errors are logged server-side and masked.
+func sanitizeManagementRowError(ctx context.Context, err error) string {
+	if err == nil {
+		return ""
+	}
+	if ent.IsNotFound(err) {
+		return "target resource no longer exists; reload before saving"
+	}
+	var coded *xerrors.CodedError
+	if errors.As(err, &coded) && coded.Message != "" {
+		if strings.HasPrefix(err.Error(), "cannot move group members to ungrouped:") {
+			return "cannot move group members to ungrouped: " + coded.Message
+		}
+		return coded.Message
+	}
+	msg := err.Error()
+	if isAllowedManagementRowMessage(msg) {
+		return msg
+	}
+	log.Error(ctx, "sanitized internal management row error", log.Cause(err))
+	return "operation failed due to an internal error"
+}
+
+// runManagementRowTx executes a single management row in its own transaction
+// and distinguishes rolled-back row business errors from commit/infrastructure
+// errors whose outcome is unknown to the caller.
+func (s *APIKeyService) runManagementRowTx(ctx context.Context, opts *stdsql.TxOptions, fn func(context.Context) error) (rowErr error, unknownErr error) {
+	if ent.TxFromContext(ctx) != nil {
+		return nil, errors.New("applyKeyManagement cannot run inside an outer transaction")
+	}
+
+	db := s.entFromContext(ctx)
+	var (
+		tx  *ent.Tx
+		err error
+	)
+	if opts == nil {
+		tx, err = db.Tx(ctx)
+	} else {
+		tx, err = db.BeginTx(ctx, opts)
+	}
+	if err != nil {
+		log.Error(ctx, "failed to start management row transaction", log.Cause(err))
+		return nil, errors.New("failed to start management row transaction")
+	}
+
+	committed := false
+	defer func() {
+		if r := recover(); r != nil {
+			if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, stdsql.ErrTxDone) {
+				log.Error(ctx, "failed to rollback management row transaction after panic", log.Cause(rbErr))
+			}
+			panic(r)
+		}
+		if !committed {
+			if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, stdsql.ErrTxDone) {
+				log.Error(ctx, "failed to rollback management row transaction", log.Cause(rbErr))
+				if unknownErr == nil {
+					unknownErr = errors.New("management row rollback failed")
+				}
+			}
+		}
+	}()
+
+	txCtx := ent.NewContext(ent.NewTxContext(ctx, tx), tx.Client())
+	if err := fn(txCtx); err != nil {
+		return err, nil
+	}
+	if err := tx.Commit(); err != nil {
+		log.Error(ctx, "management row commit outcome uncertain", log.Cause(err))
+		return nil, errors.New("management row commit outcome uncertain")
+	}
+	committed = true
+	return nil, nil
 }
 
 // Each row is an independent transaction. A receipt commits with the objects;
 // retrying a lost response never creates a second set of credentials.
 func (s *APIKeyService) ApplyKeyManagement(ctx context.Context, templates *APIKeyProfileTemplateService, operationID string, rows []*KeyManagementRow) ([]*KeyManagementResult, error) {
-	projectID, err := s.managementProject(ctx)
+	projectID, ctx, err := s.managementProjectWithUser(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if operationID == "" || len(operationID) > 64 {
-		return nil, fmt.Errorf("invalid operation ID")
+		return nil, xerrors.InvalidInputError("invalid operation ID")
 	}
 	if err := validateManagementRows(rows); err != nil {
 		return nil, err
@@ -57,7 +241,12 @@ func (s *APIKeyService) ApplyKeyManagement(ctx context.Context, templates *APIKe
 		if row.Budget != nil && row.Budget.FixedCredit != nil && s.entFromContext(ctx).Driver().Dialect() == dialect.MySQL {
 			opts = &stdsql.TxOptions{Isolation: stdsql.LevelReadCommitted}
 		}
-		err := s.runInTransaction(ctx, opts, func(txCtx context.Context) error {
+		var (
+			pendingInvalidations []string
+			reconciledReceipt    bool
+		)
+		rowErr, unknownErr := s.runManagementRowTx(ctx, opts, func(txCtx context.Context) error {
+			txCtx, collector := withAPIKeyInvalidationCollector(txCtx)
 			db := s.entFromContext(txCtx)
 			receiptCtx := authz.WithSystemBypass(txCtx, "key-management-receipt")
 			if err := s.lockProjectForAPIKeyName(txCtx, projectID); err != nil {
@@ -70,59 +259,84 @@ func (s *APIKeyService) ApplyKeyManagement(ctx context.Context, templates *APIKe
 					return fmt.Errorf("operation row already committed with different input")
 				}
 				result.GroupID, result.KeyIDs = receipt.GroupID, receipt.KeyIds
+				reconciledReceipt = true
 				return nil
 			}
 			if !ent.IsNotFound(err) {
 				return err
 			}
-			// 名称操作共享项目锁；额外锁定现有密钥行，使版本核对与
-			// 未使用项目锁的单条启停操作也具有明确的先后顺序。
-			if (row.Action == "updateKey" || row.Action == "archiveKey") && row.TargetID != nil && db.Driver().Dialect() != dialect.SQLite {
-				_, err := db.APIKey.Query().Where(apikey.ProjectIDEQ(projectID), apikey.IDEQ(*row.TargetID)).Unique(false).Modify(func(q *sql.Selector) { q.ForUpdate() }).Only(txCtx)
+			// 名称操作共享项目锁；额外锁定现有密钥行并复用锁读结果，避免
+			// MySQL REPEATABLE READ 下二次普通读沿用锁前旧快照通过版本校验。
+			var lockedKey *ent.APIKey
+			if (row.Action == "updateKey" || row.Action == "archiveKey") && row.TargetID != nil {
+				q := db.APIKey.Query().Where(apikey.ProjectIDEQ(projectID), apikey.IDEQ(*row.TargetID))
+				if db.Driver().Dialect() != dialect.SQLite {
+					q.Unique(false).Modify(func(s *sql.Selector) { s.ForUpdate() })
+				}
+				lockedKey, err = q.Only(txCtx)
 				if err != nil {
 					return err
 				}
 			}
-			if err := s.validateManagementRow(txCtx, projectID, row); err != nil {
+			if err := s.validateManagementRowWithKey(txCtx, projectID, row, lockedKey); err != nil {
 				return err
 			}
 			if err := s.applyManagementRow(txCtx, templates, projectID, operationID, row, result); err != nil {
 				return err
 			}
-			return db.APIKeyOperation.Create().SetProjectID(projectID).SetActorID(actor.ID).SetOperationID(operationID).SetRowID(row.RowID).SetDigest(digest).SetGroupID(result.GroupID).SetKeyIds(result.KeyIDs).Exec(receiptCtx)
+			if err := db.APIKeyOperation.Create().SetProjectID(projectID).SetActorID(actor.ID).SetOperationID(operationID).SetRowID(row.RowID).SetDigest(digest).SetGroupID(result.GroupID).SetKeyIds(result.KeyIDs).Exec(receiptCtx); err != nil {
+				return err
+			}
+			pendingInvalidations = collector.list()
+			if len(pendingInvalidations) > 0 {
+				keys := pendingInvalidations
+				runAfterCommit(txCtx, func(committedCtx context.Context) {
+					s.evictAPIKeyCaches(committedCtx, keys...)
+				})
+			}
+			return nil
 		})
-		result.Success = err == nil
-		if err != nil {
-			result.Error = err.Error()
+		if unknownErr != nil {
+			// Commit outcome is ambiguous (DB may have committed without returning ack).
+			// Evicting candidate keys is safe on rollback (cache miss re-reads DB) and
+			// prevents stale auth status/allowlist if commit succeeded.
+			if len(pendingInvalidations) > 0 {
+				s.evictAPIKeyCaches(ctx, pendingInvalidations...)
+			}
+			return nil, unknownErr
+		}
+		if reconciledReceipt && len(result.KeyIDs) > 0 {
+			s.invalidateAPIKeyCachesByIDs(ctx, projectID, result.KeyIDs)
+		}
+		result.Success = rowErr == nil
+		if rowErr != nil {
+			result.Error = sanitizeManagementRowError(ctx, rowErr)
 			result.KeyIDs = []int{}
 			result.GroupID = 0
 		}
 		results = append(results, result)
-		if err == nil && len(result.KeyIDs) > 0 {
-			keys, loadErr := s.entFromContext(ctx).APIKey.Query().Where(apikey.ProjectIDEQ(projectID), apikey.IDIn(result.KeyIDs...)).All(ctx)
-			if loadErr == nil {
-				for _, key := range keys {
-					s.invalidateAPIKeyCaches(ctx, key.Key)
-				}
-			}
-		}
 	}
 	return results, nil
 }
 
 func (s *APIKeyService) KeyManagementResults(ctx context.Context, operationID string) ([]*KeyManagementResult, error) {
-	projectID, err := s.managementProject(ctx)
+	projectID, ctx, err := s.managementProjectWithUser(ctx)
 	if err != nil {
 		return nil, err
 	}
 	actor, _ := contexts.GetUser(ctx)
-	receipts, err := s.entFromContext(ctx).APIKeyOperation.Query().Where(apikeyoperation.ProjectIDEQ(projectID), apikeyoperation.ActorIDEQ(actor.ID), apikeyoperation.OperationIDEQ(operationID)).All(authz.WithSystemBypass(ctx, "key-management-receipt"))
+	receipts, err := s.entFromContext(ctx).APIKeyOperation.Query().Where(apikeyoperation.ProjectIDEQ(projectID), apikeyoperation.ActorIDEQ(actor.ID), apikeyoperation.OperationIDEQ(operationID)).All(authz.WithSystemBypass(contexts.WithPrimaryRead(ctx), "key-management-receipt"))
 	if err != nil {
 		return nil, err
 	}
 	results := make([]*KeyManagementResult, 0, len(receipts))
+	var reconciledIDs []int
 	for _, row := range receipts {
 		results = append(results, &KeyManagementResult{RowID: row.RowID, Success: true, GroupID: row.GroupID, KeyIDs: row.KeyIds})
+		reconciledIDs = append(reconciledIDs, row.KeyIds...)
+	}
+	if len(reconciledIDs) > 0 {
+		s.invalidateAPIKeyCachesByIDs(ctx, projectID, reconciledIDs)
 	}
 	return results, nil
 }
@@ -194,10 +408,7 @@ func (s *APIKeyService) applyManagementRow(ctx context.Context, templates *APIKe
 	case "deleteGroup":
 		return s.DeleteAPIKeyGroup(ctx, *row.TargetID)
 	case "updateKey", "archiveKey":
-		key, err := db.APIKey.Query().Where(apikey.ProjectIDEQ(projectID), apikey.IDEQ(*row.TargetID)).Only(ctx)
-		if err != nil {
-			return err
-		}
+		keyID := *row.TargetID
 		input := ent.UpdateAPIKeyInput{Name: normalizedName}
 		if row.GroupRef != nil {
 			if *row.GroupRef == 0 {
@@ -207,10 +418,13 @@ func (s *APIKeyService) applyManagementRow(ctx context.Context, templates *APIKe
 			}
 		}
 		if row.SetAllowedIPs {
-			input.ClearAllowedIps = true
-			input.AllowedIps = row.AllowedIPs
+			if len(row.AllowedIPs) == 0 {
+				input.ClearAllowedIps = true
+			} else {
+				input.AllowedIps = row.AllowedIPs
+			}
 		}
-		key, err = s.UpdateAPIKey(ctx, key.ID, input)
+		key, err := s.UpdateAPIKey(ctx, keyID, input)
 		if err != nil {
 			return err
 		}
@@ -252,6 +466,7 @@ func (s *APIKeyService) createManagedKey(ctx context.Context, templates *APIKeyP
 	if err != nil {
 		return nil, err
 	}
+	s.scheduleAPIKeyCacheInvalidation(ctx, key.Key)
 	if input.TemplateID != nil {
 		key, err = s.loadManagementTemplate(ctx, templates, *input.TemplateID, key.ID)
 		if err != nil {

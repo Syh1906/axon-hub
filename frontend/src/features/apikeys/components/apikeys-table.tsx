@@ -1,13 +1,16 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { ColumnDef, ColumnFiltersState, RowData, RowSelectionState, SortingState, VisibilityState, flexRender, getCoreRowModel, getFacetedRowModel, getFacetedUniqueValues, useReactTable } from '@tanstack/react-table';
-import { IconX, IconUserOff, IconArchive, IconCheck } from '@tabler/icons-react';
+import { IconX, IconUserOff, IconArchive, IconCheck, IconTrash } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
+import { toast } from 'sonner';
 import type { DateTimeRangeValue } from '@/utils/date-range';
+import { usePermissions } from '@/hooks/usePermissions';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TableSkeleton } from '@/components/ui/table-skeleton';
 import { ServerSidePagination } from '@/components/server-side-pagination';
 import { useApiKeysContext } from '../context/apikeys-context';
+import { areBulkTargetsManageable, canManageApiKey } from '../data/permissions';
 import { ApiKey, ApiKeyConnection } from '../data/schema';
 import { DataTableToolbar } from './data-table-toolbar';
 
@@ -68,7 +71,18 @@ export function ApiKeysTable({
   canViewCreators = false,
 }: DataTableProps) {
   const { t } = useTranslation();
-  const { setResetRowSelection, setSelectedApiKeys, openDialog } = useApiKeysContext();
+  const {
+    setResetRowSelection,
+    setLiveApiKeys,
+    bulkActionTargets,
+    isDialogOpen,
+    openDialog,
+    closeDialog,
+  } = useApiKeysContext();
+
+  useEffect(() => {
+    setLiveApiKeys(data);
+  }, [data, setLiveApiKeys]);
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({ creator: false });
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
@@ -120,6 +134,7 @@ export function ApiKeysTable({
     }
   };
 
+  const { user: currentUser } = usePermissions();
   const table = useReactTable({
     data,
     columns,
@@ -129,7 +144,7 @@ export function ApiKeysTable({
       rowSelection,
       columnFilters,
     },
-    enableRowSelection: true,
+    enableRowSelection: (row) => canManageApiKey(row.original, currentUser, canWrite),
     onRowSelectionChange: setRowSelection,
     onSortingChange,
     onColumnFiltersChange: handleColumnFiltersChange,
@@ -147,30 +162,52 @@ export function ApiKeysTable({
 
   const selectedCount = filteredSelectedRows.length;
 
+  // Clear rowSelection when data or permissions change and any selected row is
+  // missing or no longer manageable (TanStack Table does not purge existing
+  // rowSelection entries when enableRowSelection changes).
   useEffect(() => {
-    const selected = filteredSelectedRows.map((row) => row.original as ApiKey);
-    setSelectedApiKeys(selected);
-  }, [filteredSelectedRows, setSelectedApiKeys]);
-
-  useEffect(() => {
-    if (selectedCount === 0) {
-      setSelectedApiKeys([]);
+    const selectedIds = Object.keys(rowSelection).filter((id) => rowSelection[id]);
+    if (selectedIds.length === 0) return;
+    if (data.length === 0) {
+      setRowSelection({});
+      return;
     }
-  }, [selectedCount, setSelectedApiKeys]);
-
-  // Clear rowSelection when data changes and selected rows no longer exist
-  useEffect(() => {
-    if (Object.keys(rowSelection).length > 0 && data.length > 0) {
-      const dataIds = new Set(data.map((apiKey) => apiKey.id));
-      const selectedIds = Object.keys(rowSelection);
-      const anySelectedIdMissing = selectedIds.some((id) => !dataIds.has(id));
-
-      if (anySelectedIdMissing) {
-        // Some selected rows no longer exist in the new data, clear selection
-        setRowSelection({});
-      }
+    const byId = new Map(data.map((apiKey) => [apiKey.id, apiKey]));
+    const anyInvalid = selectedIds.some((id) => {
+      const row = byId.get(id);
+      return !row || !canManageApiKey(row, currentUser, canWrite);
+    });
+    if (anyInvalid) {
+      setRowSelection({});
     }
-  }, [data, rowSelection]);
+  }, [data, rowSelection, currentUser, canWrite]);
+
+  // If a bulk confirmation dialog is open and live data or permissions invalidate
+  // any frozen target, explicitly close the dialog and notify the user so the
+  // dialog flag can never linger and reopen later on a different selection.
+  useEffect(() => {
+    const activeBulkType = (['bulkDisable', 'bulkEnable', 'bulkArchive', 'bulkDelete'] as const).find(
+      (type) => isDialogOpen[type]
+    );
+    if (!activeBulkType || bulkActionTargets.length === 0) return;
+    if (!areBulkTargetsManageable(bulkActionTargets, data, currentUser, canWrite)) {
+      setRowSelection({});
+      closeDialog(activeBulkType);
+      toast.error(t('apikeys.delete.errors.selectionChanged'));
+    }
+  }, [data, bulkActionTargets, isDialogOpen, currentUser, canWrite, closeDialog, t]);
+
+  const openBulkAction = (type: 'bulkDisable' | 'bulkEnable' | 'bulkArchive' | 'bulkDelete') => {
+    const currentRows = filteredSelectedRows.map((row) => row.original as ApiKey);
+    if (currentRows.length === 0) return;
+    const allManageable = currentRows.every((apiKey) => canManageApiKey(apiKey, currentUser, canWrite));
+    if (!allManageable) {
+      setRowSelection({});
+      toast.error(t('apikeys.delete.errors.selectionChanged'));
+      return;
+    }
+    openDialog(type, currentRows);
+  };
 
   return (
     <div className='flex min-h-0 flex-1 flex-col overflow-hidden'>
@@ -257,7 +294,7 @@ export function ApiKeysTable({
               variant='ghost'
               size='icon'
               className='text-destructive h-8 w-8 hover:bg-red-100 hover:text-red-700'
-              onClick={() => openDialog('bulkDisable')}
+              onClick={() => openBulkAction('bulkDisable')}
               title={t('common.buttons.disable')}
             >
               <IconUserOff className='h-4 w-4' />
@@ -266,7 +303,7 @@ export function ApiKeysTable({
               variant='ghost'
               size='icon'
               className='h-8 w-8 text-green-600 hover:bg-green-100 hover:text-green-700'
-              onClick={() => openDialog('bulkEnable')}
+              onClick={() => openBulkAction('bulkEnable')}
               title={t('common.buttons.enable')}
             >
               <IconCheck className='h-4 w-4' />
@@ -275,10 +312,20 @@ export function ApiKeysTable({
               variant='ghost'
               size='icon'
               className='h-8 w-8 text-orange-600 hover:bg-orange-100 hover:text-orange-700'
-              onClick={() => openDialog('bulkArchive')}
+              onClick={() => openBulkAction('bulkArchive')}
               title={t('common.buttons.archive')}
             >
               <IconArchive className='h-4 w-4' />
+            </Button>
+            <Button
+              variant='ghost'
+              size='icon'
+              className='text-destructive h-8 w-8 hover:bg-red-100 hover:text-red-700'
+              onClick={() => openBulkAction('bulkDelete')}
+              title={t('apikeys.delete.confirm')}
+              aria-label={t('apikeys.delete.confirm')}
+            >
+              <IconTrash className='h-4 w-4' />
             </Button>
           </div>
         </div>

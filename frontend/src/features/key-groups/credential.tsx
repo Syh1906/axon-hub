@@ -2,9 +2,11 @@ import { useState } from 'react';
 import { Copy, Eye, EyeOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { LocalValidationError } from '@/lib/error-parser';
 import { extractNumberID } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { useManagementAPI } from './data';
+import { formatSafeManagementError } from './errors';
 
 export function Credential({ id }: { id: string }) {
   const { t } = useTranslation();
@@ -16,7 +18,7 @@ export function Credential({ id }: { id: string }) {
     setBusy(true);
     try {
       const secret = value ?? (await api.credentials([Number(extractNumberID(id))]))[0]?.key;
-      if (!secret) throw new Error(t('kg.resultsUnavailable'));
+      if (!secret) throw new LocalValidationError(t('kg.resultsUnavailable'));
       if (copy) {
         await navigator.clipboard.writeText(secret);
         toast.success(t('kg.copied'));
@@ -25,7 +27,8 @@ export function Credential({ id }: { id: string }) {
         setVisible(true);
       }
     } catch (e) {
-      toast.error((e as Error).message);
+      const msg = formatSafeManagementError(e);
+      if (msg) toast.error(msg);
     } finally {
       setBusy(false);
     }

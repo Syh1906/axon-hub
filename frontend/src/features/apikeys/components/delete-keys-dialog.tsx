@@ -1,5 +1,6 @@
 import { Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { classifyMutationOutcome } from '@/lib/error-parser';
 import { extractNumberID } from '@/lib/utils';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { ConfirmDialog } from '@/components/confirm-dialog';
@@ -7,19 +8,57 @@ import { useDeleteApiKeys } from '../data/apikeys';
 
 export type DeleteKeyTarget = { id: string; name: string; displayName?: string };
 
+export function resolveDeleteErrorMessage(
+  error: unknown,
+  t: (key: string, opts?: Record<string, unknown>) => string
+): { message: string; requestId?: string } | null {
+  const outcome = classifyMutationOutcome(error);
+  if (outcome.kind === 'auth') return null;
+  if (outcome.kind === 'local') return { message: outcome.message };
+  if (outcome.kind === 'rejected') {
+    let message: string;
+    switch (outcome.code) {
+      case 'FORBIDDEN':
+        if (outcome.resource === 'api_key_personal_owner') {
+          message = t('apikeys.delete.errors.personalOwnerOnly');
+        } else if (outcome.resource === 'api_key_noauth') {
+          message = t('apikeys.delete.errors.systemKeyProtected');
+        } else {
+          message = t('apikeys.delete.errors.permissionDenied');
+        }
+        break;
+      case 'NOT_FOUND':
+      case 'CONFLICT':
+        message = t('apikeys.delete.errors.notFoundOrChanged');
+        break;
+      case 'INVALID_INPUT':
+      case 'VALIDATION_FAILED':
+        message = t('apikeys.delete.errors.invalidSelection');
+        break;
+      default:
+        message = t('apikeys.delete.failed');
+    }
+    return { message, requestId: outcome.requestId };
+  }
+  return { message: t('apikeys.delete.failed'), requestId: outcome.requestId };
+}
+
 export function DeleteKeysDialog({
   keys,
   open,
   onOpenChange,
   onDeleted,
+  onBeforeConfirm,
 }: {
   keys: DeleteKeyTarget[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onDeleted: () => void;
+  onBeforeConfirm?: () => boolean;
 }) {
   const { t } = useTranslation();
-  const deletion = useDeleteApiKeys();
+  const deletion = useDeleteApiKeys({ onBeforeCacheSync: onDeleted });
+  const errorFeedback = deletion.isError ? resolveDeleteErrorMessage(deletion.error, t) : null;
   return (
     <ConfirmDialog
       open={open}
@@ -36,9 +75,14 @@ export function DeleteKeysDialog({
         <div className='flex flex-col gap-3'>
           <p>{t('apikeys.delete.description')}</p>
           <p className='text-muted-foreground text-xs'>{t('apikeys.delete.inFlight')}</p>
-          {deletion.isError && (
+          {errorFeedback && (
             <Alert variant='destructive'>
-              <AlertDescription>{t('apikeys.delete.failed')}</AlertDescription>
+              <AlertDescription className='flex flex-col gap-1'>
+                <span>{errorFeedback.message}</span>
+                {errorFeedback.requestId && (
+                  <span className='text-xs opacity-80'>{t('common.loadFailure.requestId', { id: errorFeedback.requestId })}</span>
+                )}
+              </AlertDescription>
             </Alert>
           )}
         </div>
@@ -49,9 +93,9 @@ export function DeleteKeysDialog({
       disabled={!keys.length || deletion.isSuccess}
       isLoading={deletion.isPending}
       handleConfirm={async () => {
+        if (onBeforeConfirm && !onBeforeConfirm()) return;
         try {
           await deletion.mutateAsync(keys.map((key) => key.id));
-          onDeleted();
         } catch {
           // Keep the selection and dialog visible; never retry an uncertain delete.
         }

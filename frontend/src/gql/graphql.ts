@@ -74,6 +74,18 @@ function redirectToSignIn() {
   window.location.href = `/sign-in?redirect=${encodeURIComponent(pathname + search + hash)}`;
 }
 
+/**
+ * Shared token-guarded auth expiry handler used by both standard GraphQL
+ * requests and multipart GraphQL uploads (`installPlugin`, `useRestore`).
+ */
+export function handleUnauthorizedResponse(usedToken: string | null) {
+  if (getTokenFromStorage() === usedToken) {
+    removeTokenFromStorage();
+    toast.error(i18n.t('common.errors.sessionExpiredSignIn'));
+    redirectToSignIn();
+  }
+}
+
 // GraphQL client function with token support
 async function performGraphQLRequest<T>(
   query: string,
@@ -130,17 +142,60 @@ async function performGraphQLRequest<T>(
 
   // Handle explicit auth failures (401 only — 403 is a permission denial, not a session issue)
   if (response.status === 401) {
-    // Clear token and redirect to login
-    if (getTokenFromStorage() === token) {
-      removeTokenFromStorage();
-      toast.error(i18n.t('common.errors.sessionExpiredSignIn'));
-      redirectToSignIn();
-    }
+    handleUnauthorizedResponse(token);
     throw new GraphQLRequestError('Unauthorized', { status: response.status, isAuthError: true, requestId });
   }
 
-  // Handle permission denial — do NOT clear token or redirect
+  // Handle permission denial — do NOT clear token or redirect.
+  // Parse JSON body when available so trusted GraphQL or middleware 403 errors
+  // retain their message and extensions, while unknown proxy/WAF 403 pages or
+  // malformed JSON stay without extensions so destructive dialogs fail conservatively.
   if (response.status === 403) {
+    const forbiddenContentType = response.headers.get('content-type') ?? '';
+    if (forbiddenContentType.includes('application/json')) {
+      try {
+        const body = (await response.json()) as {
+          errors?: unknown[];
+          error?: { message?: unknown };
+        };
+        if (Array.isArray(body?.errors) && body.errors.length > 0) {
+          const first = body.errors[0];
+          if (typeof first === 'object' && first !== null && !Array.isArray(first) && 'message' in first) {
+            const rawMessage = first.message;
+            if (typeof rawMessage === 'string' && rawMessage.trim().length > 0) {
+              const rawExt = 'extensions' in first ? first.extensions : undefined;
+              const extRecord =
+                typeof rawExt === 'object' && rawExt !== null && !Array.isArray(rawExt)
+                  ? (rawExt as Record<string, unknown>)
+                  : undefined;
+              const normalizedCode =
+                typeof extRecord?.code === 'string' && extRecord.code.trim().length > 0
+                  ? extRecord.code
+                  : 'FORBIDDEN';
+              const extensions = extRecord ? { ...extRecord, code: normalizedCode } : { code: 'FORBIDDEN' };
+              throw new GraphQLRequestError(rawMessage, {
+                status: 403,
+                isAuthError: false,
+                extensions,
+                requestId,
+              });
+            }
+          }
+        }
+        if (typeof body?.error?.message === 'string' && body.error.message.trim()) {
+          throw new GraphQLRequestError(body.error.message, {
+            status: 403,
+            isAuthError: false,
+            extensions: { code: 'FORBIDDEN', resource: 'middleware_forbidden' },
+            requestId,
+          });
+        }
+      } catch (parseErr) {
+        if (parseErr instanceof GraphQLRequestError) {
+          throw parseErr;
+        }
+      }
+    }
     throw new GraphQLRequestError('Forbidden', { status: 403, isAuthError: false, requestId });
   }
 
@@ -178,12 +233,7 @@ async function performGraphQLRequest<T>(
     const authError = result.errors.find(isUnauthorizedGraphQLError);
 
     if (authError) {
-      // Clear token and redirect to login
-      if (getTokenFromStorage() === token) {
-        removeTokenFromStorage();
-        toast.error(i18n.t('common.errors.sessionExpiredSignIn'));
-        redirectToSignIn();
-      }
+      handleUnauthorizedResponse(token);
       throw new GraphQLRequestError('Unauthorized', { status: 401, isAuthError: true, requestId });
     }
 

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"entgo.io/contrib/entgql"
 	"github.com/99designs/gqlgen/graphql/handler"
 	"github.com/stretchr/testify/require"
 
@@ -129,7 +128,7 @@ func TestResponsesWebSocketSettingsConcurrentGraphQLTransactions(t *testing.T) {
 			patch := func(client *ent.Client, settings *biz.SystemService, input string) {
 				r := &Resolver{client: client, systemService: settings}
 				server := handler.NewDefaultServer(NewExecutableSchema(Config{Resolvers: r}))
-				server.Use(transactioner{entgql.Transactioner{TxOpener: client, SkipTxFunc: skipMutationTransaction}})
+				server.Use(newTransactioner(client))
 				writer := authz.NewUserContext(ent.NewContext(t.Context(), client), 101)
 				writer = contexts.WithUser(writer, &ent.User{ID: 101, Scopes: []string{"write_settings"}})
 				body := `{"query":"mutation{updateResponsesWebSocketSettings(input:` + input + `)}"}`

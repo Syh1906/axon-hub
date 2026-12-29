@@ -128,7 +128,7 @@ export function ApiKeyCreateTemplateDialog({ open, onOpenChange }: ApiKeyCreateT
       toast.success(t('apikeys.profileTemplates.createSuccess'));
       onOpenChange(false);
     } catch {
-      toast.error(t('apikeys.profileTemplates.createError'));
+      // Mutation error is surfaced once by the global default handler.
     }
   };
 

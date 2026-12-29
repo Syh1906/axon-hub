@@ -1,5 +1,11 @@
 # Fork 维护台账
 
+## 密钥归属权限对齐、批量管理行级事务隔离与错误契约收敛（未发布）
+
+- 个人密钥管理与预算权限：`DeleteAPIKeys`、`ApplyKeyManagement`、`PreviewKeyManagement` 及单钥 `SaveBudget`／`ResetBudget`／`PreviewBudgetReset` 均按主库权威用户校验创建者本人或系统 Owner（不信任缓存旧 `isOwner`），同步在 OIDC `syncUserInfo` 提交后失效 `UserCache`；`noauth` 密钥在逐钥写、预算、模板加载与渠道倍率全线禁写。核对[删除测试](../internal/server/biz/api_key_delete_test.go)与[双向旧缓存测试](../internal/server/biz/api_key_management_test.go)。
+- 批量管理行级独立事务与缓存失效：由 `internal/server/gql/transaction.go` 按请求级 `OperationContext` + `graphql.CollectFields` 跳过 `applyKeyManagement` 外层事务并拒绝与事务型 mutation 混用；行内复用 `FOR UPDATE` 锁读记录，并在提交后去重失效已提交密钥缓存、保证回滚行零缓存失效。核对[事务分类测试](../internal/server/gql/graphql_skip_tx_test.go)与[HTTP 行隔离测试](../internal/server/gql/apply_key_management_http_test.go)。
+- 可空字段与前端错误闭环：修复 `allowedIps` 空值崩溃与 PostgreSQL 双赋值冲突；拆分 `APIKeyProfile.modelMappings` 读写与导入校验；`Role.scopes` 仅在创建时归一化并保留更新存在性语义；前端统一破坏性操作与通用 GraphQL 安全错误分类（含 HTTP 403 解析、`requestId` 与 5xx 保守回落）。升级无需数据库迁移。
+
 ## Responses WS 阶段超时、探活与推理入口期限（未发布）
 
 - [上传与响应计时](zh/guides/load-balance.md#大请求的上传与响应计时)：同步上游时用[嵌套计时测试](../llm/pipeline/websocket_phase_timeout_test.go)和[双站测试](../internal/server/api/responses_two_gateways_timeout_test.go)核对 WS 写完才计首事件、协商进度不延长硬期限、已发请求不重放。排队过期只拒绝本轮，归属失效时按派发状态保留执行风险。

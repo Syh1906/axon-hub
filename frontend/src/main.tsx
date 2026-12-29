@@ -56,9 +56,10 @@ const queryClient = new QueryClient({
         const status =
           error instanceof Response ? error.status : error && typeof error === 'object' && 'status' in error ? (error as any).status : 0;
 
-        // Don't retry auth errors or server errors (500 hammers a failing backend)
+        // Don't retry auth errors or 5xx server errors (retrying 5xx hammers a failing backend and repeats toasts)
         if (error && typeof error === 'object' && 'extensions' in error && error.extensions) return false;
-        return ![400, 401, 403, 408, 422, 429, 500].includes(status);
+        if (typeof status === 'number' && status >= 500) return false;
+        return ![400, 401, 403, 408, 422, 429].includes(status);
       },
       refetchOnWindowFocus: import.meta.env.PROD,
       staleTime: 10 * 1000, // 10s
@@ -66,32 +67,30 @@ const queryClient = new QueryClient({
     mutations: {
       onError: (error) => {
         handleServerError(error);
-
-        // For fetch API errors, we check if it's a Response object with status
-        const status =
-          error instanceof Response ? error.status : error && typeof error === 'object' && 'status' in error ? (error as any).status : 0;
-
-        if (status === 304) {
-          toast.error(i18n.t('common.errors.contentNotModified'));
-        }
       },
     },
   },
   queryCache: new QueryCache({
     onError: (error) => {
-      // For fetch API errors, we check if it's a Response object with status
+      // graphqlRequest already clears token (guarded against stale tokens), toasts,
+      // and redirects when it raises isAuthError === true; do not double-toast or
+      // clear a newly established login session here.
+      if (typeof error === 'object' && error !== null && 'isAuthError' in error && error.isAuthError === true) {
+        return;
+      }
+
       const status =
-        error instanceof Response ? error.status : error && typeof error === 'object' && 'status' in error ? (error as any).status : 0;
+        error instanceof Response
+          ? error.status
+          : error && typeof error === 'object' && 'status' in error && typeof error.status === 'number'
+            ? error.status
+            : 0;
 
       if (status === 401) {
         toast.error(i18n.t('common.errors.sessionExpired'));
         useAuthStore.getState().auth.reset();
         const redirect = `${router.history.location.href}`;
         router.navigate({ to: '/sign-in', search: { redirect } });
-      }
-      if (status === 500) {
-        toast.error(i18n.t('common.errors.internalServerError'));
-        // router.navigate({ to: '/500' })
       }
     },
   }),

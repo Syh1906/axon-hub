@@ -49,6 +49,7 @@ export const apiKeySchema = z.object({
   groupRef: z.number().nullable().optional(),
   groupName: z.string().nullable().optional(),
   id: z.string(),
+  userID: z.string().nullable().optional(),
   createdAt: z.coerce.date(),
   updatedAt: z.coerce.date(),
   user: userSchema.partial().optional().nullable(),
@@ -75,7 +76,8 @@ export const apiKeySchema = z.object({
                   to: z.string(),
                 })
               )
-              .default([]),
+              .nullish()
+              .transform((v) => v ?? []),
             channelIDs: z.array(z.number()).optional().nullable(),
             channelTags: z.array(z.string()).optional().nullable(),
             channelPriorities: z.array(channelPrioritySchema).optional().nullable(),
@@ -159,6 +161,7 @@ export const updateApiKeyInputSchemaFactory = (t: (key: string) => string) =>
     clearGroupRef: z.boolean().optional(),
     name: z.string().min(1, t('apikeys.validation.nameRequired')).optional(),
     scopes: z.array(z.string()).optional(),
+    clearScopes: z.boolean().optional(),
     allowedIps: z.array(z.string()).optional(),
     // The backend treats an empty allowedIps array as "leave unchanged", so a
     // cleared restriction must be signalled explicitly.
@@ -171,6 +174,7 @@ export const updateApiKeyInputSchema = z.object({
   clearGroupRef: z.boolean().optional(),
   name: z.string().min(1, 'Name is required').optional(),
   scopes: z.array(z.string()).optional(),
+  clearScopes: z.boolean().optional(),
   allowedIps: z.array(z.string()).optional(),
   clearAllowedIps: z.boolean().optional(),
 });
@@ -230,12 +234,28 @@ export const apiKeyProfilesSchema = z.object({
 });
 export type ApiKeyProfiles = z.infer<typeof apiKeyProfilesSchema>;
 
-// API Key Profile Template schema
+// Read-side profile schema tolerates historical null modelMappings while
+// keeping apiKeyProfileSchema strict for template import and write validation.
+export const apiKeyProfileReadSchema = apiKeyProfileSchema.extend({
+  modelMappings: z
+    .array(modelMappingSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+});
+
+export function normalizeApiKeyProfile(profile: Omit<ApiKeyProfile, 'modelMappings'> & { modelMappings?: ApiKeyProfile['modelMappings'] | null }): ApiKeyProfile {
+  return {
+    ...profile,
+    modelMappings: profile.modelMappings ?? [],
+  };
+}
+
+// API Key Profile Template schema (read-side)
 export const apiKeyProfileTemplateSchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string().default(''),
-  profile: apiKeyProfileSchema,
+  profile: apiKeyProfileReadSchema,
   projectID: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -247,7 +267,7 @@ export type ApiKeyProfileTemplate = z.infer<typeof apiKeyProfileTemplateSchema>;
 export const createApiKeyProfileTemplateInputSchema = z.object({
   name: z.string().min(1, 'Name is required'),
   description: z.string().optional(),
-  projectID: z.string(),
+  projectID: z.string().nullable().optional(),
   profile: apiKeyProfileSchema,
 });
 export type CreateApiKeyProfileTemplateInput = z.infer<typeof createApiKeyProfileTemplateInputSchema>;

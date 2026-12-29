@@ -1,7 +1,10 @@
-import { useId } from 'react';
+import { useEffect, useId } from 'react';
 import { useTranslation } from 'react-i18next';
+import { formatInlineError } from '@/lib/error-parser';
 import { useSelectedProjectId } from '@/stores/projectStore';
 import { extractNumberID } from '@/lib/utils';
+import { usePermissions } from '@/hooks/usePermissions';
+import { canCreateProjectApiKey } from '@/features/apikeys/data/permissions';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -12,6 +15,26 @@ import { useApiKeyProfileTemplates } from '@/features/apikeys/data/apikeys';
 import { useKeyGroups } from '@/features/apikeys/data/groups';
 import type { BudgetPeriod, BudgetRule } from '@/features/budgets/data';
 import type { BudgetPatch, KeyInput } from './data';
+
+function KeyTypeChoice({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const { t } = useTranslation();
+  const { hasScope } = usePermissions();
+  const allowProjectApiKey = canCreateProjectApiKey(hasScope);
+  const types = allowProjectApiKey ? ['personal', 'user', 'service_account'] : ['personal', 'service_account'];
+  useEffect(() => {
+    if (!allowProjectApiKey && value === 'user') {
+      onChange('personal');
+    }
+  }, [allowProjectApiKey, value, onChange]);
+  return (
+    <Choice
+      label={t('kg.keyType')}
+      value={!allowProjectApiKey && value === 'user' ? 'personal' : value}
+      onChange={onChange}
+      options={types.map((v) => ({ value: v, label: t('apikeys.type.' + v) }))}
+    />
+  );
+}
 
 export function Choice({
   value,
@@ -70,7 +93,7 @@ export function TemplateChoice({ value, onChange }: { value?: number; onChange: 
           ...(query.data ?? []).map((v) => ({ value: extractNumberID(v.id), label: v.name })),
         ]}
       />
-      {query.error && <p role='alert'>{query.error.message}</p>}
+      {query.error && <p role='alert'>{formatInlineError(query.error, 'common.errors.loadFailed')}</p>}
     </>
   );
 }
@@ -200,12 +223,7 @@ export function KeyInputFields({
         </>
       )}
       <Label>{t('kg.keyType')}</Label>
-      <Choice
-        label={t('kg.keyType')}
-        value={value.type}
-        onChange={(v) => onChange({ ...value, type: v, scopes: undefined })}
-        options={['personal', 'user', 'service_account'].map((v) => ({ value: v, label: t('apikeys.type.' + v) }))}
-      />
+      <KeyTypeChoice value={value.type} onChange={(v) => onChange({ ...value, type: v, scopes: undefined })} />
       {value.type === 'service_account' && (
         <>
           <Label htmlFor={id + 'scopes'}>{t('kg.scopes')}</Label>

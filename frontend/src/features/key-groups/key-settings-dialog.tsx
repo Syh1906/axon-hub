@@ -7,16 +7,17 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import type { Member, ManagementRow } from './data';
+import { normalizeAllowedIps, type Member, type ManagementRow } from './data';
 import { GroupChoice, TemplateChoice } from './editors';
 import { useQuickSave, type QuickEditTarget } from './quick-edit';
 
-export function keyQuickTarget(member: Member): QuickEditTarget {
+export function keyQuickTarget(member: Member, canManage = false): QuickEditTarget {
   const id = Number(extractNumberID(member.id));
   return {
     kind: 'key',
     name: member.name,
     groupRef: member.groupRef ?? 0,
+    canManage,
     row: { action: 'updateKey', targetID: id, rowID: String(id), updatedAt: member.updatedAt },
   };
 }
@@ -28,7 +29,8 @@ export function KeySettingsDialog({ member, onClose, onDeferred }: { member: Mem
   const [enabled, setEnabled] = useState(snapshot.status === 'enabled');
   const [groupRef, setGroupRef] = useState(snapshot.groupRef ?? 0);
   const [template, setTemplate] = useState<number>();
-  const [ips, setIPs] = useState(snapshot.allowedIps.join('\n'));
+  const initialAllowedIPs = normalizeAllowedIps(snapshot.allowedIps);
+  const [ips, setIPs] = useState(initialAllowedIPs.join('\n'));
   const flow = useQuickSave(keyQuickTarget(snapshot), onClose);
   const locked = flow.busy || flow.uncertain || flow.readError;
   const allowedIPs = ips.split(/[\s,]+/).filter(Boolean);
@@ -37,7 +39,7 @@ export function KeySettingsDialog({ member, onClose, onDeferred }: { member: Mem
     ...(enabled !== (snapshot.status === 'enabled') && { enabled }),
     ...(groupRef !== (snapshot.groupRef ?? 0) && { groupRef }),
     ...(template !== undefined && { templateID: template }),
-    ...(JSON.stringify(allowedIPs) !== JSON.stringify(snapshot.allowedIps) && { setAllowedIPs: true, allowedIPs }),
+    ...(JSON.stringify(allowedIPs) !== JSON.stringify(initialAllowedIPs) && { setAllowedIPs: true, allowedIPs }),
   };
   const close = () => {
     if (flow.uncertain) onDeferred();

@@ -12,6 +12,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { TableCell, TableRow } from '@/components/ui/table';
 import { BudgetTime } from '@/features/budgets/budget-table';
 import type { BudgetView } from '@/features/budgets/data';
+import { canManageApiKey } from '@/features/apikeys/data/permissions';
 import { useGeneralSettings } from '@/features/system/data/system';
 import { Credential } from './credential';
 import type { Member } from './data';
@@ -45,11 +46,12 @@ export function MemberRow({
   writable: boolean;
 }) {
   const { t, i18n } = useTranslation();
-  const [showRates,setShowRates]=useState(false);
-  const { apiKeyPermissions } = usePermissions();
+  const [showRates, setShowRates] = useState(false);
+  const { apiKeyPermissions, user } = usePermissions();
+  const canManage = canManageApiKey(member, user, writable);
   const currencyDisplayDecimals = useCurrencyDisplayDecimals();
   const { data: settings } = useGeneralSettings();
-  const target = { ...keyQuickTarget(member), budget: budget.data };
+  const target = { ...keyQuickTarget(member, canManage), budget: budget.data };
   const currency = (value: string) =>
     t('currencies.format', {
       val: Number(value),
@@ -61,20 +63,25 @@ export function MemberRow({
     <TableRow>
       {selecting && (
         <TableCell>
-          <Checkbox aria-label={member.name} checked={selected} onCheckedChange={(value) => onSelect(!!value)} />
+          <Checkbox
+            aria-label={member.name}
+            checked={canManage && selected}
+            disabled={!canManage}
+            onCheckedChange={(value) => onSelect(!!value)}
+          />
         </TableCell>
       )}
       <TableCell className='max-w-40 font-medium'>
         <div className='flex flex-col items-start'>
-          <QuickEdit target={target} kind='name' disabled={!writable} onDeferred={onDeferred}>
+          <QuickEdit target={target} kind='name' disabled={!canManage} onDeferred={onDeferred}>
             <span className='truncate' title={member.name}>
               {member.name}
             </span>
           </QuickEdit>
           {budget.data && (!!member.groupRef || budget.data.unlimited) && (
-            <QuickEdit target={target} kind='mode' disabled={!writable} onDeferred={onDeferred}>
+            <QuickEdit target={target} kind='mode' disabled={!canManage} onDeferred={onDeferred}>
               <span className='text-muted-foreground text-xs'>{t(budget.data.unlimited ? 'budgets.noLimit' : 'budgets.inherit')}</span>
-              {writable && <ChevronDown className='size-3' />}
+              {canManage && <ChevronDown className='size-3' />}
             </QuickEdit>
           )}
         </div>
@@ -83,9 +90,13 @@ export function MemberRow({
         <Credential id={member.id} />
       </TableCell>
       <TableCell>
-        <Button variant='link' size='sm' onClick={onProfile}>
-          {member.profiles?.activeProfile || t('kg.defaultProfile')}
-        </Button>
+        {canManage && member.type !== 'service_account' ? (
+          <Button variant='link' size='sm' onClick={onProfile}>
+            {member.profiles?.activeProfile || t('kg.defaultProfile')}
+          </Button>
+        ) : (
+          <span className='text-muted-foreground text-sm'>{member.profiles?.activeProfile || t('kg.defaultProfile')}</span>
+        )}
       </TableCell>
       <TableCell>
         {budget.isError ? (
@@ -95,7 +106,7 @@ export function MemberRow({
         ) : !budget.data ? (
           '…'
         ) : (
-          <QuickEdit target={target} kind='expiry' disabled={!writable} onDeferred={onDeferred}>
+          <QuickEdit target={target} kind='expiry' disabled={!canManage} onDeferred={onDeferred}>
             {budget.data.expiresAt ? (
               <BudgetTime value={budget.data.expiresAt} timezone={budget.data.timezone} />
             ) : (
@@ -108,7 +119,7 @@ export function MemberRow({
         const window = budget.data?.windows.find((window) => window.period === period);
         return (
           <TableCell key={period} className='min-w-20 text-xs tabular-nums'>
-            <QuickEdit target={target} kind={period} disabled={!writable || !budget.data || budget.data.unlimited} onDeferred={onDeferred}>
+            <QuickEdit target={target} kind={period} disabled={!canManage || !budget.data || budget.data.unlimited} onDeferred={onDeferred}>
               {!budget.data || budget.data.unlimited ? (
                 '—'
               ) : window && Number(window.limit) > 0 ? (
@@ -124,11 +135,11 @@ export function MemberRow({
         );
       })}
       <TableCell>
-        <QuickToggle target={target} enabled={member.status === 'enabled'} disabled={!writable || member.status === 'archived'} />
+        <QuickToggle target={target} enabled={member.status === 'enabled'} disabled={!canManage || member.status === 'archived'} />
       </TableCell>
       <TableCell>
         <div className='flex items-center gap-1'>
-          <Button size='sm' variant='outline' disabled={!writable} onClick={onEdit}>
+          <Button size='sm' variant='outline' disabled={!canManage} onClick={onEdit}>
             {t('kg.settings')}
           </Button>
           <DropdownMenu modal={false}>
@@ -139,7 +150,7 @@ export function MemberRow({
             </DropdownMenuTrigger>
             <DropdownMenuContent align='end'>
               <DropdownMenuGroup>
-                {writable && apiKeyPermissions.canEditChannelRates && (
+                {canManage && apiKeyPermissions.canEditChannelRates && (
                   <DropdownMenuItem onSelect={() => setShowRates(true)}>
                     <Percent aria-hidden='true' />
                     {t('kg.rate.menu')}
@@ -152,8 +163,10 @@ export function MemberRow({
               </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
-          {showRates && <ChannelRateDialog target={{keyID:extractNumberIDAsNumber(member.id),name:member.name}} onClose={()=>setShowRates(false)}/>}
-          {writable && (
+          {showRates && canManage && apiKeyPermissions.canEditChannelRates && (
+            <ChannelRateDialog target={{ keyID: extractNumberIDAsNumber(member.id), name: member.name }} onClose={() => setShowRates(false)} />
+          )}
+          {canManage && (
             <Button size='sm' variant='outline' className='text-destructive' onClick={onDelete}>
               <Trash2 className='size-4' />
               {t('common.buttons.delete')}

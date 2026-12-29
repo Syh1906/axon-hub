@@ -12,7 +12,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useKeyGroups } from '@/features/apikeys/data/groups';
 import type { Group, Member, ManagementRow, BudgetPatch } from './data';
-import { useManagementAPI } from './data';
+import { normalizeAllowedIps, useManagementAPI } from './data';
 import { BudgetPatchFields, Choice, GroupChoice, TemplateChoice } from './editors';
 import { SelfUsageChannelSetting } from './self-usage-channel-setting';
 import { ResultsPanel, SubmissionActions, useSubmission } from './submission';
@@ -42,7 +42,7 @@ export function ManageDialog({
   const [showChannelInSelfUsage, setShowChannelInSelfUsage] = useState(groups && single ? (first as Group).showChannelInSelfUsage : false);
   const [groupRef, setGroupRef] = useState(initialGroup ?? 0);
   const [template, setTemplate] = useState<number>();
-  const [ips, setIPs] = useState(single && !groups ? (first as Member).allowedIps.join('\n') : '');
+  const [ips, setIPs] = useState(single && !groups ? normalizeAllowedIps((first as Member).allowedIps).join('\n') : '');
   const [ipMode, setIPMode] = useState('set');
   const [budget, setBudget] = useState<BudgetPatch>({});
   const flow = useSubmission();

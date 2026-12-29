@@ -18,6 +18,8 @@ import (
 
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/ent"
+	"github.com/looplj/axonhub/internal/ent/enttest"
+	"github.com/looplj/axonhub/internal/pkg/xcache"
 )
 
 func TestOIDCCallbackUserInfo(t *testing.T) {
@@ -171,4 +173,47 @@ func TestOIDCCallbackUserInfo(t *testing.T) {
 			require.Equal(t, "subject", identity.Subject)
 		})
 	}
+}
+
+func TestOIDCSyncUserInfoInvalidatesUserCache(t *testing.T) {
+	client := enttest.NewEntClient(t, "sqlite3", "file:oidccache?mode=memory&_fk=0")
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+
+	ctx := authz.WithTestBypass(ent.NewContext(context.Background(), client))
+	userSvc := NewUserService(UserServiceParams{
+		Ent:         client,
+		CacheConfig: xcache.Config{Mode: xcache.ModeMemory},
+	})
+	oidcSvc, err := NewOIDCService(OIDCServiceParams{
+		DB:          client,
+		CacheConfig: xcache.Config{Mode: xcache.ModeMemory},
+		UserService: userSvc,
+	})
+	require.NoError(t, err)
+
+	u := client.User.Create().
+		SetEmail("oidc-cache@example.test").
+		SetPassword("fixture").
+		SetIsOwner(false).
+		SaveX(ctx)
+
+	// Populate UserCache with stale IsOwner=false entry.
+	cached, err := userSvc.GetUserByID(ctx, u.ID)
+	require.NoError(t, err)
+	require.False(t, cached.IsOwner)
+
+	// Sync OIDC group mapping that promotes user to owner.
+	cfg := OIDCProvider{
+		ID:               "test",
+		SyncRoleStrategy: "always",
+		RoleMappingRules: []RoleMappingRule{{MatchGroup: "admins", DBRole: "system:owner", Priority: 1}},
+	}
+	updated, err := oidcSvc.syncUserInfo(ctx, u, "Admin User", "Admin", "User", "", []string{"admins"}, cfg)
+	require.NoError(t, err)
+	require.True(t, updated.IsOwner)
+
+	// UserCache must have been invalidated so subsequent GetUserByID reflects IsOwner=true.
+	refetched, err := userSvc.GetUserByID(ctx, u.ID)
+	require.NoError(t, err)
+	require.True(t, refetched.IsOwner, "UserCache must be invalidated after OIDC syncUserInfo updates user")
 }

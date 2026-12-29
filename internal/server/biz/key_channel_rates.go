@@ -20,6 +20,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/ent/requestexecution"
 	"github.com/looplj/axonhub/internal/objects"
+	"github.com/looplj/axonhub/internal/pkg/xerrors"
 	"github.com/looplj/axonhub/internal/scopes"
 	"github.com/samber/lo"
 )
@@ -27,17 +28,29 @@ import (
 func requireRateAdmin(ctx context.Context, permission scopes.ScopeSlug) error {
 	p, ok := authz.GetPrincipal(ctx)
 	if !ok || p.Type != authz.PrincipalTypeUser && p.Type != authz.PrincipalTypeTest {
-		return fmt.Errorf("administrative login required")
+		return xerrors.NewCodedErrorWithExtensions(
+			xerrors.ErrCodeForbidden,
+			"administrative login required",
+			map[string]any{"resource": "project_scope"},
+		)
 	}
 	if !scopes.UserHasScope(ctx, permission) {
-		return fmt.Errorf("permission denied: system scope %s is required", permission)
+		return xerrors.NewCodedErrorWithExtensions(
+			xerrors.ErrCodeForbidden,
+			fmt.Sprintf("permission denied: system scope %s is required", permission),
+			map[string]any{"resource": "project_scope"},
+		)
 	}
 	return nil
 }
 
 func (s *APIKeyService) rateTarget(ctx context.Context, keyID, groupID *int, write bool) (*int, error) {
 	if (keyID == nil) == (groupID == nil) {
-		return nil, fmt.Errorf("select exactly one rate owner")
+		return nil, xerrors.InvalidInputError("select exactly one rate owner")
+	}
+	ctx, actor, err := s.resolveAuthoritativeUser(ctx)
+	if err != nil {
+		return nil, err
 	}
 	permission := scopes.ScopeReadChannels
 	keyPermission := scopes.ScopeReadAPIKeys
@@ -49,37 +62,61 @@ func (s *APIKeyService) rateTarget(ctx context.Context, keyID, groupID *int, wri
 		return nil, err
 	}
 	if err := authz.RequireScope(ctx, keyPermission); err != nil {
-		return nil, err
+		return nil, xerrors.NewCodedErrorWithExtensions(
+			xerrors.ErrCodeForbidden,
+			err.Error(),
+			map[string]any{"resource": "project_scope"},
+		).WithCause(err)
 	}
-	projectID, err := s.groupProject(ctx, write)
+	projectID, ctx, err := s.groupProjectWithUser(ctx, write)
 	if err != nil {
 		return nil, err
 	}
 	db := s.entFromContext(ctx)
 	if keyID != nil {
-		key, err := db.APIKey.Query().Where(apikey.IDEQ(*keyID), apikey.ProjectIDEQ(projectID)).Select(apikey.FieldGroupRef, apikey.FieldType, apikey.FieldUserID).Only(ctx)
+		keyQuery := db.APIKey.Query().Where(apikey.IDEQ(*keyID), apikey.ProjectIDEQ(projectID)).Select(apikey.FieldGroupRef, apikey.FieldType, apikey.FieldUserID)
+		if write && db.Driver().Dialect() != dialect.SQLite {
+			keyQuery.Unique(false).Modify(func(q *sql.Selector) { q.ForUpdate() })
+		}
+		key, err := keyQuery.Only(ctx)
 		if err != nil {
+			if ent.IsNotFound(err) {
+				return nil, xerrors.NewCodedError(xerrors.ErrCodeNotFound, "API key not found or not accessible")
+			}
 			return nil, err
 		}
-		u, _ := contexts.GetUser(ctx)
-		if write && key.Type == apikey.TypePersonal && !u.IsOwner && key.UserID != u.ID {
-			return nil, fmt.Errorf("personal key belongs to another user")
+		if write {
+			if err := checkWritableAPIKey(actor, key, "modified"); err != nil {
+				return nil, err
+			}
 		}
 		return key.GroupRef, nil
 	}
 	_, err = db.APIKeyGroup.Query().Where(apikeygroup.IDEQ(*groupID), apikeygroup.ProjectIDEQ(projectID)).OnlyID(ctx)
+	if ent.IsNotFound(err) {
+		return nil, xerrors.NewCodedError(xerrors.ErrCodeNotFound, "API key group not found or not accessible")
+	}
 	return groupID, err
 }
 
-func readKeyChannelRates(ctx context.Context, db *ent.Client, keyID, groupID *int) (*objects.KeyChannelRates, error) {
+func readKeyChannelRates(ctx context.Context, db *ent.Client, keyID, groupID *int, forUpdate bool) (*objects.KeyChannelRates, error) {
 	result := &objects.KeyChannelRates{Rules: []*objects.KeyChannelRate{}, Inherited: []*objects.KeyChannelRate{}}
+	lockRows := forUpdate && db.Driver().Dialect() != dialect.SQLite
 	if groupID != nil {
-		owner, err := db.APIKeyGroup.Query().Where(apikeygroup.IDEQ(*groupID)).Select(apikeygroup.FieldGlobalRate).Only(ctx)
+		ownerQuery := db.APIKeyGroup.Query().Where(apikeygroup.IDEQ(*groupID)).Select(apikeygroup.FieldGlobalRate)
+		if lockRows {
+			ownerQuery.Unique(false).Modify(func(q *sql.Selector) { q.ForUpdate() })
+		}
+		owner, err := ownerQuery.Only(ctx)
 		if err != nil {
 			return nil, err
 		}
 		result.InheritedGlobalRate = owner.GlobalRate
-		rows, err := db.APIKeyGroupChannelRate.Query().Where(apikeygroupchannelrate.GroupIDEQ(*groupID)).Order(ent.Asc(apikeygroupchannelrate.FieldChannelID)).All(ctx)
+		rowsQuery := db.APIKeyGroupChannelRate.Query().Where(apikeygroupchannelrate.GroupIDEQ(*groupID)).Order(ent.Asc(apikeygroupchannelrate.FieldChannelID))
+		if lockRows {
+			rowsQuery.Unique(false).Modify(func(q *sql.Selector) { q.ForUpdate() })
+		}
+		rows, err := rowsQuery.All(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -91,12 +128,20 @@ func readKeyChannelRates(ctx context.Context, db *ent.Client, keyID, groupID *in
 		result.Rules, result.Inherited = result.Inherited, result.Rules
 		result.GlobalRate, result.InheritedGlobalRate = result.InheritedGlobalRate, nil
 	} else {
-		owner, err := db.APIKey.Query().Where(apikey.IDEQ(*keyID)).Select(apikey.FieldGlobalRate).Only(ctx)
+		ownerQuery := db.APIKey.Query().Where(apikey.IDEQ(*keyID)).Select(apikey.FieldGlobalRate)
+		if lockRows {
+			ownerQuery.Unique(false).Modify(func(q *sql.Selector) { q.ForUpdate() })
+		}
+		owner, err := ownerQuery.Only(ctx)
 		if err != nil {
 			return nil, err
 		}
 		result.GlobalRate = owner.GlobalRate
-		rows, err := db.APIKeyChannelRate.Query().Where(apikeychannelrate.KeyIDEQ(*keyID)).Order(ent.Asc(apikeychannelrate.FieldChannelID)).All(ctx)
+		rowsQuery := db.APIKeyChannelRate.Query().Where(apikeychannelrate.KeyIDEQ(*keyID)).Order(ent.Asc(apikeychannelrate.FieldChannelID))
+		if lockRows {
+			rowsQuery.Unique(false).Modify(func(q *sql.Selector) { q.ForUpdate() })
+		}
+		rows, err := rowsQuery.All(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -119,24 +164,34 @@ func (s *APIKeyService) KeyChannelRates(ctx context.Context, keyID, groupID *int
 	}
 	db := s.entFromContext(ctx)
 	return authz.RunAsHost(ctx, db, "read-key-channel-rates", func(ctx context.Context) (*objects.KeyChannelRates, error) {
-		return readKeyChannelRates(ctx, db, keyID, group)
+		return readKeyChannelRates(ctx, db, keyID, group, false)
 	})
 }
 
 func (s *APIKeyService) SaveKeyChannelRates(ctx context.Context, keyID, groupID *int, revision string, rules []*objects.KeyChannelRate, globalRate *objects.KeyGlobalRateInput) error {
 	if globalRate != nil {
 		if err := objects.ValidateGlobalRate(globalRate.Multiplier); err != nil {
-			return err
+			return xerrors.InvalidInputError(err.Error())
 		}
 	}
+	projectID, ok := contexts.GetProjectID(ctx)
+	if !ok {
+		return xerrors.NewCodedErrorWithExtensions(
+			xerrors.ErrCodeForbidden,
+			"project context required",
+			map[string]any{"resource": "project_scope"},
+		)
+	}
+	// Resolve the authoritative user before opening the transaction so MySQL
+	// REPEATABLE READ does not establish a pre-lock read view before lockProjectForAPIKeyName.
+	ctx, _, err := s.resolveAuthoritativeUser(ctx)
+	if err != nil {
+		return err
+	}
+	if err := requireRateAdmin(ctx, scopes.ScopeWriteChannels); err != nil {
+		return err
+	}
 	return s.RunInTransaction(ctx, func(ctx context.Context) error {
-		projectID, ok := contexts.GetProjectID(ctx)
-		if !ok {
-			return fmt.Errorf("project context required")
-		}
-		if err := requireRateAdmin(ctx, scopes.ScopeWriteChannels); err != nil {
-			return err
-		}
 		if err := s.lockProjectForAPIKeyName(ctx, projectID); err != nil {
 			return err
 		}
@@ -146,18 +201,20 @@ func (s *APIKeyService) SaveKeyChannelRates(ctx context.Context, keyID, groupID 
 		}
 		db := s.entFromContext(ctx)
 		_, err = authz.RunAsHost(ctx, db, "save-key-channel-rates", func(ctx context.Context) (bool, error) {
-			current, err := readKeyChannelRates(ctx, db, keyID, group)
+			// Use FOR UPDATE current reads on non-SQLite dialects so outer GraphQL
+			// transactions under MySQL REPEATABLE READ never validate against a pre-lock snapshot.
+			current, err := readKeyChannelRates(ctx, db, keyID, group, true)
 			if err != nil {
 				return false, err
 			}
 			if current.Revision != revision {
-				return false, fmt.Errorf("channel rates changed; reload before saving")
+				return false, xerrors.ConflictError("channel rates changed; reload before saving")
 			}
 			ids := make([]int, 0, len(rules))
 			seen := make(map[int]bool, len(rules))
 			for _, r := range rules {
 				if r == nil || r.ChannelID <= 0 || r.Multiplier.IsNegative() || seen[r.ChannelID] {
-					return false, fmt.Errorf("invalid or duplicate channel rate")
+					return false, xerrors.InvalidInputError("invalid or duplicate channel rate")
 				}
 				seen[r.ChannelID] = true
 				ids = append(ids, r.ChannelID)
@@ -172,7 +229,7 @@ func (s *APIKeyService) SaveKeyChannelRates(ctx context.Context, keyID, groupID 
 					return false, err
 				}
 				if len(matched) != len(ids) {
-					return false, fmt.Errorf("channel no longer exists")
+					return false, xerrors.NewCodedError(xerrors.ErrCodeNotFound, "channel no longer exists")
 				}
 			}
 			if keyID != nil {
@@ -272,7 +329,7 @@ func (s *RequestService) CallerRatesForRouting(ctx context.Context, key *ent.API
 		if err != nil {
 			return nil, err
 		}
-		rates, err := readKeyChannelRates(ctx, db, &key.ID, current.GroupRef)
+		rates, err := readKeyChannelRates(ctx, db, &key.ID, current.GroupRef, false)
 		if err != nil {
 			return nil, err
 		}

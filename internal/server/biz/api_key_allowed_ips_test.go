@@ -113,3 +113,60 @@ func TestUpdateAPIKey_ClearAllowedIPsEmptiesList(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, reloaded.AllowedIps, "the stored allowlist must be cleared")
 }
+
+// TestUpdateAPIKey_AllowedIPsNonEmptyAndClearMutuallyExclusive ensures setting a
+// non-empty allowlist never produces duplicate column assignments even if
+// ClearAllowedIps is also passed, matching PostgreSQL's single-assignment rule.
+func TestUpdateAPIKey_AllowedIPsNonEmptyAndClearMutuallyExclusive(t *testing.T) {
+	service, client, ctx, projectID := newAllowedIPsTestCase(t)
+	ctx = contexts.WithProjectID(ctx, projectID)
+
+	created, err := service.CreateAPIKey(ctx, ent.CreateAPIKeyInput{
+		Name:       "pg-safe",
+		ProjectID:  projectID,
+		AllowedIps: []string{"1.2.3.4"},
+	})
+	require.NoError(t, err)
+
+	updated, err := service.UpdateAPIKey(ctx, created.ID, ent.UpdateAPIKeyInput{
+		AllowedIps:      []string{"10.0.0.0/8", "192.168.1.1"},
+		ClearAllowedIps: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"10.0.0.0/8", "192.168.1.1"}, updated.AllowedIps)
+
+	// Also verify management row replacement (non-empty) followed by explicit clear.
+	refreshed, err := client.APIKey.Get(ctx, created.ID)
+	require.NoError(t, err)
+	results, err := service.ApplyKeyManagement(ctx, nil, "ip-replace", []*KeyManagementRow{{
+		RowID:         "r1",
+		Action:        "updateKey",
+		TargetID:      &refreshed.ID,
+		UpdatedAt:     &refreshed.UpdatedAt,
+		SetAllowedIPs: true,
+		AllowedIPs:    []string{"172.16.0.0/12"},
+	}})
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.True(t, results[0].Success, results[0].Error)
+
+	afterReplace, err := client.APIKey.Get(ctx, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, []string{"172.16.0.0/12"}, afterReplace.AllowedIps)
+
+	results, err = service.ApplyKeyManagement(ctx, nil, "ip-clear", []*KeyManagementRow{{
+		RowID:         "r2",
+		Action:        "updateKey",
+		TargetID:      &afterReplace.ID,
+		UpdatedAt:     &afterReplace.UpdatedAt,
+		SetAllowedIPs: true,
+		AllowedIPs:    []string{},
+	}})
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.True(t, results[0].Success, results[0].Error)
+
+	afterClear, err := client.APIKey.Get(ctx, created.ID)
+	require.NoError(t, err)
+	require.Empty(t, afterClear.AllowedIps)
+}

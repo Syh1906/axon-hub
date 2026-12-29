@@ -128,5 +128,8 @@
   "budgets.manageSeparately": "额度独立保存，修改基本信息不会清零。",
   "budgets.afterCreate": "创建后可在密钥详情中继续设置五周期额度与有效期；所属分组的限额会立即生效。",
   "budgets.extendYear": "延长 1 年",
-  "budgets.extendMonths": "延长 {{months}} 个月"
+  "budgets.extendMonths": "延长 {{months}} 个月",
+  "budgets.saveUncertain": "尚未确认额度设置是否已保存。可按原提交重试，或刷新核对后再修改。",
+  "budgets.resetUncertain": "尚未确认额度重置是否已完成。可按原提交重试，或刷新核对后再操作。",
+  "budgets.retrySave": "重试原提交"
 }

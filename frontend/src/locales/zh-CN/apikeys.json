@@ -88,7 +88,7 @@
   "apikeys.dialogs.fields.type.personal": "个人",
   "apikeys.dialogs.fields.type.serviceAccount": "服务账号",
   "apikeys.dialogs.fields.type.userDescription": "项目级 API Key 继承用户的项目权限。适用于项目级别的访问。",
-  "apikeys.dialogs.fields.type.personalDescription": "个人 API Key 是用户作用域的，拥有默认 scopes。仅创建者可见。",
+  "apikeys.dialogs.fields.type.personalDescription": "个人 API Key 为用户作用域并使用默认权限，仅允许创建者本人或系统所有者修改或删除。",
   "apikeys.dialogs.fields.type.serviceAccountDescription": "服务账号 API Key 拥有自定义的 scopes。适用于应用程序和服务。",
   "apikeys.dialogs.fields.scopes.label": "权限范围",
   "apikeys.dialogs.fields.scopes.description": "选择此服务账号 API Key 的权限",
@@ -286,6 +286,12 @@
   "apikeys.delete.confirm": "永久删除",
   "apikeys.delete.selected": "删除所选密钥",
   "apikeys.delete.failed": "删除未完成或结果未确认。请刷新列表核对后再操作。",
+  "apikeys.delete.errors.personalOwnerOnly": "个人密钥仅允许创建者本人或系统所有者删除。",
+  "apikeys.delete.errors.systemKeyProtected": "系统免认证密钥不允许删除。",
+  "apikeys.delete.errors.permissionDenied": "您没有权限删除所选密钥。",
+  "apikeys.delete.errors.notFoundOrChanged": "所选密钥中存在已被删除、不可访问或状态已变更的项，请刷新列表后重新核对。",
+  "apikeys.delete.errors.invalidSelection": "所选密钥无效，请刷新列表后重试。",
+  "apikeys.delete.errors.selectionChanged": "当前权限或选中的密钥已变化，请刷新列表后重新核对选择。",
   "apikeys.delete.projectRequired": "请先选择项目。",
   "apikeys.delete.success": "已永久删除 {{count}} 个密钥"
 }

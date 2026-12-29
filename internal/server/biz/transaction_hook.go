@@ -10,7 +10,10 @@ import (
 // Ent transaction commits successfully. Calls without a transaction have
 // already committed when their mutation returns, so they run immediately.
 func runAfterCommit(ctx context.Context, fn func(context.Context)) {
-	callbackCtx := context.WithoutCancel(ctx)
+	// Strip the committed transaction handle from callbackCtx so nested helpers
+	// calling runAfterCommit inside a post-commit hook execute immediately
+	// instead of registering onto an already-committed tx.
+	callbackCtx := ent.NewTxContext(context.WithoutCancel(ctx), nil)
 	if tx := ent.TxFromContext(ctx); tx != nil {
 		tx.OnCommit(func(next ent.Committer) ent.Committer {
 			return ent.CommitFunc(func(commitCtx context.Context, tx *ent.Tx) error {

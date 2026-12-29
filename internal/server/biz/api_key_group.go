@@ -15,25 +15,42 @@ import (
 	"github.com/looplj/axonhub/internal/ent/apikeygroup"
 	"github.com/looplj/axonhub/internal/ent/apikeygroupchannelrate"
 	"github.com/looplj/axonhub/internal/ent/budgetaccount"
-	"github.com/looplj/axonhub/internal/ent/user"
+	"github.com/looplj/axonhub/internal/pkg/xerrors"
 	"github.com/looplj/axonhub/internal/scopes"
 )
 
 func (s *APIKeyService) groupProject(ctx context.Context, write bool) (int, error) {
+	projectID, _, err := s.groupProjectWithUser(ctx, write)
+	return projectID, err
+}
+
+func (s *APIKeyService) groupProjectWithUser(ctx context.Context, write bool) (int, context.Context, error) {
 	projectID, ok := contexts.GetProjectID(ctx)
 	if !ok || projectID <= 0 {
-		return 0, fmt.Errorf("project context is required")
+		return 0, ctx, xerrors.NewCodedErrorWithExtensions(
+			xerrors.ErrCodeForbidden,
+			"project context is required",
+			map[string]any{"resource": "project_scope"},
+		)
 	}
 	if write {
-		user, ok := contexts.GetUser(ctx)
-		if !ok {
-			return 0, fmt.Errorf("authenticated user is required")
+		ctx, actor, err := s.resolveAuthoritativeUser(ctx)
+		if err != nil {
+			return 0, ctx, err
 		}
-		if err := s.requireAPIKeyGroupWrite(ctx, user.ID, projectID); err != nil {
-			return 0, err
+		if actor == nil || actor.ID <= 0 {
+			return 0, ctx, xerrors.NewCodedErrorWithExtensions(
+				xerrors.ErrCodeForbidden,
+				"authenticated user is required",
+				map[string]any{"resource": "project_scope"},
+			)
 		}
+		if err := s.requireAPIKeyGroupWrite(ctx, projectID); err != nil {
+			return 0, ctx, err
+		}
+		return projectID, ctx, nil
 	}
-	return projectID, nil
+	return projectID, ctx, nil
 }
 
 // EditableGroupProject binds a plugin dialog to the native group editor's permissions.
@@ -50,7 +67,7 @@ func (s *APIKeyService) APIKeyGroups(ctx context.Context) ([]*ent.APIKeyGroup, e
 }
 
 func (s *APIKeyService) SaveAPIKeyGroup(ctx context.Context, id *int, name string) (*ent.APIKeyGroup, error) {
-	projectID, err := s.groupProject(ctx, true)
+	projectID, ctx, err := s.groupProjectWithUser(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +97,7 @@ func (s *APIKeyService) SaveAPIKeyGroup(ctx context.Context, id *int, name strin
 }
 
 func (s *APIKeyService) DeleteAPIKeyGroup(ctx context.Context, id int) error {
-	projectID, err := s.groupProject(ctx, true)
+	projectID, ctx, err := s.groupProjectWithUser(ctx, true)
 	if err != nil {
 		return err
 	}
@@ -123,11 +140,18 @@ func (s *APIKeyService) DeleteAPIKeyGroup(ctx context.Context, id int) error {
 
 // Group membership and group management follow API key write permission in the target project.
 func (s *APIKeyService) validateAPIKeyGroup(ctx context.Context, projectID int, id *int) error {
-	user, ok := contexts.GetUser(ctx)
-	if !ok {
-		return fmt.Errorf("authenticated user is required")
+	ctx, u, err := s.resolveAuthoritativeUser(ctx)
+	if err != nil {
+		return err
 	}
-	if err := s.requireAPIKeyGroupWrite(ctx, user.ID, projectID); err != nil {
+	if u == nil || u.ID <= 0 {
+		return xerrors.NewCodedErrorWithExtensions(
+			xerrors.ErrCodeForbidden,
+			"authenticated user is required",
+			map[string]any{"resource": "project_scope"},
+		)
+	}
+	if err := s.requireAPIKeyGroupWrite(ctx, projectID); err != nil {
 		return err
 	}
 	if id == nil {
@@ -139,16 +163,24 @@ func (s *APIKeyService) validateAPIKeyGroup(ctx context.Context, projectID int, 
 	if client.Driver().Dialect() != dialect.SQLite {
 		query.Unique(false).Modify(func(q *sql.Selector) { q.ForUpdate() })
 	}
-	_, err := query.Only(ctx)
+	_, err = query.Only(ctx)
 	return err
 }
 
-func (s *APIKeyService) requireAPIKeyGroupWrite(ctx context.Context, userID, projectID int) error {
-	currentUser, err := authz.RunWithSystemBypass(ctx, "api-key-group-permission", func(readCtx context.Context) (*ent.User, error) {
-		return s.entFromContext(readCtx).User.Query().Where(user.IDEQ(userID)).WithRoles().WithProjectUsers().Only(readCtx)
-	})
-	if err != nil {
-		return err
+func (s *APIKeyService) requireAPIKeyGroupWrite(ctx context.Context, projectID int) error {
+	if p, ok := authz.GetPrincipal(ctx); ok && p.Type == authz.PrincipalTypePlugin {
+		return xerrors.NewCodedErrorWithExtensions(
+			xerrors.ErrCodeForbidden,
+			"plugin principal cannot manage API key groups",
+			map[string]any{"resource": "project_scope"},
+		)
 	}
-	return NewPermissionValidator().CanGrantScopes(contexts.WithUser(ctx, currentUser), []string{string(scopes.ScopeWriteAPIKeys)}, &projectID)
+	if err := NewPermissionValidator().CanGrantScopes(ctx, []string{string(scopes.ScopeWriteAPIKeys)}, &projectID); err != nil {
+		return xerrors.NewCodedErrorWithExtensions(
+			xerrors.ErrCodeForbidden,
+			err.Error(),
+			map[string]any{"resource": "project_scope"},
+		).WithCause(err)
+	}
+	return nil
 }

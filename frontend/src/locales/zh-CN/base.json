@@ -396,6 +396,7 @@
   "common.errors.userSaveFailed": "保存用户失败",
   "common.errors.duplicateName": "名称 '{{value}}' 已存在，请选择其他名称。",
   "common.errors.duplicateKey": "该项已存在，请使用不同的值。",
+  "common.errors.conflict": "对象已被其他操作修改，请刷新后重试。",
   "common.errors.notFound": "{{resource}} 未找到",
   "common.errors.resourceFallback": "资源",
   "common.errors.forbidden": "您没有权限执行此操作",

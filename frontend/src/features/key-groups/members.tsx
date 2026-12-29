@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { formatInlineError } from '@/lib/error-parser';
 import { extractNumberID } from '@/lib/utils';
+import { usePermissions } from '@/hooks/usePermissions';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { canManageApiKey } from '@/features/apikeys/data/permissions';
 import { BudgetDialog } from '@/features/budgets/budget-dialog';
 import { useBudgetSummaries } from '@/features/budgets/data';
 import { useManagedMembers, type Member } from './data';
@@ -28,18 +31,20 @@ export function Members({
   selected: Map<string, Member>;
   onSelect: (keys: Member[], checked: boolean) => void;
   onDeferred: () => void;
-  onProfile: (id: string) => void;
+  onProfile: (member: Member) => void;
   writable: boolean;
   onAdd: () => void;
   onMove?: () => void;
   onDelete: (member: Member) => void;
 }) {
   const { t } = useTranslation();
+  const { user } = usePermissions();
   const [offset, setOffset] = useState(0);
   const [editing, setEditing] = useState<Member | null>(null);
   const [budget, setBudget] = useState<Member | null>(null);
   const query = useManagedMembers(groupRef, offset);
   const items = query.data?.items ?? [];
+  const manageableItems = items.filter((member) => canManageApiKey(member, user, writable));
   const summaries = useBudgetSummaries(items.map((member) => Number(extractNumberID(member.id))));
   useEffect(() => {
     if (query.data && offset > 0 && offset >= query.data.total) {
@@ -58,7 +63,7 @@ export function Members({
           </Button>
         )}
         {selecting && (
-          <Button size='sm' variant='outline' disabled={!items.length} onClick={() => onSelect(items, true)}>
+          <Button size='sm' variant='outline' disabled={!manageableItems.length} onClick={() => onSelect(manageableItems, true)}>
             {t('kg.selectLoaded')}
           </Button>
         )}
@@ -66,7 +71,7 @@ export function Members({
       {query.isPending && <p role='status'>{t('kg.loading')}</p>}
       {query.error && (
         <div role='alert'>
-          {query.error.message}
+          {formatInlineError(query.error, 'common.errors.loadFailed')}
           <Button variant='outline' onClick={() => query.refetch()}>
             {t('kg.reload')}
           </Button>
@@ -80,8 +85,9 @@ export function Members({
                 <TableHead>
                   <Checkbox
                     aria-label={t('kg.selectLoaded')}
-                    checked={items.length > 0 && items.every((k) => selected.has(k.id))}
-                    onCheckedChange={(v) => onSelect(items, !!v)}
+                    disabled={!manageableItems.length}
+                    checked={manageableItems.length > 0 && manageableItems.every((k) => selected.has(k.id))}
+                    onCheckedChange={(v) => onSelect(manageableItems, !!v)}
                   />
                 </TableHead>
               )}
@@ -111,7 +117,7 @@ export function Members({
                 onSelect={(checked) => onSelect([member], checked)}
                 onEdit={() => setEditing(member)}
                 onDelete={() => onDelete(member)}
-                onProfile={() => onProfile(member.id)}
+                onProfile={() => onProfile(member)}
                 onBudget={() => setBudget(member)}
                 onDeferred={onDeferred}
                 writable={writable}
@@ -144,10 +150,17 @@ export function Members({
           </Button>
         </div>
       </div>
-      {editing && <KeySettingsDialog member={editing} onClose={() => setEditing(null)} onDeferred={onDeferred} />}
+      {editing && canManageApiKey(editing, user, writable) && (
+        <KeySettingsDialog member={editing} onClose={() => setEditing(null)} onDeferred={onDeferred} />
+      )}
       {budget && (
         <BudgetDialog
-          target={{ kind: 'key', ownerID: Number(extractNumberID(budget.id)), name: budget.name }}
+          target={{
+            kind: 'key',
+            ownerID: Number(extractNumberID(budget.id)),
+            name: budget.name,
+            canManage: canManageApiKey(budget, user, writable),
+          }}
           onClose={() => setBudget(null)}
         />
       )}

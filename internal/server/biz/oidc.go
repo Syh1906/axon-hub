@@ -164,7 +164,8 @@ type OIDCConfig struct {
 type OIDCService struct {
 	*AbstractService
 
-	cfg OIDCConfig
+	cfg         OIDCConfig
+	userService *UserService
 
 	cache         xcache.Cache[[]byte]
 	mu            sync.Mutex
@@ -187,6 +188,7 @@ type OIDCServiceParams struct {
 	Config      OIDCConfig
 	CacheConfig xcache.Config
 	DB          *ent.Client
+	UserService *UserService
 }
 
 func NewOIDCService(params OIDCServiceParams) (*OIDCService, error) {
@@ -194,6 +196,7 @@ func NewOIDCService(params OIDCServiceParams) (*OIDCService, error) {
 	svc := &OIDCService{
 		AbstractService: &AbstractService{db: params.DB},
 		cfg:             params.Config,
+		userService:     params.UserService,
 		cache:           xcache.NewFromConfig[[]byte](params.CacheConfig),
 		mu:              sync.Mutex{},
 		providers:       make(map[string]*oidcProvider),
@@ -1098,7 +1101,14 @@ func (s *OIDCService) syncUserInfo(ctx context.Context, u *ent.User, name, given
 		}
 	}
 
-	return update.Save(ctx)
+	updated, err := update.Save(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.userService != nil {
+		s.userService.invalidateUserCache(ctx, updated.ID)
+	}
+	return updated, nil
 }
 
 func (s *OIDCService) applyRoleMappings(ctx context.Context, m ent.Mutation, groups []string, cfg OIDCProvider, isCreate bool) error {

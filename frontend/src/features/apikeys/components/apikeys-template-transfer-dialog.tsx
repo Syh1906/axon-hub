@@ -172,7 +172,7 @@ export function ApiKeyTemplateTransferDialog({ open, onOpenChange, mode, templat
       setConfirmOverwrite(false);
       onOpenChange(false);
     } catch {
-      toast.error(t('apikeys.templateTransfer.saveError'));
+      // Mutation error is surfaced once by the global default handler.
     }
   };
 

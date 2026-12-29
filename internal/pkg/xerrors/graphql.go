@@ -20,6 +20,8 @@ const (
 	ErrCodeDuplicateName ErrorCode = "DUPLICATE_NAME"
 	// ErrCodeAlreadyExists indicates resource already exists.
 	ErrCodeAlreadyExists ErrorCode = "ALREADY_EXISTS"
+	// ErrCodeConflict indicates a state or version conflict requiring reload.
+	ErrCodeConflict ErrorCode = "CONFLICT"
 
 	// ErrCodeNotFound indicates requested resource was not found.
 	ErrCodeNotFound ErrorCode = "NOT_FOUND"
@@ -148,4 +150,14 @@ func UnauthorizedError(message string) *CodedError {
 // ForbiddenError creates a forbidden error.
 func ForbiddenError(message string) *CodedError {
 	return NewCodedError(ErrCodeForbidden, message)
+}
+
+// InvalidInputError creates an invalid input error.
+func InvalidInputError(message string) *CodedError {
+	return NewCodedError(ErrCodeInvalidInput, message)
+}
+
+// ConflictError creates a conflict error.
+func ConflictError(message string) *CodedError {
+	return NewCodedError(ErrCodeConflict, message)
 }

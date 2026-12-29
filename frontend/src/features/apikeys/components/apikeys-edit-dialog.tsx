@@ -4,6 +4,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { IconEye, IconEyeOff } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
 import { extractNumberID } from '@/lib/utils';
+import { usePermissions } from '@/hooks/usePermissions';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
@@ -14,12 +15,14 @@ import { BudgetButton } from '@/features/budgets/budget-dialog';
 import { useApiKeysContext } from '../context/apikeys-context';
 import { buildAllowedIpsUpdate } from '../data/allowed-ips-payload';
 import { useUpdateApiKey } from '../data/apikeys';
+import { buildServiceAccountScopesUpdate, canManageApiKey } from '../data/permissions';
 import { UpdateApiKeyInput, updateApiKeyInputSchemaFactory } from '../data/schema';
 import { KeyGroupField } from './key-group-field';
 
 export function ApiKeysEditDialog() {
   const { t } = useTranslation();
   const { isDialogOpen, closeDialog, selectedApiKey } = useApiKeysContext();
+  const { user, apiKeyPermissions } = usePermissions();
   const updateApiKey = useUpdateApiKey();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
@@ -65,7 +68,7 @@ export function ApiKeysEditDialog() {
         input.clearGroupRef = data.groupRef === undefined;
       }
       if (selectedApiKey.type === 'service_account') {
-        input.scopes = data.scopes;
+        Object.assign(input, buildServiceAccountScopesUpdate(selectedApiKey.scopes, data.scopes));
       }
 
       await updateApiKey.mutateAsync({
@@ -132,6 +135,7 @@ export function ApiKeysEditDialog() {
                     kind: 'key',
                     ownerID: Number(extractNumberID(selectedApiKey.id)),
                     name: selectedApiKey.displayName || selectedApiKey.name,
+                    canManage: canManageApiKey(selectedApiKey, user, apiKeyPermissions.canWrite),
                   }}
                 />
               </div>

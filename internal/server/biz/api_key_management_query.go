@@ -62,7 +62,13 @@ func (s *APIKeyService) managedKeyGroupsSnapshot(ctx context.Context, db *ent.Cl
 	var err error
 	q := db.APIKeyGroup.Query().Where(apikeygroup.ProjectIDEQ(projectID))
 	if search != "" {
-		keys, err := db.APIKey.Query().Where(apikey.ProjectIDEQ(projectID), apikey.NameContainsFold(search), apikey.GroupRefNotNil()).Select(apikey.FieldGroupRef).All(ctx)
+		keys, err := db.APIKey.Query().Where(
+			apikey.ProjectIDEQ(projectID),
+			apikey.NameContainsFold(search),
+			apikey.GroupRefNotNil(),
+			apikey.StatusNEQ(apikey.StatusArchived),
+			apikey.TypeNEQ(apikey.TypeNoauth),
+		).Select(apikey.FieldGroupRef).All(ctx)
 		if err != nil {
 			return nil, err
 		}

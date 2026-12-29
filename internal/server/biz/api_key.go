@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"entgo.io/ent/dialect"
@@ -128,6 +130,7 @@ func (s *APIKeyService) loadAPIKeyByKey(ctx context.Context, cacheKey string) (*
 		return nil, live.ErrKeyNotFound
 	}
 
+	ctx = contexts.WithPrimaryRead(ctx)
 	client := s.entFromContext(ctx)
 
 	item, err := client.APIKey.Query().Where(apikey.KeyEQ(originalKey), apikey.DeletedAtEQ(0)).First(ctx)
@@ -147,7 +150,7 @@ func (s *APIKeyService) loadAPIKeyByKey(ctx context.Context, cacheKey string) (*
 }
 
 func (s *APIKeyService) loadAPIKeysSince(ctx context.Context, since time.Time) ([]*ent.APIKey, time.Time, error) {
-	ctx = schematype.SkipSoftDelete(ctx)
+	ctx = contexts.WithPrimaryRead(schematype.SkipSoftDelete(ctx))
 	client := s.entFromContext(ctx)
 
 	q := client.APIKey.Query()
@@ -303,9 +306,16 @@ func (s *APIKeyService) CreateLLMAPIKey(ctx context.Context, owner *ent.APIKey, 
 
 // CreateAPIKey creates a new API key for a user.
 func (s *APIKeyService) CreateAPIKey(ctx context.Context, input ent.CreateAPIKeyInput) (*ent.APIKey, error) {
-	user, ok := contexts.GetUser(ctx)
-	if !ok {
-		return nil, fmt.Errorf("user not found in context")
+	ctx, user, err := s.resolveAuthoritativeUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, xerrors.NewCodedErrorWithExtensions(
+			xerrors.ErrCodeForbidden,
+			"user not found in context",
+			map[string]any{"resource": "project_scope"},
+		)
 	}
 
 	apiKeyType := apikey.TypeUser // default (schema applies it when unset)
@@ -487,9 +497,14 @@ func resultingServiceAccountScopes(apiKey *ent.APIKey, input ent.UpdateAPIKeyInp
 
 // UpdateAPIKey updates an existing API key.
 func (s *APIKeyService) UpdateAPIKey(ctx context.Context, id int, input ent.UpdateAPIKeyInput) (*ent.APIKey, error) {
+	ctx, actor, err := s.resolveAuthoritativeUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	var result *ent.APIKey
 
-	err := s.RunInTransaction(ctx, func(ctx context.Context) error {
+	err = s.RunInTransaction(ctx, func(ctx context.Context) error {
 		client := s.entFromContext(ctx)
 
 		apiKey, err := client.APIKey.Get(ctx, id)
@@ -499,35 +514,28 @@ func (s *APIKeyService) UpdateAPIKey(ctx context.Context, id int, input ent.Upda
 
 		if apiKey.Type == apikey.TypeUser || apiKey.Type == apikey.TypePersonal {
 			if len(input.Scopes) > 0 || len(input.AppendScopes) > 0 || input.ClearScopes {
-				return fmt.Errorf("%s type API key cannot update scopes", apiKey.Type)
+				return xerrors.InvalidInputError(fmt.Sprintf("%s type API key cannot update scopes", apiKey.Type))
 			}
 		}
 
-		if apiKey.Type == apikey.TypeNoauth {
-			return fmt.Errorf("noauth type API key cannot be updated")
+		if err := checkWritableAPIKey(actor, apiKey, "modified"); err != nil {
+			return err
 		}
 
 		if apiKey.Type == apikey.TypeServiceAccount {
-			user, ok := contexts.GetUser(ctx)
-			if !ok {
-				return fmt.Errorf("user not found in context")
+			if actor == nil {
+				return xerrors.NewCodedErrorWithExtensions(
+					xerrors.ErrCodeForbidden,
+					"user not found in context",
+					map[string]any{"resource": "project_scope"},
+				)
 			}
 
 			resultingScopes, changed := resultingServiceAccountScopes(apiKey, input)
 			if changed {
-				if err := s.requireServiceAccountScopeGrant(ctx, user.ID, apiKey.ProjectID, resultingScopes); err != nil {
+				if err := s.requireServiceAccountScopeGrant(ctx, actor.ID, apiKey.ProjectID, resultingScopes); err != nil {
 					return err
 				}
-			}
-		}
-
-		if apiKey.Type == apikey.TypePersonal {
-			user, ok := contexts.GetUser(ctx)
-			if !ok {
-				return fmt.Errorf("user not found in context")
-			}
-			if apiKey.UserID != user.ID && !user.IsOwner {
-				return fmt.Errorf("personal API key can only be modified by its creator or a system owner")
 			}
 		}
 
@@ -583,15 +591,15 @@ func (s *APIKeyService) UpdateAPIKey(ctx context.Context, id int, input ent.Upda
 			}
 		}
 
-		if input.ClearAllowedIps {
-			update.ClearAllowedIps()
-		}
-
 		if len(input.AllowedIps) > 0 {
 			if err := validateAllowedIPs(input.AllowedIps); err != nil {
 				return err
 			}
 			update.SetAllowedIps(input.AllowedIps)
+		} else if input.ClearAllowedIps {
+			// Mutually exclusive with SetAllowedIps so Ent never emits duplicate
+			// assignments to allowed_ips in a single PostgreSQL UPDATE statement.
+			update.ClearAllowedIps()
 		}
 
 		if len(input.AppendAllowedIps) > 0 {
@@ -612,6 +620,7 @@ func (s *APIKeyService) UpdateAPIKey(ctx context.Context, id int, input ent.Upda
 			}
 		}
 
+		s.scheduleAPIKeyCacheInvalidation(ctx, updated.Key)
 		result = updated
 
 		return nil
@@ -620,13 +629,16 @@ func (s *APIKeyService) UpdateAPIKey(ctx context.Context, id int, input ent.Upda
 		return nil, err
 	}
 
-	s.invalidateAPIKeyCaches(ctx, result.Key)
-
 	return result, nil
 }
 
 // UpdateAPIKeyStatus updates the status of an API key.
 func (s *APIKeyService) UpdateAPIKeyStatus(ctx context.Context, id int, status apikey.Status) (*ent.APIKey, error) {
+	ctx, actor, err := s.resolveAuthoritativeUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	client := s.entFromContext(ctx)
 
 	existing, err := client.APIKey.Get(ctx, id)
@@ -634,18 +646,8 @@ func (s *APIKeyService) UpdateAPIKeyStatus(ctx context.Context, id int, status a
 		return nil, fmt.Errorf("failed to get API key: %w", err)
 	}
 
-	if existing.Type == apikey.TypeNoauth {
-		return nil, fmt.Errorf("noauth type API key status cannot be updated")
-	}
-
-	if existing.Type == apikey.TypePersonal {
-		user, ok := contexts.GetUser(ctx)
-		if !ok {
-			return nil, fmt.Errorf("user not found in context")
-		}
-		if existing.UserID != user.ID && !user.IsOwner {
-			return nil, fmt.Errorf("personal API key can only be modified by its creator or a system owner")
-		}
+	if err := checkWritableAPIKey(actor, existing, "modified"); err != nil {
+		return nil, err
 	}
 
 	apiKey, err := client.APIKey.UpdateOneID(id).
@@ -655,8 +657,8 @@ func (s *APIKeyService) UpdateAPIKeyStatus(ctx context.Context, id int, status a
 		return nil, fmt.Errorf("failed to update API key status: %w", err)
 	}
 
-	// Invalidate cache
-	s.invalidateAPIKeyCaches(ctx, apiKey.Key)
+	// Defer invalidation until surrounding transaction commits.
+	s.scheduleAPIKeyCacheInvalidation(ctx, apiKey.Key)
 
 	return apiKey, nil
 }
@@ -697,10 +699,7 @@ func (s *APIKeyService) updatePersonalAPIKeyStatusByUser(
 	}
 	// Keep transaction hooks on the original context; RunAsHost does not carry them.
 	runAfterCommit(ctx, func(ctx context.Context) {
-		for _, key := range keys {
-			s.APIKeyCache.Invalidate(buildAPIKeyCacheKey(key))
-		}
-		s.invalidateAPIKeyCaches(ctx, keys...)
+		s.evictAPIKeyCaches(ctx, keys...)
 	})
 
 	return nil
@@ -732,6 +731,11 @@ func (s *APIKeyService) disablePersonalAPIKeysByUser(ctx context.Context, userID
 
 // UpdateAPIKeyProfiles updates the profiles of an API key.
 func (s *APIKeyService) UpdateAPIKeyProfiles(ctx context.Context, id int, profiles objects.APIKeyProfiles) (*ent.APIKey, error) {
+	ctx, actor, err := s.resolveAuthoritativeUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	client := s.entFromContext(ctx)
 
 	existing, err := client.APIKey.Get(ctx, id)
@@ -739,18 +743,8 @@ func (s *APIKeyService) UpdateAPIKeyProfiles(ctx context.Context, id int, profil
 		return nil, fmt.Errorf("failed to get API key: %w", err)
 	}
 
-	if existing.Type == apikey.TypeNoauth {
-		return nil, fmt.Errorf("noauth type API key profiles cannot be updated")
-	}
-
-	if existing.Type == apikey.TypePersonal {
-		user, ok := contexts.GetUser(ctx)
-		if !ok {
-			return nil, fmt.Errorf("user not found in context")
-		}
-		if existing.UserID != user.ID && !user.IsOwner {
-			return nil, fmt.Errorf("personal API key can only be modified by its creator or a system owner")
-		}
+	if err := checkWritableAPIKey(actor, existing, "modified"); err != nil {
+		return nil, err
 	}
 
 	// Validate that profile names are unique (case-insensitive)
@@ -788,8 +782,8 @@ func (s *APIKeyService) UpdateAPIKeyProfiles(ctx context.Context, id int, profil
 		return nil, fmt.Errorf("failed to update API key profiles: %w", err)
 	}
 
-	// Invalidate cache
-	s.invalidateAPIKeyCaches(ctx, apiKey.Key)
+	// Defer invalidation until surrounding transaction commits.
+	s.scheduleAPIKeyCacheInvalidation(ctx, apiKey.Key)
 
 	return apiKey, nil
 }
@@ -928,6 +922,9 @@ func validateProfileRoutingPolicies(profiles []objects.APIKeyProfile) error {
 func normalizeAndValidateProfileRoutingPolicy(profile *objects.APIKeyProfile) error {
 	if profile == nil {
 		return nil
+	}
+	if profile.ModelMappings == nil {
+		profile.ModelMappings = []objects.ModelMapping{}
 	}
 	seenChannels := make(map[int]bool, len(profile.ChannelPriorities))
 	for _, entry := range profile.ChannelPriorities {
@@ -1149,15 +1146,108 @@ func (s *APIKeyService) GetForRead(ctx context.Context, id *int, key *string, na
 	return apiKey, nil
 }
 
+type apiKeyInvalidationCollector struct {
+	mu   sync.Mutex
+	keys map[string]struct{}
+}
+
+type apiKeyInvalidationCollectorKey struct{}
+
+func withAPIKeyInvalidationCollector(ctx context.Context) (context.Context, *apiKeyInvalidationCollector) {
+	c := &apiKeyInvalidationCollector{keys: make(map[string]struct{})}
+	return context.WithValue(ctx, apiKeyInvalidationCollectorKey{}, c), c
+}
+
+func (c *apiKeyInvalidationCollector) add(keys ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, k := range keys {
+		if k != "" {
+			c.keys[k] = struct{}{}
+		}
+	}
+}
+
+func (c *apiKeyInvalidationCollector) list() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]string, 0, len(c.keys))
+	for k := range c.keys {
+		out = append(out, k)
+	}
+	return out
+}
+
+// checkWritableAPIKey enforces the unified write guard across all API key mutation
+// endpoints: system noauth keys are immutable, and personal keys can only be
+// mutated by their creator or a system owner.
+func checkWritableAPIKey(actor *ent.User, key *ent.APIKey, action string) error {
+	if key.Type == apikey.TypeNoauth {
+		return xerrors.NewCodedErrorWithExtensions(
+			xerrors.ErrCodeForbidden,
+			fmt.Sprintf("noauth type API key cannot be %s", action),
+			map[string]any{"resource": "api_key_noauth"},
+		)
+	}
+	if key.Type == apikey.TypePersonal {
+		if actor == nil {
+			return xerrors.NewCodedErrorWithExtensions(
+				xerrors.ErrCodeForbidden,
+				"authenticated user is required",
+				map[string]any{"resource": "project_scope"},
+			)
+		}
+		if key.UserID != actor.ID && !actor.IsOwner {
+			return xerrors.NewCodedErrorWithExtensions(
+				xerrors.ErrCodeForbidden,
+				fmt.Sprintf("personal API key can only be %s by its creator or a system owner", action),
+				map[string]any{"resource": "api_key_personal_owner"},
+			)
+		}
+	}
+	return nil
+}
+
 func (s *APIKeyService) invalidateAPIKeyCaches(ctx context.Context, keys ...string) {
 	if len(keys) == 0 {
 		return
 	}
 
 	cacheKeys := buildAPIKeyCacheKeys(keys)
-	if err := s.apiKeyNotifier.Notify(ctx, live.NewInvalidateKeysEvent(cacheKeys...)); err != nil {
+	if err := s.apiKeyNotifier.Notify(context.WithoutCancel(ctx), live.NewInvalidateKeysEvent(cacheKeys...)); err != nil {
 		log.Warn(ctx, "api key cache watcher notify failed", log.Cause(err))
 	}
+}
+
+// evictAPIKeyCaches clears local cache entries and broadcasts cross-instance
+// invalidation using context.WithoutCancel so canceled requests still evict.
+func (s *APIKeyService) evictAPIKeyCaches(ctx context.Context, keys ...string) {
+	if len(keys) == 0 {
+		return
+	}
+	for _, k := range keys {
+		if k != "" {
+			s.APIKeyCache.Invalidate(buildAPIKeyCacheKey(k))
+		}
+	}
+	s.invalidateAPIKeyCaches(ctx, keys...)
+}
+
+// scheduleAPIKeyCacheInvalidation ensures rolled-back transactions never emit
+// invalidation notices and deduplicates multi-step row updates when a tx-local
+// collector is attached.
+func (s *APIKeyService) scheduleAPIKeyCacheInvalidation(ctx context.Context, keys ...string) {
+	if len(keys) == 0 {
+		return
+	}
+	if collector, ok := ctx.Value(apiKeyInvalidationCollectorKey{}).(*apiKeyInvalidationCollector); ok && collector != nil {
+		collector.add(keys...)
+		return
+	}
+	copied := slices.Clone(keys)
+	runAfterCommit(ctx, func(committedCtx context.Context) {
+		s.evictAPIKeyCaches(committedCtx, copied...)
+	})
 }
 
 func (s *APIKeyService) bulkUpdateAPIKeyStatus(ctx context.Context, ids []int, status apikey.Status, action string) error {
@@ -1165,48 +1255,28 @@ func (s *APIKeyService) bulkUpdateAPIKeyStatus(ctx context.Context, ids []int, s
 		return nil
 	}
 
+	ctx, actor, err := s.resolveAuthoritativeUser(ctx)
+	if err != nil {
+		return err
+	}
+
 	client := s.entFromContext(ctx)
 
-	// Verify all API keys exist
-	count, err := client.APIKey.Query().
+	keys, err := client.APIKey.Query().
 		Where(apikey.IDIn(ids...)).
-		Count(ctx)
+		Select(apikey.FieldID, apikey.FieldType, apikey.FieldUserID).
+		All(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to query API keys: %w", err)
 	}
 
-	if count != len(ids) {
-		return fmt.Errorf("expected to find %d API keys, but found %d", len(ids), count)
+	if len(keys) != len(ids) {
+		return xerrors.NewCodedError(xerrors.ErrCodeNotFound, fmt.Sprintf("expected to find %d API keys, but found %d", len(ids), len(keys)))
 	}
 
-	noAuthExists, err := client.APIKey.Query().
-		Where(apikey.IDIn(ids...), apikey.TypeEQ(apikey.TypeNoauth)).
-		Exist(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to validate API keys for bulk %s: %w", action, err)
-	}
-
-	if noAuthExists {
-		return fmt.Errorf("noauth type API key cannot be bulk %sd", action)
-	}
-
-	// Personal API keys can only be managed by their creator or a system owner
-	personalKeys, err := client.APIKey.Query().
-		Where(apikey.IDIn(ids...), apikey.TypeEQ(apikey.TypePersonal)).
-		All(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to query personal API keys: %w", err)
-	}
-
-	if len(personalKeys) > 0 {
-		user, ok := contexts.GetUser(ctx)
-		if !ok {
-			return fmt.Errorf("user not found in context")
-		}
-		for _, k := range personalKeys {
-			if k.UserID != user.ID && !user.IsOwner {
-				return fmt.Errorf("personal API key %q can only be %sd by its creator or a system owner", k.Name, action)
-			}
+	for _, k := range keys {
+		if err := checkWritableAPIKey(actor, k, "modified"); err != nil {
+			return err
 		}
 	}
 
@@ -1226,7 +1296,7 @@ func (s *APIKeyService) bulkUpdateAPIKeyStatus(ctx context.Context, ids []int, s
 		return fmt.Errorf("failed to %s API keys: %w", action, err)
 	}
 
-	s.invalidateAPIKeyCaches(ctx, lo.Map(apiKeys, func(apiKey *ent.APIKey, _ int) string { return apiKey.Key })...)
+	s.scheduleAPIKeyCacheInvalidation(ctx, lo.Map(apiKeys, func(apiKey *ent.APIKey, _ int) string { return apiKey.Key })...)
 	return nil
 }
 
@@ -1248,36 +1318,33 @@ func (s *APIKeyService) BulkArchiveAPIKeys(ctx context.Context, ids []int) error
 // RotateAPIKey rotates an API key by generating a new key value while preserving all other properties.
 // This is useful when a key is compromised or when an employee leaves, without losing usage statistics.
 func (s *APIKeyService) RotateAPIKey(ctx context.Context, id int) (*ent.APIKey, error) {
-	existing, err := s.db.APIKey.Get(ctx, id)
+	ctx, actor, err := s.resolveAuthoritativeUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	existing, err := s.entFromContext(ctx).APIKey.Get(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get API key: %w", err)
 	}
 
-	// Cannot rotate noauth type API key
-	if existing.Type == apikey.TypeNoauth {
-		return nil, fmt.Errorf("noauth type API key cannot be rotated")
+	if err := checkWritableAPIKey(actor, existing, "rotated"); err != nil {
+		return nil, err
 	}
 
 	// Rotating hands the caller a usable copy of the key, so the caller must be
 	// able to grant the scopes the key already carries.
 	if existing.Type == apikey.TypeServiceAccount {
-		user, ok := contexts.GetUser(ctx)
-		if !ok {
-			return nil, fmt.Errorf("user not found in context")
+		if actor == nil {
+			return nil, xerrors.NewCodedErrorWithExtensions(
+				xerrors.ErrCodeForbidden,
+				"user not found in context",
+				map[string]any{"resource": "project_scope"},
+			)
 		}
 
-		if err := s.requireServiceAccountScopeGrant(ctx, user.ID, existing.ProjectID, existing.Scopes); err != nil {
+		if err := s.requireServiceAccountScopeGrant(ctx, actor.ID, existing.ProjectID, existing.Scopes); err != nil {
 			return nil, err
-		}
-	}
-
-	if existing.Type == apikey.TypePersonal {
-		user, ok := contexts.GetUser(ctx)
-		if !ok {
-			return nil, fmt.Errorf("user not found in context")
-		}
-		if existing.UserID != user.ID && !user.IsOwner {
-			return nil, fmt.Errorf("personal API key can only be rotated by its creator or a system owner")
 		}
 	}
 
@@ -1289,16 +1356,16 @@ func (s *APIKeyService) RotateAPIKey(ctx context.Context, id int) (*ent.APIKey, 
 
 	oldKey := existing.Key
 
-	// Update the key field directly using Ent
-	rotated, err := s.db.APIKey.UpdateOneID(id).
+	// Update the key field using the contextual client so surrounding transactions commit atomically.
+	rotated, err := s.entFromContext(ctx).APIKey.UpdateOneID(id).
 		SetKey(newKey).
 		Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to rotate API key: %w", err)
 	}
 
-	// Invalidate caches for both old and new keys
-	s.invalidateAPIKeyCaches(ctx, oldKey, newKey)
+	// Invalidate caches for both old and new keys after commit
+	s.scheduleAPIKeyCacheInvalidation(ctx, oldKey, newKey)
 
 	return rotated, nil
 }

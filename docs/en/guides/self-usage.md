@@ -52,7 +52,7 @@ Key names are unique within a project and group. Ungrouped keys form a separate 
 
 ### Group management and bulk distribution
 
-Rows show notes, visible member counts, expiry, periodic budgets, the total limit and fixed credit. Search group names, notes or key names, filter status and change sort order. Expanded members have independent pagination. Ungrouped is an organizing view without a shared budget or group enable/delete actions. Current-project `read_api_keys` grants reads of personal keys in that project. Writes still require `write_api_keys` in the same project.
+Rows show notes, visible member counts, expiry, periodic budgets, the total limit and fixed credit. Search group names, notes or key names, filter status and change sort order. Expanded members have independent pagination. Ungrouped is an organizing view without a shared budget or group enable/delete actions. Current-project `read_api_keys` grants reads of personal keys in that project and does not permit cross-project access. Modifying, deleting, or editing an individual personal key's budget requires `write_api_keys` in the same project and is restricted to the key's creator or a system owner; orphaned personal keys are manageable only by a system owner. Group budgets and group deletion follow project write permissions, and system no-auth keys cannot be modified or deleted.
 
 Suspending a group blocks member requests without changing each key's own enabled state. Re-enabling it leaves individually disabled keys disabled. Moving a key leaves previous charges in the original group's budget ledger. Usage reports continue to aggregate current membership.
 

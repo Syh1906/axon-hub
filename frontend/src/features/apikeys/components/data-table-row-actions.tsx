@@ -6,7 +6,7 @@ import { BarChart3, Wallet, ChartNoAxesCombined, Percent, RotateCcw, Trash2 } fr
 import { useTranslation } from 'react-i18next';
 import { extractNumberID } from '@/lib/utils';
 import { usePermissions } from '@/hooks/usePermissions';
-import { useAuthStore } from '@/stores/authStore';
+import { canManageApiKey } from '../data/permissions';
 import { Button } from '@/components/ui/button';
 import { ChannelRateDialog } from '@/features/key-groups/channel-rate-dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -23,20 +23,13 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const { t } = useTranslation();
   const { openDialog } = useApiKeysContext();
   const [showRates,setShowRates]=React.useState(false);
-  const { apiKeyPermissions, hasProjectScope } = usePermissions();
-  const canResetBudget = apiKeyPermissions.canWrite && hasProjectScope('write_users') && hasProjectScope('write_roles');
-  const currentUser = useAuthStore((state) => state.auth.user);
+  const { apiKeyPermissions, hasProjectScope, user: currentUser } = usePermissions();
   const apiKey = row.original;
+  const canMutate = canManageApiKey(apiKey, currentUser, apiKeyPermissions.canWrite);
+  const canResetBudget = canMutate && hasProjectScope('write_users') && hasProjectScope('write_roles');
   const [open, setOpen] = React.useState(false);
   const [chartOpen, setChartOpen] = React.useState(false);
   const [budgetMode, setBudgetMode] = React.useState<'settings' | 'usage' | 'reset' | null>(null);
-
-  // Personal API keys can only be modified by their creator or a system
-  // owner; hide mutating actions on other users' personal keys for anyone
-  // else instead of letting them fail.
-  const isOthersPersonalKey =
-    apiKey.type === 'personal' && !currentUser?.isOwner && apiKey.user?.id != null && apiKey.user.id !== currentUser?.id;
-  const canMutate = apiKeyPermissions.canWrite && !isOthersPersonalKey;
 
   // Don't show menu if user has no permissions
   if (!apiKeyPermissions.canRead && !apiKeyPermissions.canWrite) {
@@ -108,7 +101,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
               </DropdownMenuItem>
             ))}
           <DropdownMenuSeparator />
-          {!isOthersPersonalKey && apiKeyPermissions.canEditChannelRates && (
+          {canMutate && apiKeyPermissions.canEditChannelRates && (
             <DropdownMenuItem onSelect={() => setShowRates(true)}>
               <Percent aria-hidden='true' className='mr-2 size-4' />
               {t('kg.rate.menu')}
@@ -161,29 +154,27 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
                 <IconRefresh className='mr-2 h-4 w-4' />
                 {t('apikeys.dialogs.rotate.title')}
               </DropdownMenuItem>
-              {apiKey.type !== 'noauth' && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    className='text-destructive'
-                    onClick={() => {
-                      setOpen(false);
-                      setTimeout(() => openDialog('delete', apiKey), 0);
-                    }}
-                  >
-                    <Trash2 className='mr-2 size-4' />
-                    {t('apikeys.delete.confirm')}
-                  </DropdownMenuItem>
-                </>
-              )}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                className='text-destructive'
+                onClick={() => {
+                  setOpen(false);
+                  setTimeout(() => openDialog('delete', apiKey), 0);
+                }}
+              >
+                <Trash2 className='mr-2 size-4' />
+                {t('apikeys.delete.confirm')}
+              </DropdownMenuItem>
             </>
           )}
         </DropdownMenuContent>
       </DropdownMenu>
-      {showRates && <ChannelRateDialog target={{keyID:Number(extractNumberID(apiKey.id)),name:apiKey.displayName || apiKey.name}} onClose={()=>setShowRates(false)}/>}
+      {showRates && canMutate && apiKeyPermissions.canEditChannelRates && (
+        <ChannelRateDialog target={{ keyID: Number(extractNumberID(apiKey.id)), name: apiKey.displayName || apiKey.name }} onClose={() => setShowRates(false)} />
+      )}
       {budgetMode && (
         <BudgetDialog
-          target={{ kind: 'key', ownerID: Number(extractNumberID(apiKey.id)), name: apiKey.displayName || apiKey.name }}
+          target={{ kind: 'key', ownerID: Number(extractNumberID(apiKey.id)), name: apiKey.displayName || apiKey.name, canManage: canMutate }}
           initialView={budgetMode}
           onClose={() => setBudgetMode(null)}
         />

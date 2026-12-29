@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { graphqlRequest } from '@/gql/graphql';
+import { LocalValidationError } from '@/lib/error-parser';
+import i18n from '@/lib/i18n';
 import { useSelectedProjectId } from '@/stores/projectStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { budgetGrantRefresh } from './grant-refresh';
@@ -40,7 +42,9 @@ export type BudgetView = {
   expired: boolean;
   windows: BudgetWindow[];
 };
-export type BudgetTarget = { kind: 'key' | 'group'; ownerID: number; name: string; groupID?: number };
+export type BudgetTarget =
+  | { kind: 'key'; ownerID: number; name: string; groupID?: number; canManage: boolean }
+  | { kind: 'group'; ownerID: number; name: string };
 export const budgetFields = `ownerKind ownerID revision timezone expiresAt accountingStartedAt serverTime hasLimits expired unlimited fixedAvailable fixedReserved spendable windows { period mode minute limit temporaryAmount temporaryUntil settled reserved available windowStart windowEnd nextReleaseAt resetAt canResetCycle recurring followingEnd effectiveSchedule timezone pendingRule { period mode minute limit } pendingAt }`;
 export function useBudgetSummaries(ownerIDs: number[], includeGroups = false) {
   const project = useSelectedProjectId();
@@ -101,14 +105,17 @@ export function useBudgetMutation(target: BudgetTarget, reset = false) {
   const client = useQueryClient();
   return useMutation({
     mutationFn: async (input: BudgetSettings | BudgetReset) => {
+      if (!project) throw new LocalValidationError(i18n.t('apikeys.delete.projectRequired'));
       const field = reset ? 'resetAPIKeyBudget' : 'saveAPIKeyBudget';
       const type = reset ? 'BudgetResetInput' : 'BudgetSettingsInput';
       return graphqlRequest<Record<string, BudgetView>>(
         `mutation ChangeBudget($kind: String!, $ownerID: Int!, $input: ${type}!) { ${field}(kind: $kind, ownerID: $ownerID, input: $input) { ${budgetFields} } }`,
         { kind: target.kind, ownerID: target.ownerID, input },
-        { 'X-Project-ID': project! }
+        { 'X-Project-ID': project }
       );
     },
+    // BudgetDialog and BudgetResetDialog handle classified inline errors directly.
+    onError: () => {},
     onSuccess: async () => {
       if (reset) return;
       await client.invalidateQueries({ queryKey: ['keyBudgets'] });

@@ -7,10 +7,10 @@ package gql
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/objects"
+	"github.com/looplj/axonhub/internal/pkg/xerrors"
 )
 
 // GroupName is the resolver for the groupName field.
@@ -45,7 +45,7 @@ func (r *mutationResolver) DeleteAPIKeys(ctx context.Context, ids []*objects.GUI
 	keyIDs := make([]int, 0, len(ids))
 	for _, id := range ids {
 		if id == nil || id.Type != ent.TypeAPIKey || id.ID <= 0 {
-			return false, fmt.Errorf("invalid API key ID")
+			return false, xerrors.InvalidInputError("invalid API key ID")
 		}
 		keyIDs = append(keyIDs, id.ID)
 	}

@@ -88,7 +88,7 @@
   "apikeys.dialogs.fields.type.personal": "Personal",
   "apikeys.dialogs.fields.type.serviceAccount": "Service Account",
   "apikeys.dialogs.fields.type.userDescription": "Project API keys inherit project scopes from the user. Suitable for project-level access.",
-  "apikeys.dialogs.fields.type.personalDescription": "Personal API keys are user-scoped and have default scopes. Only visible to the creator.",
+  "apikeys.dialogs.fields.type.personalDescription": "Personal API keys are user-scoped with default scopes. Only the creator or a system owner can modify or delete them.",
   "apikeys.dialogs.fields.type.serviceAccountDescription": "Service account API keys have custom scopes. Suitable for applications and services.",
   "apikeys.dialogs.fields.scopes.label": "Scopes",
   "apikeys.dialogs.fields.scopes.description": "Select the permissions for this service account API key",
@@ -286,6 +286,12 @@
   "apikeys.delete.confirm": "Permanently delete",
   "apikeys.delete.selected": "Delete selected keys",
   "apikeys.delete.failed": "Deletion failed or the outcome is unconfirmed. Refresh the list to check before trying again.",
+  "apikeys.delete.errors.personalOwnerOnly": "Personal API keys can only be deleted by their creator or a system owner.",
+  "apikeys.delete.errors.systemKeyProtected": "System no-auth API keys cannot be deleted.",
+  "apikeys.delete.errors.permissionDenied": "You don't have permission to delete these API keys.",
+  "apikeys.delete.errors.notFoundOrChanged": "One or more selected API keys no longer exist or have changed. Refresh the list and review your selection.",
+  "apikeys.delete.errors.invalidSelection": "Invalid API key selection. Refresh the list and try again.",
+  "apikeys.delete.errors.selectionChanged": "Your selection or permissions changed. Refresh the list and reselect keys before continuing.",
   "apikeys.delete.projectRequired": "Select a project first.",
   "apikeys.delete.success": "Permanently deleted {{count}} API key(s)"
 }

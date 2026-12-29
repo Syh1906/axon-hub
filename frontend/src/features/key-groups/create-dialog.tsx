@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { nanoid } from 'nanoid';
 import { Copy, Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -452,7 +453,7 @@ export function CreateDialog({
                                     size='icon'
                                     variant='ghost'
                                     aria-label={t('kg.duplicate')}
-                                    onClick={() => append([{ ...structuredClone(d), id: crypto.randomUUID() }])}
+                                    onClick={() => append([{ ...structuredClone(d), id: nanoid() }])}
                                   >
                                     <Copy className='size-4' />
                                   </Button>

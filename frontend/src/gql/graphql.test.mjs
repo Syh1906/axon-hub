@@ -190,3 +190,149 @@ test('读取失败保留服务端分类和请求编号，不误判为登录失�
     return true;
   });
 });
+
+test('HTTP 200 GraphQL FORBIDDEN retains extensions and non-forbidden keeps status undefined', async (t) => {
+  const requestId = 'ar-200-forbidden';
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(
+      {
+        errors: [
+          {
+            message: 'personal API keys can only be deleted by their creator or a system owner',
+            extensions: { code: 'FORBIDDEN', resource: 'api_key_personal_owner' },
+          },
+        ],
+      },
+      { status: 200, headers: { 'AH-Request-Id': requestId } }
+    )
+  );
+  await assert.rejects(graphqlRequest('mutation DeleteAPIKeys { deleteAPIKeys(ids: ["1"]) }'), (error) => {
+    assert.equal(error.status, 403);
+    assert.equal(error.extensions.code, 'FORBIDDEN');
+    assert.equal(error.extensions.resource, 'api_key_personal_owner');
+    assert.equal(error.requestId, requestId);
+    assert.equal(error.isAuthError, false);
+    return true;
+  });
+
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(
+      {
+        errors: [
+          {
+            message: 'conflict',
+            extensions: { code: 'CONFLICT' },
+          },
+        ],
+      },
+      { status: 200, headers: { 'AH-Request-Id': 'ar-200-conflict' } }
+    )
+  );
+  await assert.rejects(graphqlRequest('mutation SaveBudget { saveAPIKeyBudget }'), (error) => {
+    assert.equal(error.status, undefined);
+    assert.equal(error.extensions.code, 'CONFLICT');
+    assert.equal(error.requestId, 'ar-200-conflict');
+    return true;
+  });
+});
+
+test('HTTP 403 GraphQL JSON error retains extensions and requestId', async (t) => {
+  const requestId = 'ar-403-gql';
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(
+      {
+        errors: [
+          {
+            message: 'permission denied',
+            extensions: { code: 'FORBIDDEN', resource: 'project_scope' },
+          },
+        ],
+      },
+      { status: 403, headers: { 'AH-Request-Id': requestId } }
+    )
+  );
+  await assert.rejects(graphqlRequest('mutation DeleteAPIKeys { deleteAPIKeys(ids: ["1"]) }'), (error) => {
+    assert.equal(error.status, 403);
+    assert.equal(error.extensions.code, 'FORBIDDEN');
+    assert.equal(error.extensions.resource, 'project_scope');
+    assert.equal(error.requestId, requestId);
+    assert.equal(error.isAuthError, false);
+    return true;
+  });
+});
+
+test('HTTP 403 middleware JSON error maps to trusted FORBIDDEN middleware_forbidden', async (t) => {
+  const requestId = 'ar-403-mw';
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(
+      { error: { message: 'project write scope required' } },
+      { status: 403, headers: { 'AH-Request-Id': requestId } }
+    )
+  );
+  await assert.rejects(graphqlRequest('mutation DeleteAPIKeys { deleteAPIKeys(ids: ["1"]) }'), (error) => {
+    assert.equal(error.status, 403);
+    assert.equal(error.message, 'project write scope required');
+    assert.equal(error.extensions.code, 'FORBIDDEN');
+    assert.equal(error.extensions.resource, 'middleware_forbidden');
+    assert.equal(error.requestId, requestId);
+    assert.equal(error.isAuthError, false);
+    return true;
+  });
+});
+
+test('HTTP 403 non-JSON proxy/WAF page stays without extensions so destructive dialogs fail conservatively', async (t) => {
+  const requestId = 'ar-403-waf';
+  t.mock.method(globalThis, 'fetch', async () =>
+    new Response('<html><body>403 Forbidden by WAF</body></html>', {
+      status: 403,
+      headers: { 'content-type': 'text/html', 'AH-Request-Id': requestId },
+    })
+  );
+  await assert.rejects(graphqlRequest('mutation DeleteAPIKeys { deleteAPIKeys(ids: ["1"]) }'), (error) => {
+    assert.equal(error.status, 403);
+    assert.equal(error.extensions, undefined);
+    assert.equal(error.requestId, requestId);
+    assert.equal(error.isAuthError, false);
+    return true;
+  });
+});
+
+test('HTTP 403 malformed JSON errors array stays untrusted without fabricated FORBIDDEN code', async (t) => {
+  for (const payload of [{ errors: ['bad'] }, { errors: [null] }, { errors: [{ message: '   ' }] }]) {
+    t.mock.method(globalThis, 'fetch', async () =>
+      Response.json(payload, { status: 403, headers: { 'AH-Request-Id': 'ar-403-malformed' } })
+    );
+    await assert.rejects(graphqlRequest('mutation DeleteAPIKeys { deleteAPIKeys(ids: ["1"]) }'), (error) => {
+      assert.equal(error.status, 403);
+      assert.equal(error.extensions, undefined);
+      assert.equal(error.isAuthError, false);
+      return true;
+    });
+  }
+});
+
+test('HTTP 401 from an old token does not clear or toast over a newer login session', async (t) => {
+  const statefulSource = ts
+    .transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2023 },
+    })
+    .outputText.replaceAll("import { ensureFreshAccessToken } from '@/lib/auth-session';", 'export let __reqToken = "old-tok"; const ensureFreshAccessToken = async () => __reqToken;')
+    .replaceAll("import { toast } from 'sonner';", 'export const __toasts = []; const toast = { error(m) { __toasts.push(m); } };')
+    .replaceAll(
+      "import { getTokenFromStorage, removeTokenFromStorage } from '@/stores/authStore';",
+      'export let __storedToken = "new-tok"; export let __removed = 0; const getTokenFromStorage = () => __storedToken; const removeTokenFromStorage = () => { __removed++; __storedToken = ""; };'
+    )
+    .replaceAll("import i18n from '@/lib/i18n';", 'const i18n = { t: (key) => key };')
+    .replaceAll("'@/lib/read-deadline'", JSON.stringify(pathToFileURL(join(import.meta.dirname, '../lib/read-deadline.ts')).href));
+
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(statefulSource).toString('base64')}`);
+  t.mock.method(globalThis, 'fetch', async () => new Response('Unauthorized', { status: 401 }));
+
+  await assert.rejects(mod.graphqlRequest('query { me { id } }'), (error) => {
+    assert.equal(error.status, 401);
+    assert.equal(error.isAuthError, true);
+    return true;
+  });
+  assert.equal(mod.__removed, 0, 'stale-token 401 must not remove the newer stored token');
+  assert.equal(mod.__toasts.length, 0, 'stale-token 401 must not toast sessionExpired over a newer session');
+});

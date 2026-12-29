@@ -8,7 +8,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { useApiKeyProfileTemplates, useLoadApiKeyProfileTemplate, useDeleteApiKeyProfileTemplate } from '../data/apikeys';
-import type { ApiKeyProfileTemplate, ApiKeyProfile } from '../data/schema';
+import { type ApiKeyProfileTemplate, type ApiKeyProfile } from '../data/schema';
 
 interface ApiKeyLoadTemplatePopoverProps {
   apiKeyID: string;
@@ -104,8 +104,7 @@ export function ApiKeyLoadTemplatePopover({
             onLoadComplete?.({ activeProfile: '', profiles: [] });
           }
         },
-        onError: () => {
-          toast.error(t('apikeys.templates.loadErrorMessage'));
+        onSettled: () => {
           setLoadingTemplateId(null);
         },
       }

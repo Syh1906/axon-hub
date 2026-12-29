@@ -5,8 +5,63 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/looplj/axonhub/internal/authz"
+	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
+	"github.com/looplj/axonhub/internal/ent/user"
+	"github.com/looplj/axonhub/internal/pkg/xerrors"
 )
+
+type authoritativeUserContextKey struct{}
+
+// resolveAuthoritativeUser refreshes the authenticated activated user from the
+// primary DB once per operation so stale JWT UserCache entries cannot grant or
+// deny owner/role privileges after an OIDC or admin update. Delegated plugin
+// principals recompute their restricted DelegatedUserView against fresh roles
+// while never restoring owner flags or exceeding approved plugin grants.
+func (a *AbstractService) resolveAuthoritativeUser(ctx context.Context) (context.Context, *ent.User, error) {
+	cached, ok := contexts.GetUser(ctx)
+	if !ok || cached == nil || cached.ID <= 0 {
+		return ctx, cached, nil
+	}
+	if resolvedID, ok := ctx.Value(authoritativeUserContextKey{}).(int); ok && resolvedID == cached.ID {
+		return ctx, cached, nil
+	}
+	db := a.entFromContext(ctx)
+	fresh, err := authz.RunAsHost(ctx, db, "authoritative-user-lookup", func(hostCtx context.Context) (*ent.User, error) {
+		readCtx := contexts.WithPrimaryRead(hostCtx)
+		return db.User.Query().
+			Where(user.IDEQ(cached.ID), user.StatusEQ(user.StatusActivated)).
+			WithRoles().
+			WithProjectUsers().
+			Only(readCtx)
+	})
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return ctx, nil, xerrors.NewCodedErrorWithExtensions(
+				xerrors.ErrCodeForbidden,
+				"authenticated user is no longer active",
+				map[string]any{"resource": "project_scope"},
+			)
+		}
+		return ctx, nil, err
+	}
+	if p, ok := authz.GetPrincipal(ctx); ok && p.Type == authz.PrincipalTypePlugin {
+		next, delegated := authz.RefreshDelegatedPluginUser(ctx, fresh)
+		if delegated == nil {
+			return ctx, nil, xerrors.NewCodedErrorWithExtensions(
+				xerrors.ErrCodeForbidden,
+				"delegated plugin identity is no longer valid",
+				map[string]any{"resource": "project_scope"},
+			)
+		}
+		return context.WithValue(next, authoritativeUserContextKey{}, fresh.ID), delegated, nil
+	}
+	// Clone the request container before setting User to avoid data races on
+	// concurrent GraphQL query aliases sharing the same outer contextContainer.
+	ctx = contexts.WithIsolatedUser(ctx, fresh)
+	return context.WithValue(ctx, authoritativeUserContextKey{}, fresh.ID), fresh, nil
+}
 
 type AbstractService struct {
 	db *ent.Client

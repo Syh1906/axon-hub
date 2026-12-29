@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/99designs/gqlgen/graphql"
+	"github.com/vektah/gqlparser/v2/ast"
 	"go.uber.org/zap"
 
 	"github.com/looplj/axonhub/internal/contexts"
@@ -71,11 +72,11 @@ func (t *loggingTracer) InterceptResponse(ctx context.Context, next graphql.Resp
 		ctx = tracing.WithOperationName(ctx, opCtx.OperationName)
 
 		if log.DebugEnabled(ctx) {
-			if opCtx.Operation != nil {
-				fields := graphql.CollectFields(opCtx, opCtx.Operation.SelectionSet, nil)
-				if len(fields) == 1 && fields[0].Name == "consumptionRankedPage" {
-					rankingStarted = time.Now()
-				}
+			// Walk AST selections (including fragments) without calling graphql.CollectFields,
+			// because InterceptResponse also runs on variable-validation DispatchError
+			// where missing/non-boolean directive variables would panic CollectFields.
+			if opCtx.Operation != nil && selectsFieldInAST(opCtx.Doc, opCtx.Operation.SelectionSet, "consumptionRankedPage", map[string]bool{}) {
+				rankingStarted = time.Now()
 			}
 			fields := []zap.Field{zap.String("operation", opCtx.OperationName)}
 			// Rankings can contain raw key names or account email in the search filter.
@@ -100,4 +101,30 @@ func (t *loggingTracer) InterceptResponse(ctx context.Context, next graphql.Resp
 	}
 
 	return resp
+}
+
+func selectsFieldInAST(doc *ast.QueryDocument, set ast.SelectionSet, target string, visited map[string]bool) bool {
+	for _, sel := range set {
+		switch s := sel.(type) {
+		case *ast.Field:
+			if s.Name == target {
+				return true
+			}
+		case *ast.InlineFragment:
+			if selectsFieldInAST(doc, s.SelectionSet, target, visited) {
+				return true
+			}
+		case *ast.FragmentSpread:
+			if doc == nil || visited[s.Name] {
+				continue
+			}
+			visited[s.Name] = true
+			if frag := doc.Fragments.ForName(s.Name); frag != nil {
+				if selectsFieldInAST(doc, frag.SelectionSet, target, visited) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

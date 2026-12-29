@@ -3,6 +3,7 @@ import type { ManagementRow } from './data';
 export type PendingBatch = { id: string; rows: ManagementRow[] };
 const memoryPending = new Map<string, PendingBatch | null>();
 const recoveryListeners = new Set<() => void>();
+const settledListeners = new Set<() => void>();
 export function subscribePendingRecovery(listener: () => void) {
   recoveryListeners.add(listener);
   return () => {
@@ -11,6 +12,17 @@ export function subscribePendingRecovery(listener: () => void) {
 }
 export function notifyPendingRecovery() {
   recoveryListeners.forEach((listener) => listener());
+}
+// Notifies sibling useSubmission instances when a pending batch has been cleared
+// without remounting the active PendingRecovery dialog displaying results.
+export function subscribePendingSettled(listener: () => void) {
+  settledListeners.add(listener);
+  return () => {
+    settledListeners.delete(listener);
+  };
+}
+export function notifyPendingSettled() {
+  settledListeners.forEach((listener) => listener());
 }
 export function pendingKey(project: string | null, user?: string) {
   return `key-management-pending-v1:${user}:${project}`;

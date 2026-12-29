@@ -1,20 +1,18 @@
 import { useCallback } from 'react';
-import { ZodError } from 'zod';
-import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner';
-import { loadErrorKey, loadErrorRequestId, readFailureToastId } from '@/lib/load-error';
-import { 
-  parseGraphQLErrors, 
-  getErrorI18nKey, 
-  getErrorI18nParams,
-  isDuplicateError,
+import {
+  formatSafeGraphQLError,
   getDuplicateErrorInfo,
-  type ParsedGraphQLError 
+  isDuplicateError,
+  notifyGraphQLError,
+  parseGraphQLErrors,
+  type ParsedGraphQLError,
 } from '@/lib/error-parser';
 
 export interface ErrorHandlerOptions {
   /** Context/operation name for the error (e.g., "Create API Key") */
   context?: string;
+  /** Optional i18n fallback key when the error cannot be safely classified */
+  fallbackKey?: string;
   /** Specific error code to handle differently */
   onDuplicate?: (info: { resource?: string; field?: string; value?: string }) => void;
   /** Callback for specific error codes */
@@ -24,118 +22,44 @@ export interface ErrorHandlerOptions {
 }
 
 export function useErrorHandler() {
-  const { t } = useTranslation();
+  const handleError = useCallback((error: unknown, options?: string | ErrorHandlerOptions) => {
+    const opts: ErrorHandlerOptions = typeof options === 'string' ? { context: options } : options || {};
+    const { fallbackKey, onDuplicate, onErrorCode, showToast = true } = opts;
+    const formatOpts = fallbackKey ? { fallbackKey } : undefined;
 
-  const handleError = useCallback(
-    (error: unknown, options?: string | ErrorHandlerOptions) => {
-      if (error instanceof DOMException && error.name === 'AbortError') return { type: 'canceled', message: '' };
-      // Normalize options
-      const opts: ErrorHandlerOptions = typeof options === 'string' 
-        ? { context: options } 
-        : options || {};
-      
-      const { onDuplicate, onErrorCode, showToast = true } = opts;
+    const graphqlErrors = parseGraphQLErrors(error);
+    if (graphqlErrors.length > 0) {
+      const firstError = graphqlErrors[0];
+      const { code, extensions } = firstError;
 
-      const readToastId = readFailureToastId(error, window.location.pathname);
-      if (readToastId && !onErrorCode) {
-        const message = t(loadErrorKey(error));
-        const id = loadErrorRequestId(error);
-        if (showToast) toast.error(message, {
-          id: readToastId,
-          duration: 5000,
-          description: id ? t('common.loadFailure.requestId', { id }) : undefined,
-        });
-        return { type: 'read', message };
+      if (onErrorCode) {
+        const handled = onErrorCode(code, firstError);
+        if (handled === true) return { type: code, handled: true };
       }
 
-      // Handle Zod validation errors
-      if (error instanceof ZodError) {
-        const fieldErrors =
-          error.issues
-            ?.map((err: any) => {
-              const path = err.path.join('.');
-              return `${path}: ${err.message}`;
-            })
-            .join(', ') || 'Validation failed';
-
-        const message = t('common.errors.validationFailed', { details: fieldErrors });
-
-        if (showToast) {
-          toast.error(t('common.errors.validationError'), {
-            description: message,
-            duration: 5000,
-          });
+      if ((code === 'DUPLICATE_NAME' || code === 'ALREADY_EXISTS') && onDuplicate) {
+        const info = getDuplicateErrorInfo(error);
+        if (info) {
+          onDuplicate(info);
+          return { type: 'duplicate', ...info };
         }
-        return { type: 'validation', message };
       }
 
-      // Try to parse GraphQL errors with extensions.code
-      const graphqlErrors = parseGraphQLErrors(error);
-      
-      if (graphqlErrors.length > 0) {
-        const firstError = graphqlErrors[0];
-        const { code, extensions } = firstError;
-
-        // Check for custom error code handler
-        if (onErrorCode) {
-          const handled = onErrorCode(code, firstError);
-          if (handled === true) return { type: code, handled: true };
-        }
-
-        // Handle duplicate errors specially
-        if ((code === 'DUPLICATE_NAME' || code === 'ALREADY_EXISTS') && onDuplicate) {
-          const info = getDuplicateErrorInfo(error);
-          if (info) {
-            onDuplicate(info);
-            return { type: 'duplicate', ...info };
-          }
-        }
-
-        // Get i18n key and params
-        const i18nKey = getErrorI18nKey(code);
-        const params = getErrorI18nParams(firstError);
-
-        // Generic NOT_FOUND errors (e.g. relay node lookups) carry no
-        // `resource` extension, so the "{{resource}}" placeholder in
-        // `common.errors.notFound` would otherwise leak into the UI verbatim.
-        // Fall back to a generic noun so the message stays readable.
-        if (i18nKey === 'common.errors.notFound' && !params.resource) {
-          params.resource = t('common.errors.resourceFallback');
-        }
-
-        // 优先使用后端返回的具体消息，回退到 i18n 翻译
-        let i18nMessage = '';
-        try {
-          i18nMessage = t(i18nKey, params);
-        } catch {
-          // ignore
-        }
-        const message = firstError.message || i18nMessage;
-
-        if (showToast) {
-          toast.error(message, { duration: 5000 });
-        }
-
-        return { 
-          type: code.toLowerCase(), 
-          code, 
-          message,
-          extensions 
-        };
+      const formatted = showToast ? notifyGraphQLError(error, formatOpts) : formatSafeGraphQLError(error, formatOpts);
+      if (formatted.kind === 'canceled' || formatted.kind === 'auth') {
+        return { type: formatted.kind, message: '' };
       }
+      return {
+        type: code.toLowerCase(),
+        code,
+        message: formatted.message,
+        extensions,
+      };
+    }
 
-      // Handle generic errors
-      const errorMessage = error instanceof Error ? error.message : t('common.errors.unknownError');
-
-      if (showToast) {
-        // 直接展示具体错误消息
-        toast.error(errorMessage, { duration: 5000 });
-      }
-
-      return { type: 'unknown', message: errorMessage };
-    },
-    [t]
-  );
+    const formatted = showToast ? notifyGraphQLError(error, formatOpts) : formatSafeGraphQLError(error, formatOpts);
+    return { type: formatted.kind, message: formatted.message };
+  }, []);
 
   /**
    * Check if an error is a duplicate error

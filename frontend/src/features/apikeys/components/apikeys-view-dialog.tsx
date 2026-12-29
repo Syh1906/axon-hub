@@ -3,6 +3,7 @@ import { Copy, Eye, EyeOff, AlertTriangle, Link, CheckIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next';
 import { extractNumberID } from '@/lib/utils';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
+import { usePermissions } from '@/hooks/usePermissions';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -14,6 +15,7 @@ import { useCodexCompatibilityEnabled } from '@/features/system/data/codex-compa
 import { BudgetButton } from '@/features/budgets/budget-dialog';
 import { useApiKeysContext } from '../context/apikeys-context';
 import { useApiKey } from '../data/apikeys';
+import { canManageApiKey } from '../data/permissions';
 import { buildPiModelsConfig, serializePiModelsConfig } from '../data/pi-models-config';
 
 function CopyBaseUrlButton({ baseUrl }: { baseUrl: string }) {
@@ -38,6 +40,7 @@ function CopyBaseUrlButton({ baseUrl }: { baseUrl: string }) {
 export function ApiKeysViewDialog() {
   const { t } = useTranslation();
   const { isDialogOpen, closeDialog, selectedApiKey } = useApiKeysContext();
+  const { user, apiKeyPermissions } = usePermissions();
   const [isVisible, setIsVisible] = useState(false);
   const [preRenderedCode, setPreRenderedCode] = useState<Record<string, { light: string; dark: string }>>({});
   const [piPreRendered, setPiPreRendered] = useState<{ source: string; light: string; dark: string }>();
@@ -372,6 +375,7 @@ print(response.text)`,
                 kind: 'key',
                 ownerID: Number(extractNumberID(selectedApiKey.id)),
                 name: selectedApiKey.displayName || selectedApiKey.name,
+                canManage: canManageApiKey(selectedApiKey, user, apiKeyPermissions.canWrite),
               }}
             />
           </div>

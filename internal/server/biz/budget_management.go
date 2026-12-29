@@ -14,35 +14,81 @@ import (
 	"github.com/looplj/axonhub/internal/ent/budgetaccount"
 	"github.com/looplj/axonhub/internal/ent/budgetchange"
 	"github.com/looplj/axonhub/internal/pkg/budget"
+	"github.com/looplj/axonhub/internal/pkg/xerrors"
 	"github.com/looplj/axonhub/internal/scopes"
 )
 
-// BudgetOwner checks project scoping and the existing credential visibility
-// rules before any accounting query obtains an internal system context.
-func (s *APIKeyService) BudgetOwner(ctx context.Context, kind string, ownerID int, write bool) (int, error) {
+// budgetOwnerWithUser checks project scoping and credential visibility rules
+// before any accounting query obtains an internal system context.
+func (s *APIKeyService) budgetOwnerWithUser(ctx context.Context, kind string, ownerID int, write bool) (int, context.Context, error) {
+	ctx, actor, err := s.resolveAuthoritativeUser(ctx)
+	if err != nil {
+		return 0, ctx, err
+	}
 	if write {
 		if err := authz.RequireScope(ctx, scopes.ScopeWriteAPIKeys); err != nil {
-			return 0, err
+			return 0, ctx, xerrors.NewCodedErrorWithExtensions(
+				xerrors.ErrCodeForbidden,
+				err.Error(),
+				map[string]any{"resource": "project_scope"},
+			).WithCause(err)
 		}
 	}
-	projectID, err := s.groupProject(ctx, write)
+	projectID, ctx, err := s.groupProjectWithUser(ctx, write)
 	if err != nil {
-		return 0, err
+		return 0, ctx, err
 	}
 	db := s.entFromContext(ctx)
 	switch kind {
 	case "key":
-		_, err = db.APIKey.Query().Where(apikey.IDEQ(ownerID), apikey.ProjectIDEQ(projectID)).Only(ctx)
+		key, qErr := db.APIKey.Query().
+			Where(apikey.IDEQ(ownerID), apikey.ProjectIDEQ(projectID)).
+			Select(apikey.FieldType, apikey.FieldUserID).
+			Only(ctx)
+		if qErr != nil {
+			if ent.IsNotFound(qErr) {
+				return 0, ctx, xerrors.NewCodedError(xerrors.ErrCodeNotFound, "API key not found or not accessible")
+			}
+			return 0, ctx, qErr
+		}
+		if write {
+			if authErr := checkWritableAPIKey(actor, key, "modified"); authErr != nil {
+				return 0, ctx, authErr
+			}
+		}
 	case "group":
-		_, err = db.APIKeyGroup.Query().Where(apikeygroup.IDEQ(ownerID), apikeygroup.ProjectIDEQ(projectID)).Only(ctx)
+		if _, qErr := db.APIKeyGroup.Query().Where(apikeygroup.IDEQ(ownerID), apikeygroup.ProjectIDEQ(projectID)).Only(ctx); qErr != nil {
+			if ent.IsNotFound(qErr) {
+				return 0, ctx, xerrors.NewCodedError(xerrors.ErrCodeNotFound, "API key group not found or not accessible")
+			}
+			return 0, ctx, qErr
+		}
 	default:
-		return 0, fmt.Errorf("invalid budget owner kind")
+		return 0, ctx, xerrors.InvalidInputError("invalid budget owner kind")
 	}
-	return projectID, err
+	return projectID, ctx, nil
+}
+
+// verifyKeyLiveUnderBudgetLock closes the concurrent-delete window between
+// initial budgetOwnerWithUser authorization and acquiring LockBudgetAccount.
+func verifyKeyLiveUnderBudgetLock(ctx context.Context, db *ent.Client, projectID, keyID int, actor *ent.User) error {
+	key, err := authz.RunAsHost(ctx, db, "budget-key-live-check", func(hostCtx context.Context) (*ent.APIKey, error) {
+		return db.APIKey.Query().
+			Where(apikey.IDEQ(keyID), apikey.ProjectIDEQ(projectID), apikey.DeletedAtEQ(0)).
+			Select(apikey.FieldType, apikey.FieldUserID).
+			Only(hostCtx)
+	})
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return xerrors.NewCodedError(xerrors.ErrCodeNotFound, "API key no longer exists; reload before saving")
+		}
+		return err
+	}
+	return checkWritableAPIKey(actor, key, "modified")
 }
 
 func (s *APIKeyService) Budget(ctx context.Context, kind string, ownerID int) (*BudgetView, error) {
-	projectID, err := s.BudgetOwner(ctx, kind, ownerID, false)
+	projectID, ctx, err := s.budgetOwnerWithUser(ctx, kind, ownerID, false)
 	if err != nil {
 		return nil, err
 	}
@@ -84,22 +130,22 @@ func validateBudgetRules(input BudgetSettingsInput) ([]budget.Rule, error) {
 	rules := make([]budget.Rule, 0, len(input.Rules))
 	for _, r := range input.Rules {
 		if r == nil {
-			return nil, fmt.Errorf("missing budget rule")
+			return nil, xerrors.InvalidInputError("missing budget rule")
 		}
 		amount, err := budget.ParseAmount(r.Limit)
 		if err != nil {
-			return nil, err
+			return nil, xerrors.InvalidInputError(err.Error()).WithCause(err)
 		}
 		rules = append(rules, budget.Rule{Period: r.Period, Mode: r.Mode, Limit: amount, Minute: r.Minute, Timezone: input.Timezone})
 	}
 	if len(rules) != len(budget.Periods) {
-		return nil, fmt.Errorf("all five budget rules are required")
+		return nil, xerrors.InvalidInputError("all five budget rules are required")
 	}
 	if err := (budget.Policy{Rules: rules, Timezone: input.Timezone}).Validate(); err != nil {
-		return nil, err
+		return nil, xerrors.InvalidInputError(err.Error()).WithCause(err)
 	}
 	if input.OperationID == "" || len(input.OperationID) > 64 {
-		return nil, fmt.Errorf("invalid budget operation identifier")
+		return nil, xerrors.InvalidInputError("invalid budget operation identifier")
 	}
 	return rules, nil
 }
@@ -113,13 +159,13 @@ func existingBudgetChange(ctx context.Context, db *ent.Client, account *ent.Budg
 		return false, err
 	}
 	if change.AccountID != account.ID || change.Operation != operation {
-		return false, fmt.Errorf("budget operation identifier was already used")
+		return false, xerrors.ConflictError("budget operation identifier was already used")
 	}
 	return true, nil
 }
 
 func (s *APIKeyService) SaveBudget(ctx context.Context, kind string, ownerID int, input BudgetSettingsInput) (view *BudgetView, err error) {
-	projectID, err := s.BudgetOwner(ctx, kind, ownerID, true)
+	projectID, ctx, err := s.budgetOwnerWithUser(ctx, kind, ownerID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -143,8 +189,13 @@ func (s *APIKeyService) SaveBudget(ctx context.Context, kind string, ownerID int
 			view, err = buildBudgetView(ctx, db, account, now)
 			return err
 		}
+		if kind == "key" {
+			if err := verifyKeyLiveUnderBudgetLock(ctx, db, projectID, ownerID, actor); err != nil {
+				return err
+			}
+		}
 		if account.Revision != int64(input.Revision) {
-			return fmt.Errorf("budget settings changed; reload before saving")
+			return xerrors.ConflictError("budget settings changed; reload before saving")
 		}
 		if err = advanceBudget(account, now); err != nil {
 			return err
@@ -272,13 +323,13 @@ type BudgetResetInput struct {
 }
 
 func (s *APIKeyService) ResetBudget(ctx context.Context, kind string, ownerID int, input BudgetResetInput) (view *BudgetView, err error) {
-	projectID, err := s.BudgetOwner(ctx, kind, ownerID, true)
+	projectID, ctx, err := s.budgetOwnerWithUser(ctx, kind, ownerID, true)
 	if err != nil {
 		return nil, err
 	}
 	actor, _ := contexts.GetUser(ctx)
 	if len(input.Periods) == 0 || input.OperationID == "" || len(input.OperationID) > 64 {
-		return nil, fmt.Errorf("select budget periods and an operation identifier")
+		return nil, xerrors.InvalidInputError("select budget periods and an operation identifier")
 	}
 	defaultTimezone := s.SystemService.TimeLocation(ctx).String()
 	service := NewBudgetService(s.db)
@@ -299,8 +350,13 @@ func (s *APIKeyService) ResetBudget(ctx context.Context, kind string, ownerID in
 			view, err = buildBudgetView(ctx, db, account, now)
 			return err
 		}
+		if kind == "key" {
+			if err := verifyKeyLiveUnderBudgetLock(ctx, db, projectID, ownerID, actor); err != nil {
+				return err
+			}
+		}
 		if account.Revision != int64(input.Revision) {
-			return fmt.Errorf("budget settings changed; reload the reset preview")
+			return xerrors.ConflictError("budget settings changed; reload the reset preview")
 		}
 		if err = advanceBudget(account, now); err != nil {
 			return err
@@ -328,7 +384,7 @@ func (s *APIKeyService) ResetBudget(ctx context.Context, kind string, ownerID in
 
 func (o *BudgetResetOption) validate(rule budget.Rule, clock budget.Clock, grant budget.WindowGrant, now time.Time, loc *time.Location) error {
 	if o == nil || o.Period != rule.Period {
-		return fmt.Errorf("budget reset option does not match selected period")
+		return xerrors.InvalidInputError("budget reset option does not match selected period")
 	}
 	var end, until *time.Time
 	if !rule.IsSliding(clock) {
@@ -342,7 +398,7 @@ func (o *BudgetResetOption) validate(rule budget.Rule, clock budget.Clock, grant
 		until = &grant.Until
 	}
 	if rule.Mode != o.Mode || !sameBudgetTime(end, o.ExpectedEnd) || !sameBudgetTime(until, o.TemporaryUntil) || (o.KeepTemporary && until == nil) {
-		return fmt.Errorf("budget window changed; reload the reset preview")
+		return xerrors.ConflictError("budget window changed; reload the reset preview")
 	}
 	return nil
 }
@@ -366,10 +422,10 @@ func resetBudgetWithHolds(ctx context.Context, db *ent.Client, account *ent.Budg
 
 func applyBudgetReset(account *ent.BudgetAccount, input BudgetResetInput, now time.Time) error {
 	if len(input.Periods) == 0 {
-		return fmt.Errorf("select budget periods")
+		return xerrors.InvalidInputError("select budget periods")
 	}
 	if input.Options != nil && (input.ResetCycle || len(input.Options) != len(input.Periods)) {
-		return fmt.Errorf("expected one reset option per period without resetCycle")
+		return xerrors.InvalidInputError("expected one reset option per period without resetCycle")
 	}
 	state := &account.State
 	rules := make(map[budget.Period]budget.Rule, len(state.Policy.Rules))
@@ -379,7 +435,7 @@ func applyBudgetReset(account *ent.BudgetAccount, input BudgetResetInput, now ti
 	for i, period := range input.Periods {
 		rule, ok := rules[period]
 		if !ok {
-			return fmt.Errorf("unknown or duplicate reset period")
+			return xerrors.InvalidInputError("unknown or duplicate reset period")
 		}
 		delete(rules, period)
 		loc, err := budgetRuleLocation(rule, *state)
@@ -400,6 +456,9 @@ func applyBudgetReset(account *ent.BudgetAccount, input BudgetResetInput, now ti
 			keepGrant = option.KeepTemporary
 			reschedule = option.Action != budget.ClearUsage
 			clock, err = rule.ResetWithAction(now, clock, loc, option.Action)
+			if err != nil {
+				return xerrors.InvalidInputError(err.Error())
+			}
 		}
 		if err != nil {
 			return err
@@ -422,7 +481,7 @@ func applyBudgetReset(account *ent.BudgetAccount, input BudgetResetInput, now ti
 }
 
 func (s *APIKeyService) PreviewBudgetReset(ctx context.Context, kind string, ownerID int, input BudgetResetInput) (*BudgetView, error) {
-	projectID, err := s.BudgetOwner(ctx, kind, ownerID, true)
+	projectID, ctx, err := s.budgetOwnerWithUser(ctx, kind, ownerID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -434,7 +493,7 @@ func (s *APIKeyService) PreviewBudgetReset(ctx context.Context, kind string, own
 				return nil, err
 			}
 			if account.Revision != int64(input.Revision) {
-				return nil, fmt.Errorf("budget settings changed; reload the reset preview")
+				return nil, xerrors.ConflictError("budget settings changed; reload the reset preview")
 			}
 			if account.Revision == 0 {
 				account.State.Policy.Timezone = defaultTimezone

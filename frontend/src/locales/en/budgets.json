@@ -128,5 +128,8 @@
   "budgets.manageSeparately": "Limits are saved separately; editing basic details does not reset usage.",
   "budgets.afterCreate": "After creation, configure five-window limits and expiry in the key details. The selected group limits apply immediately.",
   "budgets.extendYear": "Extend 1 year",
-  "budgets.extendMonths": "Extend {{months}} months"
+  "budgets.extendMonths": "Extend {{months}} months",
+  "budgets.saveUncertain": "Could not confirm whether budget changes were saved. Retry the same submission or reload to check.",
+  "budgets.resetUncertain": "Could not confirm whether the budget reset completed. Retry the same submission or reload to check.",
+  "budgets.retrySave": "Retry save"
 }

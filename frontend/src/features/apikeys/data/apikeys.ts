@@ -1,13 +1,14 @@
 import { z } from 'zod';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, keepPreviousData, type QueryClient } from '@tanstack/react-query';
 import { graphqlRequest } from '@/gql/graphql';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { LocalValidationError } from '@/lib/error-parser';
 import { useSelectedProjectId } from '@/stores/projectStore';
 import { useErrorHandler } from '@/hooks/use-error-handler';
 import { useRequestPermissions } from '../../../hooks/useRequestPermissions';
 import type { ApiKey, ApiKeyConnection, ApiKeyProfileQuotaUsage, ApiKeyProfileTemplate, ApiKeyTokenUsageStats, CreateApiKeyInput, CreateApiKeyProfileTemplateInput, UpdateApiKeyInput, UpdateApiKeyProfileTemplateInput, UpdateApiKeyProfilesInput } from './schema';
-import { apiKeyConnectionSchema, apiKeyStatusSchema, apiKeyProfileQuotaUsageSchema, apiKeyProfileTemplateSchema, apiKeySchema, apiKeyTokenUsageStatsSchema } from './schema';
+import { apiKeyConnectionSchema, apiKeyStatusSchema, apiKeyProfileQuotaUsageSchema, apiKeyProfileTemplateSchema, apiKeySchema, apiKeyTokenUsageStatsSchema, normalizeApiKeyProfile } from './schema';
 
 const NOAUTH_API_KEY_TYPE = 'noauth';
 
@@ -28,6 +29,7 @@ function buildApiKeysQuery(permissions: { canViewUsers: boolean }) {
         edges {
           node {
             id
+            userID
             createdAt
             updatedAt${userFields}
             groupRef groupName displayName
@@ -75,6 +77,7 @@ function buildApiKeyQuery(permissions: { canViewUsers: boolean }) {
       node(id: $id) {
         ... on APIKey {
         id
+        userID
         createdAt
         updatedAt${userFields}
         groupRef groupName displayName
@@ -130,6 +133,7 @@ function buildCreateApiKeyMutation(permissions: { canViewUsers: boolean }) {
     mutation CreateAPIKey($input: CreateAPIKeyInput!) {
       createAPIKey(input: $input) {
         id
+        userID
         createdAt
         updatedAt${userFields}
         groupRef groupName displayName
@@ -158,6 +162,7 @@ function buildUpdateApiKeyMutation(permissions: { canViewUsers: boolean }) {
     mutation UpdateAPIKey($id: ID!, $input: UpdateAPIKeyInput!) {
       updateAPIKey(id: $id, input: $input) {
         id
+        userID
         createdAt
         updatedAt${userFields}
         groupRef groupName displayName
@@ -670,7 +675,6 @@ export function useCreateApiKey() {
   const queryClient = useQueryClient();
   const permissions = useRequestPermissions();
   const selectedProjectId = useSelectedProjectId();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: (input: CreateApiKeyInput) => {
@@ -690,9 +694,6 @@ export function useCreateApiKey() {
       queryClient.invalidateQueries({ queryKey: ['managementMoveCandidates'] });
       toast.success(t('apikeys.messages.createSuccess'));
     },
-    onError: (error) => {
-      handleError(error, { context: t('apikeys.dialogs.create.title') });
-    },
   });
 }
 
@@ -701,7 +702,6 @@ export function useUpdateApiKey() {
   const queryClient = useQueryClient();
   const permissions = useRequestPermissions();
   const selectedProjectId = useSelectedProjectId();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: ({ id, input }: { id: string; input: UpdateApiKeyInput }) => {
@@ -732,9 +732,6 @@ export function useUpdateApiKey() {
         queryClient.invalidateQueries({ queryKey: [key] });
       toast.success(t('apikeys.messages.updateSuccess'));
     },
-    onError: (error) => {
-      handleError(error, { context: t('apikeys.dialogs.edit.title') });
-    },
   });
 }
 
@@ -742,7 +739,6 @@ export function useUpdateApiKeyStatus() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const selectedProjectId = useSelectedProjectId();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: ({ id, status }: { id: string; status: 'enabled' | 'disabled' | 'archived' }) => {
@@ -778,9 +774,6 @@ export function useUpdateApiKeyStatus() {
             : t('apikeys.status.archived');
       toast.success(t('apikeys.messages.statusUpdateSuccess', { status: statusText }));
     },
-    onError: (error) => {
-      handleError(error);
-    },
   });
 }
 
@@ -788,7 +781,6 @@ export function useUpdateApiKeyProfiles() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const selectedProjectId = useSelectedProjectId();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: ({ id, input }: { id: string; input: UpdateApiKeyProfilesInput }) => {
@@ -818,9 +810,6 @@ export function useUpdateApiKeyProfiles() {
         queryClient.invalidateQueries({ queryKey: [key] });
       toast.success(t('apikeys.messages.profilesUpdateSuccess'));
     },
-    onError: (error) => {
-      handleError(error);
-    },
   });
 }
 
@@ -828,7 +817,6 @@ export function useBulkDisableApiKeys() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const selectedProjectId = useSelectedProjectId();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (ids: string[]) => {
@@ -843,9 +831,6 @@ export function useBulkDisableApiKeys() {
       queryClient.invalidateQueries({ queryKey: ['managementMoveCandidates'] });
       toast.success(t('apikeys.messages.bulkDisableSuccess', { count: variables.length }));
     },
-    onError: (error) => {
-      handleError(error);
-    },
   });
 }
 
@@ -853,7 +838,6 @@ export function useBulkEnableApiKeys() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const selectedProjectId = useSelectedProjectId();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (ids: string[]) => {
@@ -868,9 +852,6 @@ export function useBulkEnableApiKeys() {
       queryClient.invalidateQueries({ queryKey: ['managementMoveCandidates'] });
       toast.success(t('apikeys.messages.bulkEnableSuccess', { count: variables.length }));
     },
-    onError: (error) => {
-      handleError(error);
-    },
   });
 }
 
@@ -878,7 +859,6 @@ export function useBulkArchiveApiKeys() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const selectedProjectId = useSelectedProjectId();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (ids: string[]) => {
@@ -893,9 +873,6 @@ export function useBulkArchiveApiKeys() {
       queryClient.invalidateQueries({ queryKey: ['managementMoveCandidates'] });
       toast.success(t('apikeys.messages.bulkArchiveSuccess', { count: variables.length }));
     },
-    onError: (error) => {
-      handleError(error);
-    },
   });
 }
 
@@ -903,7 +880,6 @@ export function useRotateApiKey() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const selectedProjectId = useSelectedProjectId();
-  const { handleError } = useErrorHandler();
 
   return useMutation({
     mutationFn: async (id: string) => {
@@ -918,9 +894,6 @@ export function useRotateApiKey() {
       queryClient.invalidateQueries({ queryKey: ['managementMoveCandidates'] });
       queryClient.invalidateQueries({ queryKey: ['apiKey', variables] });
       toast.success(t('apikeys.messages.rotateSuccess'));
-    },
-    onError: (error) => {
-      handleError(error, { context: t('apikeys.dialogs.rotate.title') });
     },
   });
 }
@@ -952,32 +925,43 @@ export function useApiKeyProfileTemplates(projectID: string | null) {
   });
 }
 
+const TEMPLATE_RELATED_QUERY_KEYS = [
+  'apiKeyProfileTemplates',
+  'apiKeys',
+  'managedKeyGroups',
+  'managedGroupKeys',
+  'managementMoveCandidates',
+  'apiKey',
+] as const;
+
+function invalidateTemplateRelatedQueries(queryClient: QueryClient) {
+  TEMPLATE_RELATED_QUERY_KEYS.forEach((key) => {
+    queryClient.invalidateQueries({ queryKey: [key] });
+  });
+}
+
 export function useCreateApiKeyProfileTemplate() {
+  const { t } = useTranslation();
   const queryClient = useQueryClient();
   const selectedProjectId = useSelectedProjectId();
 
   return useMutation({
     mutationFn: (input: CreateApiKeyProfileTemplateInput) => {
       const requestProjectId = input.projectID ?? selectedProjectId;
-      const headers = requestProjectId ? { 'X-Project-ID': requestProjectId } : undefined;
+      if (!requestProjectId) {
+        return Promise.reject(new LocalValidationError(t('apikeys.delete.projectRequired')));
+      }
       const { profile, ...inputFields } = {
         ...input,
-        projectID: input.projectID ?? null,
+        projectID: requestProjectId,
       };
       return graphqlRequest<{ createApiKeyProfileTemplate: ApiKeyProfileTemplate }>(
         CREATE_APIKEY_PROFILE_TEMPLATE_MUTATION,
         { input: inputFields, profile: { ...profile, name: input.name } },
-        headers
+        { 'X-Project-ID': requestProjectId }
       );
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['apiKeyProfileTemplates'] });
-      queryClient.invalidateQueries({ queryKey: ['apiKeys'] });
-      queryClient.invalidateQueries({ queryKey: ['managedKeyGroups'] });
-      queryClient.invalidateQueries({ queryKey: ['managedGroupKeys'] });
-      queryClient.invalidateQueries({ queryKey: ['managementMoveCandidates'] });
-      queryClient.invalidateQueries({ queryKey: ['apiKey'] });
-    },
+    onSuccess: () => invalidateTemplateRelatedQueries(queryClient),
   });
 }
 
@@ -997,14 +981,7 @@ export function useUpdateApiKeyProfileTemplate() {
         headers
       );
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['apiKeyProfileTemplates'] });
-      queryClient.invalidateQueries({ queryKey: ['apiKeys'] });
-      queryClient.invalidateQueries({ queryKey: ['managedKeyGroups'] });
-      queryClient.invalidateQueries({ queryKey: ['managedGroupKeys'] });
-      queryClient.invalidateQueries({ queryKey: ['managementMoveCandidates'] });
-      queryClient.invalidateQueries({ queryKey: ['apiKey'] });
-    },
+    onSuccess: () => invalidateTemplateRelatedQueries(queryClient),
   });
 }
 
@@ -1023,16 +1000,8 @@ export function useDeleteApiKeyProfileTemplate() {
       );
     },
     onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['apiKeyProfileTemplates'] });
-      queryClient.invalidateQueries({ queryKey: ['apiKeys'] });
-      queryClient.invalidateQueries({ queryKey: ['managedKeyGroups'] });
-      queryClient.invalidateQueries({ queryKey: ['managedGroupKeys'] });
-      queryClient.invalidateQueries({ queryKey: ['managementMoveCandidates'] });
-      queryClient.invalidateQueries({ queryKey: ['apiKey'] });
+      invalidateTemplateRelatedQueries(queryClient);
       toast.success(t('apikeys.templates.deleteSuccessMessage', { name: data.deleteApiKeyProfileTemplate.name }));
-    },
-    onError: () => {
-      toast.error(t('apikeys.templates.deleteErrorMessage'));
     },
   });
 }
@@ -1042,28 +1011,36 @@ export function useLoadApiKeyProfileTemplate() {
   const selectedProjectId = useSelectedProjectId();
 
   return useMutation({
-    mutationFn: (input: { templateID: string; apiKeyID: string }) => {
+    mutationFn: async (input: { templateID: string; apiKeyID: string }) => {
       const headers = selectedProjectId ? { 'X-Project-ID': selectedProjectId } : undefined;
-      return graphqlRequest<{ loadApiKeyProfileTemplate: ApiKey }>(LOAD_APIKEY_PROFILE_TEMPLATE_MUTATION, { input }, headers);
+      const data = await graphqlRequest<{ loadApiKeyProfileTemplate: ApiKey }>(
+        LOAD_APIKEY_PROFILE_TEMPLATE_MUTATION,
+        { input },
+        headers
+      );
+      if (data?.loadApiKeyProfileTemplate?.profiles?.profiles) {
+        data.loadApiKeyProfileTemplate.profiles.profiles =
+          data.loadApiKeyProfileTemplate.profiles.profiles.map(normalizeApiKeyProfile);
+      }
+      return data;
     },
     onSuccess: (_, variables) => {
-      queryClient.invalidateQueries({ queryKey: ['apiKeys'] });
-      queryClient.invalidateQueries({ queryKey: ['managedKeyGroups'] });
-      queryClient.invalidateQueries({ queryKey: ['managedGroupKeys'] });
-      queryClient.invalidateQueries({ queryKey: ['managementMoveCandidates'] });
+      ['apiKeys', 'managedKeyGroups', 'managedGroupKeys', 'managementMoveCandidates'].forEach((key) => {
+        queryClient.invalidateQueries({ queryKey: [key] });
+      });
       queryClient.invalidateQueries({ queryKey: ['apiKey', variables.apiKeyID] });
     },
   });
 }
 
 // Both management pages use one atomic deletion operation and cache lifecycle.
-export function useDeleteApiKeys() {
+export function useDeleteApiKeys(options?: { onBeforeCacheSync?: () => void }) {
   const { t } = useTranslation();
   const cache = useQueryClient();
   const project = useSelectedProjectId();
   return useMutation({
     mutationFn: async (ids: string[]) => {
-      if (!project) throw new Error(t('apikeys.delete.projectRequired'));
+      if (!project) throw new LocalValidationError(t('apikeys.delete.projectRequired'));
       const data = await graphqlRequest<{ deleteAPIKeys: boolean }>(
         'mutation DeleteAPIKeys($ids:[ID!]!){deleteAPIKeys(ids:$ids)}',
         { ids },
@@ -1071,14 +1048,29 @@ export function useDeleteApiKeys() {
       );
       if (!data.deleteAPIKeys) throw new Error(t('apikeys.delete.failed'));
     },
-    onSuccess: async (_, ids) => {
-      cache.removeQueries({ predicate: (query) => query.queryKey[0] === 'apiKey' && ids.includes(String(query.queryKey[1])) });
-      await Promise.all([
-        cache.resetQueries({ queryKey: ['apiKeys'] }),
-        ...['managedKeyGroups', 'managedGroupKeys', 'managementMoveCandidates', 'apiKeyProfileTemplates'].map((key) =>
-          cache.invalidateQueries({ queryKey: [key] })
-        ),
-      ]);
+    // DeleteKeysDialog renders classified inline feedback; suppress global fallback toast.
+    onError: () => {},
+    onSuccess: (_, ids) => {
+      // Close the active delete dialog and clear table selection before mutating
+      // the cached apiKeys list, then immediately prune deleted IDs so a failed
+      // background refetch can never leave deleted keys visible or copyable.
+      options?.onBeforeCacheSync?.();
+      const deletedSet = new Set(ids);
+      cache.setQueriesData<ApiKeyConnection>({ queryKey: ['apiKeys'] }, (existing) => {
+        if (!existing?.edges) return existing;
+        const nextEdges = existing.edges.filter((edge) => !deletedSet.has(edge.node.id));
+        if (nextEdges.length === existing.edges.length) return existing;
+        const removed = existing.edges.length - nextEdges.length;
+        return {
+          ...existing,
+          edges: nextEdges,
+          totalCount: Math.max(0, (existing.totalCount ?? nextEdges.length) - removed),
+        };
+      });
+      cache.removeQueries({ predicate: (query) => query.queryKey[0] === 'apiKey' && deletedSet.has(String(query.queryKey[1])) });
+      ['apiKeys', 'managedKeyGroups', 'managedGroupKeys', 'managementMoveCandidates', 'apiKeyProfileTemplates'].forEach((key) => {
+        void cache.invalidateQueries({ queryKey: [key] });
+      });
       toast.success(t('apikeys.delete.success', { count: ids.length }));
     },
   });

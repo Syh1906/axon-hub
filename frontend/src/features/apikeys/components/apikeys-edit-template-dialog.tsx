@@ -152,7 +152,7 @@ export function ApiKeyEditTemplateDialog({ open, onOpenChange, template }: ApiKe
       setPublishValues(null);
       onOpenChange(false);
     } catch {
-      toast.error(t('apikeys.profileTemplates.editError'));
+      // Mutation error is surfaced once by the global default handler.
     }
   };
 

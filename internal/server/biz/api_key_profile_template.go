@@ -8,7 +8,6 @@ import (
 	"github.com/samber/lo"
 	"go.uber.org/fx"
 
-	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/apikey"
 	"github.com/looplj/axonhub/internal/ent/apikeyprofiletemplate"
@@ -208,8 +207,12 @@ func (s *APIKeyProfileTemplateService) DeleteTemplate(ctx context.Context, id in
 }
 
 func (s *APIKeyProfileTemplateService) LoadTemplate(ctx context.Context, templateID, apiKeyID int) (*ent.APIKey, error) {
+	ctx, actor, err := s.resolveAuthoritativeUser(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var updatedKey *ent.APIKey
-	err := s.RunInTransaction(ctx, func(ctx context.Context) error {
+	err = s.RunInTransaction(ctx, func(ctx context.Context) error {
 		client := s.entFromContext(ctx)
 
 		template, err := client.APIKeyProfileTemplate.Get(ctx, templateID)
@@ -223,22 +226,16 @@ func (s *APIKeyProfileTemplateService) LoadTemplate(ctx context.Context, templat
 		}
 
 		if template.ProjectID != apiKey.ProjectID {
-			return fmt.Errorf("template and API key must belong to the same project")
+			return xerrors.InvalidInputError("template and API key must belong to the same project")
 		}
 
-		if apiKey.Type == apikey.TypePersonal {
-			user, ok := contexts.GetUser(ctx)
-			if !ok {
-				return fmt.Errorf("user not found in context")
-			}
-			if apiKey.UserID != user.ID && !user.IsOwner {
-				return fmt.Errorf("personal API key can only be modified by its creator or a system owner")
-			}
+		if err := checkWritableAPIKey(actor, apiKey, "modified"); err != nil {
+			return err
 		}
 
 		templateProfile := template.Profile.Clone()
 		if templateProfile == nil {
-			return fmt.Errorf("template has no profile")
+			return xerrors.InvalidInputError("template has no profile")
 		}
 		if err := normalizeAndValidateProfileRoutingPolicy(templateProfile); err != nil {
 			return err
@@ -247,6 +244,11 @@ func (s *APIKeyProfileTemplateService) LoadTemplate(ctx context.Context, templat
 		existingProfiles := apiKey.Profiles
 		if existingProfiles == nil {
 			existingProfiles = &objects.APIKeyProfiles{}
+		}
+		for i := range existingProfiles.Profiles {
+			if existingProfiles.Profiles[i].ModelMappings == nil {
+				existingProfiles.Profiles[i].ModelMappings = []objects.ModelMapping{}
+			}
 		}
 
 		profileName := templateProfile.Name

@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { currencyFractionDigits } from '@/utils/currency-display';
 import { useCurrencyDisplayDecimals } from '@/hooks/use-currency-display';
+import { usePermissions } from '@/hooks/usePermissions';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -17,7 +18,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { BudgetResetPanel, useCanResetBudget } from '@/features/budgets/budget-reset';
 import { BudgetTime } from '@/features/budgets/budget-table';
-import { useBudget, type BudgetPeriod, type BudgetView } from '@/features/budgets/data';
+import { useBudget, type BudgetPeriod, type BudgetTarget, type BudgetView } from '@/features/budgets/data';
 import { extendBudgetExpiry } from '@/features/budgets/expiry';
 import { isSliding } from '@/features/budgets/reset';
 import { useGeneralSettings } from '@/features/system/data/system';
@@ -31,6 +32,7 @@ export type QuickEditTarget = {
   name: string;
   note?: string;
   groupRef?: number;
+  canManage?: boolean;
   budget?: BudgetView;
   row: Pick<ManagementRow, 'action' | 'targetID' | 'rowID' | 'revision' | 'updatedAt'>;
 };
@@ -217,11 +219,17 @@ function QuickForm({
   const currencyDisplayDecimals = useCurrencyDisplayDecimals();
   const id = useId();
   // Capture the revision with the values being edited, rather than silently overwriting newer changes.
+  const { apiKeyPermissions } = usePermissions();
   const [snapshot] = useState(target);
   const [reset, setReset] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
-  const canReset = useCanResetBudget();
+  const canReset =
+    useCanResetBudget() &&
+    (target.kind === 'group' ? apiKeyPermissions.canWrite : (target.canManage ?? false));
   const flow = useQuickSave(snapshot, onClose);
+  useEffect(() => {
+    if (reset && !canReset && !resetBusy) setReset(false);
+  }, [reset, canReset, resetBusy]);
   useEffect(() => {
     onLock(flow.busy || resetBusy);
     onPendingChange(flow.uncertain);
@@ -239,7 +247,10 @@ function QuickForm({
   const [note, setNote] = useState(snapshot.note ?? '');
   const [mode, setMode] = useState('set');
   const temporary = mode === 'temporary';
-  const budgetTarget = { kind: snapshot.kind, ownerID: snapshot.row.targetID!, name: snapshot.name };
+  const budgetTarget: BudgetTarget =
+    snapshot.kind === 'key'
+      ? { kind: 'key', ownerID: snapshot.row.targetID!, name: snapshot.name, canManage: snapshot.canManage ?? false }
+      : { kind: 'group', ownerID: snapshot.row.targetID!, name: snapshot.name };
   const detail = useBudget(budgetTarget, temporary && !reset, undefined, 0);
   // Keep the deadline the administrator actually saw, even if a query refreshes while typing.
   const [grantView, setGrantView] = useState<BudgetView | null>(null);
@@ -301,7 +312,8 @@ function QuickForm({
       ...currencyFractionDigits(currencyDisplayDecimals, 2, 8),
     });
   function save() {
-    if (!valid) return;
+    const canMutateTarget = target.kind === 'group' ? apiKeyPermissions.canWrite : (target.canManage ?? false);
+    if (!valid || !canMutateTarget) return;
     if (fixed)
       void flow.save({
         budget: {

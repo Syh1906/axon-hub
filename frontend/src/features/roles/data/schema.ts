@@ -7,7 +7,10 @@ export const roleSchema = z.object({
   createdAt: z.coerce.date(),
   updatedAt: z.coerce.date(),
   name: z.string(),
-  scopes: z.array(z.string()),
+  scopes: z
+    .array(z.string())
+    .nullish()
+    .transform((v) => v ?? []),
 });
 export type Role = z.infer<typeof roleSchema>;
 

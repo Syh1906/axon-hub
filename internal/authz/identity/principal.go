@@ -248,6 +248,34 @@ func DelegatedUserView(ctx context.Context) (any, bool) {
 	return d.userView, true
 }
 
+// RefreshDelegatedUserView derives a new context with an updated restricted userView
+// recomputed from the authoritative user and the pinned plugin grants. Principal type,
+// user ID, installation ID, and grant ceiling remain immutable.
+func RefreshDelegatedUserView(ctx context.Context, userID int, recompute func(grants []string) any) (context.Context, any, bool) {
+	if !ValidPlugin(ctx, userID) {
+		return ctx, nil, false
+	}
+	d, ok := ctx.Value(delegationKey{}).(delegation)
+	if !ok {
+		return ctx, nil, false
+	}
+	grants := make([]string, 0, len(d.grants))
+	for g := range d.grants {
+		grants = append(grants, g)
+	}
+	view := recompute(grants)
+	if view == nil {
+		return ctx, nil, false
+	}
+	updated := delegation{
+		userID:         d.userID,
+		installationID: d.installationID,
+		grants:         d.grants,
+		userView:       view,
+	}
+	return context.WithValue(ctx, delegationKey{}, updated), view, true
+}
+
 func PluginGranted(ctx context.Context, userID int, scope string) bool {
 	if !ValidPlugin(ctx, userID) {
 		return false

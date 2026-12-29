@@ -16,6 +16,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/schema/schematype"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/pkg/xcache"
+	"github.com/looplj/axonhub/internal/pkg/xerrors"
 	"github.com/looplj/axonhub/internal/scopes"
 )
 
@@ -97,28 +98,94 @@ func TestDeleteAPIKeysPreservesInflightSettlement(t *testing.T) {
 }
 
 func TestDeleteAPIKeysRejectsWholeSelection(t *testing.T) {
-	for _, kind := range []string{"foreign", "personal", "system", "missing"} {
+	for _, kind := range []string{"foreign", "personal_non_owner", "system", "missing"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newBudgetFixture(t)
 			badID := f.key.ID + 999
+			callCtx := f.ctx
 			if kind != "missing" {
 				builder := f.db.APIKey.Create().SetName("protected").SetKey("protected").SetProjectID(f.key.ProjectID)
 				switch kind {
 				case "foreign":
 					builder.SetProjectID(f.db.Project.Create().SetName("foreign").SaveX(f.ctx).ID)
-				case "personal":
+				case "personal_non_owner":
+					// A non-system-owner project writer (even with project owner flag)
+					// cannot delete another user's personal key.
 					other := f.db.User.Create().SetEmail("other@example.test").SetPassword("fixture").SaveX(f.ctx)
 					builder.SetType(apikey.TypePersonal).SetUserID(other.ID)
+					writer := f.db.User.Create().SetEmail("project-owner@example.test").SetPassword("fixture").SaveX(f.ctx)
+					f.db.UserProject.Create().SetUserID(writer.ID).SetProjectID(f.key.ProjectID).SetIsOwner(true).SetScopes([]string{
+						string(scopes.ScopeReadAPIKeys), string(scopes.ScopeWriteAPIKeys),
+					}).SaveX(f.ctx)
+					writer.Edges.ProjectUsers = writer.QueryProjectUsers().AllX(f.ctx)
+					var err error
+					callCtx = contexts.WithProjectID(contexts.WithUser(ent.NewContext(context.Background(), f.db), writer), f.key.ProjectID)
+					callCtx, err = authz.WithPrincipal(callCtx, authz.Principal{Type: authz.PrincipalTypeUser, UserID: &writer.ID})
+					require.NoError(t, err)
 				case "system":
 					builder.SetType(apikey.TypeNoauth)
 				}
 				badID = builder.SaveX(f.ctx).ID
 			}
-			require.Error(t, f.admin.DeleteAPIKeys(f.ctx, []int{f.key.ID, badID}))
+			err := f.admin.DeleteAPIKeys(callCtx, []int{f.key.ID, badID})
+			require.Error(t, err)
+			coded, ok := xerrors.IsCodedError(err)
+			require.True(t, ok, "deterministic rejection must return a CodedError, got %v", err)
+			switch kind {
+			case "foreign", "missing":
+				require.Equal(t, xerrors.ErrCodeNotFound, coded.Code)
+			case "personal_non_owner":
+				require.Equal(t, xerrors.ErrCodeForbidden, coded.Code)
+				require.Equal(t, "api_key_personal_owner", coded.Extensions["resource"])
+			case "system":
+				require.Equal(t, xerrors.ErrCodeForbidden, coded.Code)
+				require.Equal(t, "api_key_noauth", coded.Extensions["resource"])
+			}
 			require.Equal(t, f.key.Key, f.db.APIKey.GetX(f.ctx, f.key.ID).Key)
 			require.Zero(t, f.db.BudgetAccount.Query().CountX(f.ctx), "failed deletion must also roll back lock-account creation")
 		})
 	}
+}
+
+func TestDeleteAPIKeysSystemOwnerAndAuthoritativeCacheCheck(t *testing.T) {
+	f := newBudgetFixture(t)
+	other := f.db.User.Create().SetEmail("creator@example.test").SetPassword("fixture").SaveX(f.ctx)
+	othersPersonal := f.db.APIKey.Create().
+		SetName("others-personal").
+		SetKey("ah-others-personal").
+		SetProjectID(f.key.ProjectID).
+		SetType(apikey.TypePersonal).
+		SetUserID(other.ID).
+		SaveX(f.ctx)
+	orphanArchived := f.db.APIKey.Create().
+		SetName("orphan-archived").
+		SetKey("ah-orphan-archived").
+		SetProjectID(f.key.ProjectID).
+		SetType(apikey.TypePersonal).
+		SetStatus(apikey.StatusArchived).
+		SaveX(f.ctx)
+
+	// Stale cached actor claims IsOwner=true, but DB already revoked IsOwner.
+	revoked := f.db.User.Create().SetEmail("revoked-owner@example.test").SetPassword("fixture").SetIsOwner(false).SaveX(f.ctx)
+	f.db.UserProject.Create().SetUserID(revoked.ID).SetProjectID(f.key.ProjectID).SetScopes([]string{
+		string(scopes.ScopeReadAPIKeys), string(scopes.ScopeWriteAPIKeys),
+	}).SaveX(f.ctx)
+	staleCached := *revoked
+	staleCached.IsOwner = true
+	staleCached.Edges.ProjectUsers = revoked.QueryProjectUsers().AllX(f.ctx)
+	staleCtx := contexts.WithProjectID(contexts.WithUser(ent.NewContext(context.Background(), f.db), &staleCached), f.key.ProjectID)
+	staleCtx, err := authz.WithPrincipal(staleCtx, authz.Principal{Type: authz.PrincipalTypeUser, UserID: &revoked.ID})
+	require.NoError(t, err)
+
+	err = f.admin.DeleteAPIKeys(staleCtx, []int{othersPersonal.ID})
+	require.Error(t, err, "stale cached owner must be denied after DB revocation")
+	coded, ok := xerrors.IsCodedError(err)
+	require.True(t, ok)
+	require.Equal(t, xerrors.ErrCodeForbidden, coded.Code)
+
+	// Authoritative system owner can delete another user's personal key and orphan archived personal key.
+	require.NoError(t, f.admin.DeleteAPIKeys(f.ctx, []int{othersPersonal.ID, orphanArchived.ID}))
+	require.False(t, f.db.APIKey.Query().Where(apikey.IDIn(othersPersonal.ID, orphanArchived.ID)).ExistX(f.ctx))
 }
 
 func TestDeleteAPIKeysCommitBoundary(t *testing.T) {

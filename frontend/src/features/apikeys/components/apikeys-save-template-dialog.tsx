@@ -106,7 +106,7 @@ export function ApiKeySaveTemplateDialog({ open, onOpenChange, profileData, proj
       setOverwriteValues(null);
       onOpenChange(false);
     } catch {
-      toast.error(t('apikeys.templates.overwriteErrorMessage'));
+      // Mutation error is surfaced once by the global default handler.
     }
   };
 
@@ -119,7 +119,7 @@ export function ApiKeySaveTemplateDialog({ open, onOpenChange, profileData, proj
     try {
       await saveNewTemplate(values);
     } catch {
-      toast.error(t('apikeys.templates.errorMessage'));
+      // Mutation error is surfaced once by the global default handler.
     }
   };
 

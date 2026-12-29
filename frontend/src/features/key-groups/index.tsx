@@ -2,6 +2,8 @@ import { Fragment, useEffect, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { BarChart3, ChevronDown, ChevronRight, MoreHorizontal, Percent, Plus, Puzzle, RefreshCw, Settings2, Trash2, Wallet } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { toast } from 'sonner';
+import { formatInlineError } from '@/lib/error-parser';
 import { useSelectedProjectId } from '@/stores/projectStore';
 import { currencyFractionDigits } from '@/utils/currency-display';
 import { useCurrencyDisplayDecimals } from '@/hooks/use-currency-display';
@@ -20,7 +22,8 @@ import { Main } from '@/components/layout/main';
 import { ApiKeysDialogs } from '@/features/apikeys/components/apikeys-dialogs';
 import { DeleteKeysDialog, type DeleteKeyTarget } from '@/features/apikeys/components/delete-keys-dialog';
 import { ApiKeysProvider, useApiKeysContext } from '@/features/apikeys/context/apikeys-context';
-import { useApiKey } from '@/features/apikeys/data/apikeys';
+import { canManageApiKey } from '@/features/apikeys/data/permissions';
+import type { ApiKey } from '@/features/apikeys/data/schema';
 import { ChannelRateDialog } from './channel-rate-dialog';
 import { BudgetDialog } from '@/features/budgets/budget-dialog';
 import { useGeneralSettings } from '@/features/system/data/system';
@@ -40,23 +43,13 @@ import { subscribePendingRecovery } from './pending';
 import { GroupQuickEdit, GroupToggle } from './quick-edit';
 import { PendingRecovery } from './submission';
 
-function ProfileLoader({ id, onLoaded }: { id: string; onLoaded: () => void }) {
-  const query = useApiKey(id);
-  const { openDialog } = useApiKeysContext();
-  useEffect(() => {
-    if (query.data) {
-      openDialog('profiles', query.data);
-      onLoaded();
-    }
-  }, [query.data]);
-  return query.error ? <p role='alert'>{query.error.message}</p> : null;
-}
 function GroupPage() {
   const project = useSelectedProjectId();
   const { t, i18n } = useTranslation();
+  const { openDialog } = useApiKeysContext();
   const currencyDisplayDecimals = useCurrencyDisplayDecimals();
   const [rateGroup,setRateGroup]=useState<Group|null>(null);
-  const { apiKeyPermissions } = usePermissions();
+  const { apiKeyPermissions, user } = usePermissions();
   const writable = apiKeyPermissions.canWrite;
   const { data: settings } = useGeneralSettings();
   const api = useManagementAPI();
@@ -101,9 +94,8 @@ function GroupPage() {
   const [create, setCreate] = useState<{ kind: 'group' | 'groups' | 'key' | 'keys'; ids?: number[] } | null>(null);
   const [edit, setEdit] = useState<Selection | null>(null);
   const [budget, setBudget] = useState<Group | null>(null);
-  const [profile, setProfile] = useState<string | null>(null);
   const [move, setMove] = useState<Group | null>(null);
-  const [deleting, setDeleting] = useState<DeleteKeyTarget[] | null>(null);
+  const [deleting, setDeleting] = useState<(DeleteKeyTarget & Pick<Member, 'type' | 'userID'>)[] | null>(null);
   const [recoveryVersion, setRecoveryVersion] = useState(0);
   const deferRecovery = () => setRecoveryVersion((value) => value + 1);
   useEffect(() => subscribePendingRecovery(() => setRecoveryVersion((value) => value + 1)), []);
@@ -132,9 +124,46 @@ function GroupPage() {
   function selectKeys(items: Member[], checked: boolean) {
     setSelectedKeys((old) => {
       const next = new Map(old);
-      items.forEach((k) => (checked ? next.set(k.id, k) : next.delete(k.id)));
+      items.forEach((k) => {
+        if (checked) {
+          if (canManageApiKey(k, user, writable)) next.set(k.id, k);
+        } else {
+          next.delete(k.id);
+        }
+      });
       return next;
     });
+  }
+  useEffect(() => {
+    setSelectedKeys((old) => {
+      if (old.size === 0) return old;
+      const anyInvalid = [...old.values()].some((k) => !canManageApiKey(k, user, writable));
+      return anyInvalid ? new Map() : old;
+    });
+  }, [user, writable]);
+  useEffect(() => {
+    let invalidated = false;
+    if (deleting && !deleting.every((k) => canManageApiKey(k, user, writable))) {
+      setDeleting(null);
+      invalidated = true;
+    }
+    if (edit && edit.kind === 'key' && !edit.items.every((k) => canManageApiKey(k, user, writable))) {
+      setEdit(null);
+      invalidated = true;
+    }
+    if (invalidated) {
+      toast.error(t('apikeys.delete.errors.selectionChanged'));
+    }
+  }, [deleting, edit, user, writable, t]);
+  function requireManageableKeys(): Member[] | null {
+    const items = [...selectedKeys.values()];
+    if (items.length === 0) return null;
+    if (!items.every((k) => canManageApiKey(k, user, writable))) {
+      setSelectedKeys(new Map());
+      toast.error(t('apikeys.delete.errors.selectionChanged'));
+      return null;
+    }
+    return items;
   }
   const currency = (value: string) =>
     t('currencies.format', {
@@ -153,7 +182,13 @@ function GroupPage() {
       writable={writable}
       onAdd={() => setCreate({ kind: 'key', ids: [id] })}
       onDeferred={deferRecovery}
-      onProfile={setProfile}
+      onProfile={(member) =>
+        openDialog('profiles', {
+          id: member.id,
+          name: member.name,
+          displayName: id > 0 ? `${groups.find((group) => group.id === id)?.name ?? ''} · ${member.name}` : member.name,
+        } as ApiKey)
+      }
       onDelete={(member) =>
         setDeleting([
           { ...member, displayName: id > 0 ? `${groups.find((group) => group.id === id)?.name ?? ''} · ${member.name}` : member.name },
@@ -266,13 +301,14 @@ function GroupPage() {
                 size='sm'
                 variant='outline'
                 disabled={!selectedCount}
-                onClick={() =>
-                  setEdit(
-                    mode === 'group'
-                      ? { kind: 'group', items: [...selectedGroups.values()] }
-                      : { kind: 'key', items: [...selectedKeys.values()] }
-                  )
-                }
+                onClick={() => {
+                  if (mode === 'group') {
+                    setEdit({ kind: 'group', items: [...selectedGroups.values()] });
+                    return;
+                  }
+                  const items = requireManageableKeys();
+                  if (items) setEdit({ kind: 'key', items });
+                }}
               >
                 <Settings2 className='size-4' />
                 {t('kg.editSettings')}
@@ -301,14 +337,16 @@ function GroupPage() {
                   variant='outline'
                   className='text-destructive'
                   disabled={!selectedKeys.size}
-                  onClick={() =>
+                  onClick={() => {
+                    const items = requireManageableKeys();
+                    if (!items) return;
                     setDeleting(
-                      [...selectedKeys.values()].map((member) => {
+                      items.map((member) => {
                         const group = groups.find((item) => item.id === member.groupRef);
                         return { ...member, displayName: group ? `${group.name} · ${member.name}` : member.name };
                       })
-                    )
-                  }
+                    );
+                  }}
                 >
                   <Trash2 className='size-4' />
                   {t('apikeys.delete.selected')}
@@ -331,7 +369,7 @@ function GroupPage() {
           )}
           {query.error && (
             <div role='alert' className='text-destructive'>
-              {query.error.message}
+              {formatInlineError(query.error, 'common.errors.loadFailed')}
               <Button variant='outline' onClick={() => query.refetch()}>
                 {t('kg.reload')}
               </Button>
@@ -677,7 +715,9 @@ function GroupPage() {
           }}
         />
       )}
-      {rateGroup && <ChannelRateDialog target={{groupID:rateGroup.id,name:rateGroup.name}} onClose={()=>setRateGroup(null)}/>}
+      {rateGroup && writable && apiKeyPermissions.canEditChannelRates && (
+        <ChannelRateDialog target={{ groupID: rateGroup.id, name: rateGroup.name }} onClose={() => setRateGroup(null)} />
+      )}
       {budget && (
         <BudgetDialog
           target={{ kind: 'group', ownerID: budget.id, name: budget.name }}
@@ -687,7 +727,6 @@ function GroupPage() {
           }}
         />
       )}
-      {profile && <ProfileLoader id={profile} onLoaded={() => setProfile(null)} />}
       <ApiKeysDialogs />
       {deleting && (
         <DeleteKeysDialog

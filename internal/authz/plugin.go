@@ -6,6 +6,7 @@ import (
 
 	"github.com/looplj/axonhub/internal/authz/identity"
 	"github.com/looplj/axonhub/internal/contexts"
+	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/privacy"
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/scopes"
@@ -31,6 +32,23 @@ func DelegatePlugin(ctx context.Context, installationID int, grants []string) (c
 	}
 	view := scopes.DelegatedUserView(user, grants)
 	return identity.Delegate(contexts.WithUser(contexts.ForkRequest(ctx), view), user.ID, installationID, grants, view)
+}
+
+// RefreshDelegatedPluginUser recomputes the pinned DelegatedUserView against an
+// authoritative database user so revoked roles take effect immediately without
+// restoring owner flags or exceeding the plugin's approved grants.
+func RefreshDelegatedPluginUser(ctx context.Context, fresh *ent.User) (context.Context, *ent.User) {
+	if fresh == nil {
+		return ctx, nil
+	}
+	next, raw, ok := identity.RefreshDelegatedUserView(ctx, fresh.ID, func(grants []string) any {
+		return scopes.DelegatedUserView(fresh, grants)
+	})
+	if !ok {
+		return ctx, nil
+	}
+	view, _ := raw.(*ent.User)
+	return next, view
 }
 
 func replacePrincipal(ctx context.Context, p Principal, reason string) (context.Context, error) {

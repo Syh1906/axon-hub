@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { cn, extractNumberID, formatUserName } from '@/lib/utils';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
+import { usePermissions } from '@/hooks/usePermissions';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { APIKeyIdentity } from '@/components/api-key-identity';
@@ -13,8 +14,27 @@ import LongText from '@/components/long-text';
 import { BudgetButton } from '@/features/budgets/budget-dialog';
 import { openSelfUsagePage } from '@/features/self-usage/session';
 import { useApiKeysContext } from '../context/apikeys-context';
+import { canManageApiKey } from '../data/permissions';
 import { ApiKey } from '../data/schema';
 import { DataTableRowActions } from './data-table-row-actions';
+
+function ApiKeyBudgetCell({ apiKey, canWrite }: { apiKey: ApiKey; canWrite: boolean }) {
+  const { user } = usePermissions();
+  return (
+    <div className='flex justify-center'>
+      <BudgetButton
+        summary
+        target={{
+          kind: 'key',
+          ownerID: Number(extractNumberID(apiKey.id)),
+          groupID: apiKey.groupRef ?? undefined,
+          name: apiKey.displayName || apiKey.name,
+          canManage: canManageApiKey(apiKey, user, canWrite),
+        }}
+      />
+    </div>
+  );
+}
 
 function ApiKeyCell({ apiKey, fullApiKey }: { apiKey: string; fullApiKey: ApiKey }) {
   const { t } = useTranslation();
@@ -62,10 +82,11 @@ function ApiKeyCell({ apiKey, fullApiKey }: { apiKey: string; fullApiKey: ApiKey
 function ActiveProfileCell({ apiKey, canWrite }: { apiKey: ApiKey; canWrite: boolean }) {
   const { t } = useTranslation();
   const { openDialog } = useApiKeysContext();
+  const { user } = usePermissions();
   const activeProfile = apiKey.profiles?.activeProfile?.trim();
   const activeProfileConfig = apiKey.profiles?.profiles?.find((profile) => profile.name === activeProfile);
   const templateName = activeProfileConfig?.templateName?.trim();
-  const canOpenProfiles = canWrite && apiKey.type !== 'service_account';
+  const canOpenProfiles = canManageApiKey(apiKey, user, canWrite) && apiKey.type !== 'service_account';
 
   if (!canOpenProfiles) {
     return activeProfile ? (
@@ -125,6 +146,7 @@ export const createColumns = (
           cell: ({ row }: { row: Row<ApiKey> }) => (
             <Checkbox
               checked={row.getIsSelected()}
+              disabled={!row.getCanSelect()}
               onCheckedChange={(value) => row.toggleSelected(!!value)}
               aria-label={t('common.columns.selectRow')}
               className='translate-y-[2px]'
@@ -244,19 +266,7 @@ export const createColumns = (
   {
     id: 'budget',
     header: () => <div className='text-center'>{t('budgets.title')}</div>,
-    cell: ({ row }) => (
-      <div className='flex justify-center'>
-        <BudgetButton
-          summary
-          target={{
-            kind: 'key',
-            ownerID: Number(extractNumberID(row.original.id)),
-            groupID: row.original.groupRef ?? undefined,
-            name: row.original.displayName || row.original.name,
-          }}
-        />
-      </div>
-    ),
+    cell: ({ row }) => <ApiKeyBudgetCell apiKey={row.original} canWrite={canWrite} />,
     enableSorting: false,
   },
   {

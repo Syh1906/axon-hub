@@ -17,16 +17,17 @@ export function BudgetSummary({ target }: { target: BudgetTarget }) {
   const { t, i18n } = useTranslation();
   const currencyDisplayDecimals = useCurrencyDisplayDecimals();
   const summaries = useContext(BudgetSummariesContext);
+  const groupID = target.kind === 'key' ? target.groupID : undefined;
   const own = useBudget(target, !summaries);
-  const group = useBudget({ kind: 'group', ownerID: target.groupID ?? 0, name: '' }, !summaries && !!target.groupID);
+  const group = useBudget({ kind: 'group', ownerID: groupID ?? 0, name: '' }, !summaries && !!groupID);
   const { data: settings } = useGeneralSettings();
-  if (summaries ? summaries.isPending : own.isPending || (target.groupID && group.isPending)) return <span>{t('budgets.loading')}</span>;
+  if (summaries ? summaries.isPending : own.isPending || (groupID && group.isPending)) return <span>{t('budgets.loading')}</span>;
   if (summaries ? summaries.error : own.error || group.error) return <span className='text-destructive'>{t('budgets.reload')}</span>;
   const views = summaries
     ? (summaries.data ?? []).filter(
         (view) =>
           (view.ownerKind === target.kind && view.ownerID === target.ownerID) ||
-          (view.ownerKind === 'group' && view.ownerID === target.groupID)
+          (groupID !== undefined && view.ownerKind === 'group' && view.ownerID === groupID)
       )
     : [own.data, group.data].filter((v) => v !== undefined);
   const expired = views.find((v) => v.expired);
