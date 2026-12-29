@@ -1,3 +1,10 @@
+## [v1.0.0-rc1-fork.65] - 2026-12-29
+
+- 修复上游 WebSocket 停读时其他会话也要等待的问题。单条连接断开不再推翻有效的协议验证；短时间多次遇到网络故障、超时或特定握手错误时暂缓新建，已有健康连接仍可续聊。
+- [Responses 续聊](docs/zh/guides/codex-integration.md#websocket-与-http-回退)收到网关写入前返回的 `413 websocket_message_too_large` 后，可缩小本轮输入并沿用原父响应 ID。请求可能已执行时，网关不会自动重发。
+- 推理请求上传中断、超时或压缩数据损坏时，按原因返回错误。请求详情区分握手失败、其他请求正在试连和暂缓新建连接。
+- 从 fork.64 升级无需数据库迁移或新增必填配置。仅支持 WebSocket 的渠道在首次试连、恢复试连或暂缓新建期间可能短暂返回 503，详见[发布说明](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.65)。
+
 ## [v1.0.0-rc1-fork.64] - 2026-12-28
 
 - [Responses WebSocket 续聊](docs/zh/guides/codex-integration.md#websocket-与-http-回退)在同一上游连续两次拒收增量且恢复成功后，暂时直接发送完整历史。请求详情可区分客户端上传的增量和网关发送的全量。
