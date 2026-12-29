@@ -510,26 +510,37 @@ type pooledWebSocketConn struct {
 	origin         shared.ResponsesOrigin
 }
 
+type webSocketPendingProgress uint8
+
+const (
+	webSocketPendingProgressNone webSocketPendingProgress = iota
+	webSocketPendingProgressStarted
+	webSocketPendingProgressReset
+)
+
 type webSocketLease struct {
-	trace            *httpclient.TransportTrace
-	conn             *websocket.Conn
-	owner            *WebSocketExecutor
-	pooled           *pooledWebSocketConn
-	reused           bool
-	poolBypass       string
-	peerMessageLimit int64
-	nextFullInput    []json.RawMessage
-	once             sync.Once
-	generation       uint64
-	native           bool
-	frames           chan pooledWebSocketFrame
-	progressMu       sync.Mutex // Order upload and peer progress without holding the pool lock.
-	progress         func(httpclient.TransportPhase, time.Time)
-	namedStream      bool
-	uploaded         bool
-	receivedFrame    bool
-	heartbeatScope   string
-	deadline         time.Time
+	trace             *httpclient.TransportTrace
+	conn              *websocket.Conn
+	owner             *WebSocketExecutor
+	pooled            *pooledWebSocketConn
+	reused            bool
+	poolBypass        string
+	peerMessageLimit  int64
+	nextFullInput     []json.RawMessage
+	once              sync.Once
+	generation        uint64
+	native            bool
+	frames            chan pooledWebSocketFrame
+	progressMu        sync.Mutex // Order upload and peer progress without holding the pool lock.
+	progress          func(httpclient.TransportPhase, time.Time)
+	namedStream       bool
+	uploaded          bool
+	uploadFinalizing  bool
+	pendingProgress   webSocketPendingProgress
+	pendingProgressAt time.Time
+	receivedFrame     bool
+	heartbeatScope    string
+	deadline          time.Time
 }
 
 func (e *WebSocketExecutor) acquirePreparedLease(ctx context.Context, request *httpclient.Request, wsURL string, headers http.Header, payload webSocketCreatePayload, timing *httpclient.WebSocketTimings) (*webSocketLease, error) {

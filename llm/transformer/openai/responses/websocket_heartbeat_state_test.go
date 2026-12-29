@@ -221,6 +221,36 @@ func TestWebSocketProgressDuringUploadCallback(t *testing.T) {
 	require.Equal(t, httpclient.TransportWebSocketReasoningStarted, poolFaultReceive(t, phases))
 }
 
+func TestWebSocketProgressDuringUploadFinalize(t *testing.T) {
+	pc := &pooledWebSocketConn{generation: 7, progressNegotiated: true}
+	var phases []httpclient.TransportPhase
+	lease := &webSocketLease{
+		owner:            NewWebSocketExecutor(nil),
+		pooled:           pc,
+		generation:       7,
+		uploadFinalizing: true,
+		trace:            new(httpclient.TransportTrace),
+		progress: func(p httpclient.TransportPhase, _ time.Time) {
+			require.True(t, pc.mu.TryLock(), "transport callback invoked under socket mutex")
+			pc.mu.Unlock()
+			phases = append(phases, p)
+		},
+	}
+	pc.readerLease = lease
+
+	require.NoError(t, pc.observeProgress(httpclient.WebSocketReasoningSignal))
+	require.Empty(t, phases)
+	require.Nil(t, lease.trace.PeerReasoningAt())
+
+	lease.uploadedAt(time.Now())
+	require.Equal(t, []httpclient.TransportPhase{
+		httpclient.TransportUploaded,
+		httpclient.TransportWebSocketReasoningStarted,
+	}, phases)
+	require.NotNil(t, lease.trace.PeerReasoningAt())
+	require.False(t, lease.uploadFinalizing)
+}
+
 func TestWebSocketHeartbeatCountsEmptyPongOnlyDuringProbe(t *testing.T) {
 	e := NewWebSocketExecutor(nil)
 	pc := &pooledWebSocketConn{}

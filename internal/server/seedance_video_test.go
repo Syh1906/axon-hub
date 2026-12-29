@@ -107,7 +107,7 @@ func TestSeedanceStandardVideoTasks(t *testing.T) {
 	h.openAI.VideoHandlers = api.NewChatCompletionHandlers(orchestrator.NewChatCompletionOrchestrator(h.channels, orchestrator.NewDefaultSelector(h.channels, h.openAI.ModelService, h.system), h.requests, httpclient.NewHttpClient(), in, h.system, h.usage, h.prompts, nil, h.protect, biz.NewLiveStreamRegistry(), orchestrator.NewChannelLimiterManager(), nil, orchestrator.PluginIntegration{}))
 	auth := biz.NewAuthService(biz.AuthServiceParams{Ent: h.db, SystemService: h.system, APIKeyService: h.keys})
 	const requestTimeout = 2 * time.Second
-	v1 := h.router.Group("/v1", middleware.WithTimeout(requestTimeout), middleware.WithAPIKeyConfig(auth, nil), middleware.WithResponseHeaders(h.requests))
+	v1 := h.router.Group("/v1", middleware.WithTimeout(requestTimeout), middleware.WithInferenceDeadline(), middleware.WithAPIKeyConfig(auth, nil), middleware.WithResponseHeaders(h.requests))
 	v1.POST("/videos", h.openAI.CreateVideo)
 	v1.GET("/videos/:id", h.openAI.GetVideo)
 	v1.DELETE("/videos/:id", h.openAI.DeleteVideo)

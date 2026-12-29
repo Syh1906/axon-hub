@@ -64,13 +64,24 @@ func (l *webSocketLease) uploadedAt(at time.Time) {
 	if l.progress != nil {
 		l.progress(httpclient.TransportUploaded, at)
 	}
+	var pending webSocketPendingProgress
+	var pendingAt time.Time
 	if pc := l.pooled; pc != nil {
 		pc.mu.Lock()
 		l.uploaded = true
+		l.uploadFinalizing = false
+		pending, pendingAt = l.pendingProgress, l.pendingProgressAt
+		l.pendingProgress, l.pendingProgressAt = webSocketPendingProgressNone, time.Time{}
 		if pc.readerLease == l && !pc.unusable && !l.receivedFrame {
 			l.owner.scheduleHeartbeatLocked(pc, l, at.Add(l.owner.heartbeatTiming.first))
 		}
+		if pc.readerLease != l || !pc.progressNegotiated || pc.unusable || l.namedStream || l.generation != pc.generation {
+			pending = webSocketPendingProgressNone
+		}
 		pc.mu.Unlock()
+	}
+	if pending != webSocketPendingProgressNone {
+		l.deliverProgress(pending == webSocketPendingProgressStarted, pendingAt)
 	}
 }
 

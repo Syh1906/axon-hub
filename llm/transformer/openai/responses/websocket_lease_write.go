@@ -172,6 +172,14 @@ func (w *webSocketMessageWriter) Write(p []byte) (int, error) {
 			timing.FrameBytes = len(p)
 			l.trace.RecordWebSocket(*timing)
 			l.uploadedAt(uploaded)
+			return
+		}
+		if pc := l.pooled; pc != nil {
+			pc.mu.Lock()
+			l.uploadFinalizing = false
+			l.pendingProgress = webSocketPendingProgressNone
+			l.pendingProgressAt = time.Time{}
+			pc.mu.Unlock()
 		}
 	}()
 	stop := context.AfterFunc(w.ctx, l.cancelWrite)
@@ -198,6 +206,13 @@ func (w *webSocketMessageWriter) Write(p []byte) (int, error) {
 		if end > measure.Flushed+frameSize {
 			measure.Flushed += frameSize
 			recordFlush(measure, start)
+		}
+	}
+	if err == nil {
+		if pc := l.pooled; pc != nil {
+			pc.mu.Lock()
+			l.uploadFinalizing = true
+			pc.mu.Unlock()
 		}
 	}
 	if closeErr := writer.Close(); err == nil {

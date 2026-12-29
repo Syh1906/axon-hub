@@ -20,6 +20,19 @@ type pooledWebSocketFrame struct {
 	consumed chan struct{}
 }
 
+func (l *webSocketLease) deliverProgress(started bool, at time.Time) {
+	if l.trace != nil {
+		l.trace.SetPeerReasoning(started)
+	}
+	if l.progress != nil {
+		phase := httpclient.TransportWebSocketReasoningReset
+		if started {
+			phase = httpclient.TransportWebSocketReasoningStarted
+		}
+		l.progress(phase, at)
+	}
+}
+
 func (pc *pooledWebSocketConn) observeProgress(data string) error {
 	pc.mu.Lock()
 	lease := pc.readerLease
@@ -28,26 +41,30 @@ func (pc *pooledWebSocketConn) observeProgress(data string) error {
 		return nil
 	}
 	// A fast peer may answer while the upload callback is still arming the
-	// guard. Wait outside pc.mu, then recheck ownership before delivery.
+	// guard, or right after the final frame hits the socket before uploadedAt
+	// runs. Wait outside pc.mu, then recheck ownership before delivery.
 	lease.progressMu.Lock()
 	defer lease.progressMu.Unlock()
+	started := data == httpclient.WebSocketReasoningSignal
+	now := time.Now()
 	pc.mu.Lock()
-	active := pc.readerLease == lease && pc.progressNegotiated && !pc.unusable && lease.uploaded && !lease.namedStream && lease.generation == pc.generation
+	eligible := pc.readerLease == lease && pc.progressNegotiated && !pc.unusable && !lease.namedStream && lease.generation == pc.generation
+	if eligible && !lease.uploaded && lease.uploadFinalizing {
+		if started {
+			lease.pendingProgress = webSocketPendingProgressStarted
+		} else {
+			lease.pendingProgress = webSocketPendingProgressReset
+		}
+		lease.pendingProgressAt = now
+		pc.mu.Unlock()
+		return nil
+	}
+	active := eligible && lease.uploaded
 	pc.mu.Unlock()
 	if !active {
 		return nil
 	}
-	started := data == httpclient.WebSocketReasoningSignal
-	if lease.trace != nil {
-		lease.trace.SetPeerReasoning(started)
-	}
-	if lease.progress != nil {
-		phase := httpclient.TransportWebSocketReasoningReset
-		if started {
-			phase = httpclient.TransportWebSocketReasoningStarted
-		}
-		lease.progress(phase, time.Now())
-	}
+	lease.deliverProgress(started, now)
 	return nil
 }
 
