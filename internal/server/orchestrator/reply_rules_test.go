@@ -338,6 +338,7 @@ func TestReplyRulesPreserveOnlyConfirmedLocalWebSocketRejections(t *testing.T) {
 		}{
 			{"size", 413, httpclient.ErrWebSocketMessageTooLarge},
 			{"protection", 503, httpclient.ErrWebSocketDialProtected},
+			{"upload budget", 503, httpclient.ErrHTTPUploadBudget},
 		} {
 			t.Run(string(stage)+"/"+tc.name, func(t *testing.T) {
 				cfg, err := replyrule.Parse(fmt.Appendf(nil, `{"mode":"custom","rules":[{"enabled":true,"name":"rewrite","stage":%q,"conditions":[{"field":"status","match":"exact","value":%q}],"actions":[{"kind":"error","status":409,"code":"rewritten","message":"rewritten"}]}]}`, stage, fmt.Sprint(tc.status)))

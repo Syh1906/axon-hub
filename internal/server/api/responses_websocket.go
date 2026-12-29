@@ -496,6 +496,10 @@ func (d *responsesWebSocketDispatcher) rejectQueued(lane *responsesWebSocketLane
 func (d *responsesWebSocketDispatcher) dispatch(lane *responsesWebSocketLane, frame responsesFrame) {
 	lane.rejectedParent, lane.rejectedPublishing, lane.rejectedWarmup = "", "", ""
 	bodyRead := time.Now()
+	var turnDeadline time.Time
+	if d.requestTimeout > 0 {
+		turnDeadline = bodyRead.Add(d.requestTimeout)
+	}
 	d.cache.pin(lane)
 	previous := lane.tail
 	done := make(chan struct{})
@@ -508,50 +512,91 @@ func (d *responsesWebSocketDispatcher) dispatch(lane *responsesWebSocketLane, fr
 		defer frame.lease.Release()
 		defer func() { <-d.pending }()
 		defer d.queueBudget.Replace(len(frame.raw), 0)
+		var err error
+		acquired := false
 		defer func() {
-			if recovered := recover(); recovered != nil {
+			recovered := recover()
+			if recovered != nil {
 				log.Error(contexts.WithResponsesWebSocketTurn(d.ctx, frame.turn), "Panic while processing Responses WebSocket request", log.Any("panic", recovered))
+			} else if err != nil && !errors.Is(err, context.Canceled) && d.ctx.Err() == nil {
+				log.Warn(contexts.WithResponsesWebSocketTurn(d.ctx, frame.turn), "Failed to write Responses WebSocket result", log.Cause(err))
+			}
+			// Publish cancellation before returning capacity to a waiting lane.
+			if err != nil || recovered != nil {
 				d.closeOnce.Do(func() {
 					d.cancel()
 					_ = d.conn.Close()
 				})
+			}
+			if acquired {
+				<-d.active
 			}
 		}()
 
 		// Even a canceled waiter must not signal its successor while the
 		// preceding turn still owns this lane.
 		<-previous
-		select {
-		case d.active <- struct{}{}:
-			defer func() { <-d.active }()
-		case <-d.ctx.Done():
-			return
-		}
-
-		if d.ctx.Err() != nil {
-			return
-		}
 		defer func() { lane.session.previous = "" }()
-		err := d.processMessage(lane, frame, bodyRead)
-		if errors.Is(err, errResponsesMessageTooLarge) {
-			// This turn may already have been billed. Fail just this lane;
-			// never acknowledge the unwritten event or replay the turn.
-			lane.rejectContinuation(http.StatusBadRequest)
-			err = writeResponsesWebSocketError(d.writer, &httpclient.Error{
-				StatusCode: http.StatusBadRequest,
-				Body:       []byte(`{"error":{"type":"invalid_request_error","code":"response_too_large","message":"Response event exceeds 64 MiB. The upstream request may have completed; do not replay automatically."}}`),
-			}, frame.streamID)
-		}
-		if err != nil {
-			if !errors.Is(err, context.Canceled) && d.ctx.Err() == nil {
-				log.Warn(contexts.WithResponsesWebSocketTurn(d.ctx, frame.turn), "Failed to write Responses WebSocket result", log.Cause(err))
-			}
-			d.closeOnce.Do(func() {
-				d.cancel()
-				_ = d.conn.Close()
-			})
-		}
+		err = d.processQueuedMessage(lane, frame, bodyRead, turnDeadline, &acquired)
 	})
+}
+
+func (d *responsesWebSocketDispatcher) processQueuedMessage(lane *responsesWebSocketLane, frame responsesFrame, bodyRead, turnDeadline time.Time, acquired *bool) error {
+	turnCtx := d.ctx
+	if !turnDeadline.IsZero() {
+		var cancel context.CancelFunc
+		turnCtx, cancel = context.WithDeadline(turnCtx, turnDeadline)
+		defer cancel()
+	}
+	if d.ctx.Err() != nil {
+		return nil
+	}
+	if turnCtx.Err() != nil {
+		return d.expireQueuedMessage(lane, frame, bodyRead, turnDeadline)
+	}
+	select {
+	case d.active <- struct{}{}:
+		*acquired = true
+	case <-turnCtx.Done():
+		if d.ctx.Err() != nil {
+			return nil
+		}
+		return d.expireQueuedMessage(lane, frame, bodyRead, turnDeadline)
+	}
+	// A ready slot and an expired deadline can win the select together.
+	// Never spend a newly available slot after this turn's absolute budget.
+	if d.ctx.Err() != nil {
+		return nil
+	}
+	if !turnDeadline.IsZero() && !time.Now().Before(turnDeadline) {
+		<-d.active
+		*acquired = false
+		return d.expireQueuedMessage(lane, frame, bodyRead, turnDeadline)
+	}
+	err := d.processMessage(turnCtx, lane, frame, bodyRead)
+	if errors.Is(err, errResponsesMessageTooLarge) {
+		// This turn may already have been billed. Fail just this lane;
+		// never acknowledge the unwritten event or replay the turn.
+		lane.rejectContinuation(http.StatusBadRequest)
+		err = writeResponsesWebSocketError(d.writer, &httpclient.Error{
+			StatusCode: http.StatusBadRequest,
+			Body:       []byte(`{"error":{"type":"invalid_request_error","code":"response_too_large","message":"Response event exceeds 64 MiB. The upstream request may have completed; do not replay automatically."}}`),
+		}, frame.streamID)
+	}
+	return err
+}
+
+func (d *responsesWebSocketDispatcher) expireQueuedMessage(lane *responsesWebSocketLane, frame responsesFrame, bodyRead, turnDeadline time.Time) error {
+	if id := frame.rejectedParent(); id != "" {
+		lane.rejectParent(id)
+	}
+	log.Info(contexts.WithResponsesWebSocketTurn(d.ctx, frame.turn), "Responses WebSocket request expired in queue",
+		log.String("timeout_stage", "queue"), log.Bool("confirmed_unsent", true), log.Bool("may_have_executed", false),
+		log.Int64("queue_wait_ms", time.Since(bodyRead).Milliseconds()), log.Time("turn_deadline", turnDeadline))
+	return writeResponsesWebSocketError(d.writer, &httpclient.Error{
+		StatusCode: http.StatusGatewayTimeout,
+		Body:       []byte(`{"error":{"type":"server_error","code":"websocket_queue_timeout","message":"The request expired while waiting for a response slot. This request was not sent upstream."}}`),
+	}, frame.streamID)
 }
 
 // Only admitted turns run here, in FIFO order. A rejected create must
@@ -576,7 +621,7 @@ func (r *responsesWebSocketResponse) writeError(writer *responsesWebSocketWriter
 	return writeResponsesWebSocketFailure(writer, failure, r.streamID, true)
 }
 
-func (d *responsesWebSocketDispatcher) processMessage(lane *responsesWebSocketLane, frame responsesFrame, bodyRead time.Time) error {
+func (d *responsesWebSocketDispatcher) processMessage(turnCtx context.Context, lane *responsesWebSocketLane, frame responsesFrame, bodyRead time.Time) error {
 	streamID := frame.streamID
 	request, warmup, requestErr := lane.session.prepareFrame(d.rawRequest, frame)
 	if requestErr != nil {
@@ -588,7 +633,7 @@ func (d *responsesWebSocketDispatcher) processMessage(lane *responsesWebSocketLa
 	}
 
 	lane.owner.BeginUpload(len(frame.raw), lane.session.uploadMode, d.cache.policy.Load().CacheEnabled)
-	turnCtx := contexts.WithResponsesWebSocketTurn(d.ctx, frame.turn)
+	turnCtx = contexts.WithResponsesWebSocketTurn(turnCtx, frame.turn)
 	requestCtx, clock := contexts.WithRequestClock(shared.WithResponsesLane(turnCtx, lane.owner), bodyRead)
 	// 控制帧没有 stream_id，仅用于协商过的默认流，不传响应编号、正文或工具参数。
 	if streamID == "" && d.rawRequest.Header.Get(responses.WebSocketProgressHeader) == "1" {
@@ -603,12 +648,7 @@ func (d *responsesWebSocketDispatcher) processMessage(lane *responsesWebSocketLa
 			}
 		})
 	}
-	var cancel context.CancelFunc
-	if d.requestTimeout > 0 {
-		requestCtx, cancel = context.WithTimeout(requestCtx, d.requestTimeout)
-	} else {
-		requestCtx, cancel = context.WithCancel(requestCtx)
-	}
+	requestCtx, cancel := context.WithCancel(requestCtx)
 	defer cancel()
 	if request.RawRequest != nil {
 		request.RawRequest = request.RawRequest.WithContext(requestCtx)

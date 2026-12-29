@@ -65,6 +65,19 @@ func TestClassifyUpstreamTransportError(t *testing.T) {
 	require.Equal(t, context.Canceled, ClassifyUpstreamTransportError(context.Canceled))
 }
 
+func TestClassifyUpstreamTransportErrorHeartbeat(t *testing.T) {
+	cause := errors.Join(httpclient.ErrRequestMayHaveExecuted, httpclient.ErrWebSocketHeartbeatTimeout)
+	for _, err := range []error{ClassifyUpstreamTransportError(cause), classifyRequestFailure(t.Context(), cause)} {
+		var response *llm.ResponseError
+		require.ErrorAs(t, err, &response)
+		require.Equal(t, http.StatusGatewayTimeout, response.StatusCode)
+		require.Equal(t, "upstream_websocket_heartbeat_timeout", response.Detail.Code)
+		require.Same(t, err, ClassifyUpstreamTransportError(err))
+		require.ErrorIs(t, err, httpclient.ErrRequestMayHaveExecuted)
+		require.Equal(t, "transport", ExtractErrorInfo(err).Failure.Source)
+	}
+}
+
 func TestClassifyUpstreamTransportErrorWebSocket1011(t *testing.T) {
 	for _, marker := range []error{httpclient.ErrRequestMayHaveExecuted, httpclient.ErrRequestNotSent} {
 		t.Run(marker.Error(), func(t *testing.T) {

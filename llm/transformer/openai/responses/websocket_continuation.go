@@ -17,7 +17,7 @@ func (pc *pooledWebSocketConn) canContinue(id string, generation uint64, now tim
 
 // Caller holds pc.mu.
 func (pc *pooledWebSocketConn) liveForContinuation(now time.Time, idleTTL, maxLifetime time.Duration) bool {
-	return !pc.unusable && !pc.closed && pc.used &&
+	return !pc.unusable && !pc.closed && !pc.heartbeat.suspect && pc.used &&
 		(maxLifetime <= 0 || now.Sub(pc.createdAt) < maxLifetime) &&
 		(idleTTL <= 0 || now.Sub(pc.lastUsedAt) < idleTTL)
 }
@@ -65,15 +65,15 @@ func (e *WebSocketExecutor) acquireContinuation(ctx context.Context, request *ht
 		pc.mu.Lock()
 		live := pc.liveForContinuation(time.Now(), e.idleTTL, e.maxLifetime)
 		matches := pc.lastResponseID == id && (generation == 0 || pc.generation == generation)
-		used := pc.used
+		evict := pc.used && !live && !pc.heartbeat.suspect
 		if live && matches {
-			pc.closeTrace = request.TransportTrace
+			pc.beginTurnLocked(request)
 		}
 		pc.mu.Unlock()
 		if !live || !matches {
 			// A stale ID does not invalidate a healthy socket owned by a newer turn.
 			// An unused socket may also have been published by a concurrent dial.
-			e.releasePooled(pc, used && !live, false)
+			e.releasePooled(pc, evict, false)
 			return nil, shared.ResponsesRecoveryError()
 		}
 		return &webSocketLease{conn: pc.conn, owner: e, pooled: pc, reused: true, generation: pc.generation}, nil

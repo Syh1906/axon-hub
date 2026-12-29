@@ -119,21 +119,32 @@ type peerUpload struct {
 	key      [32]byte
 }
 
-func (p *PeerRequest) bind(ctx context.Context, raw *http.Request, r *Request) context.Context {
-	if p == nil || p.Dictionaries == nil || p.Scope == "" || raw.Method != "POST" || raw.URL.Scheme != "https" ||
-		len(r.Body) < peerMin || len(r.Body) > maxRequestBodySize || !slices.Contains(p.Endpoints, raw.URL.String()) ||
-		slices.Contains(r.NoZstdEndpoints, raw.URL.String()) || raw.Header.Get("Content-Encoding") != "" {
-		return ctx
+func (p *PeerRequest) identity(raw *http.Request, r *Request) (scope string, key [32]byte) {
+	if p == nil || p.Dictionaries == nil || p.Scope == "" || raw.Method != http.MethodPost || raw.URL.Scheme != "https" ||
+		len(r.Body) < peerMin || len(r.Body) > maxRequestBodySize || raw.Header.Get("Content-Encoding") != "" {
+		return
+	}
+	url := raw.URL.String()
+	if !slices.Contains(p.Endpoints, url) || slices.Contains(r.NoZstdEndpoints, url) {
+		return
 	}
 	media, _, _ := strings.Cut(raw.Header.Get("Content-Type"), ";")
 	if !strings.EqualFold(strings.TrimSpace(media), "application/json") {
-		return ctx
+		return
 	}
 	p.Dictionaries.initSalt.Do(func() { rand.Read(p.Dictionaries.salt[:]) })
 	h := hmac.New(sha256.New, p.Dictionaries.salt[:])
 	io.WriteString(h, p.Scope)
-	scope := hex.EncodeToString(h.Sum(nil))
-	key := sha256.Sum256([]byte(fmt.Sprintf("%d/%d/%x/%s/%s", r.EncodingScope, r.EncodingGeneration, encodingAccount(raw.Header), raw.URL.String(), scope)))
+	scope = hex.EncodeToString(h.Sum(nil))
+	key = sha256.Sum256([]byte(fmt.Sprintf("%d/%d/%x/%s/%s", r.EncodingScope, r.EncodingGeneration, encodingAccount(raw.Header), url, scope)))
+	return scope, key
+}
+
+func (p *PeerRequest) bind(ctx context.Context, raw *http.Request, r *Request) context.Context {
+	scope, key := p.identity(raw, r)
+	if scope == "" {
+		return ctx
+	}
 	return context.WithValue(ctx, peerRequestKey{}, &peerUpload{cache: p.Dictionaries, scope: scope, body: r.Body, key: key, progress: r.OnHTTPProgress})
 }
 

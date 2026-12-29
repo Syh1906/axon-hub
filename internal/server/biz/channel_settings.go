@@ -54,6 +54,8 @@ type UpdateChannelSettingsInput struct {
 	StreamFirstEventTimeoutSeconds  *int                                  `json:"streamFirstEventTimeoutSeconds"`
 	NonStreamResponseTimeoutSeconds *int                                  `json:"nonStreamResponseTimeoutSeconds"`
 	ResponsesTransportMode          *objects.ResponsesTransportMode       `json:"responsesTransportMode"`
+	ResponsesHeartbeat              *objects.ResponsesHeartbeatMode       `json:"responsesHeartbeat"`
+	ResponsesHandshakeLegacy        *bool                                 `json:"responsesHandshakeLegacy"`
 	DisableSessionReuse             *bool                                 `json:"disableSessionReuse"`
 	AdaptedCapabilities             []string                              `json:"adaptedCapabilities,omitempty"`
 	DisabledEndpoints               []string                              `json:"disabledEndpoints,omitempty"`
@@ -116,6 +118,12 @@ func (i *UpdateChannelSettingsInput) Apply(base *objects.ChannelSettings) object
 	}
 	if i.ResponsesTransportMode != nil {
 		merged.ResponsesTransportMode = *i.ResponsesTransportMode
+	}
+	if i.ResponsesHeartbeat != nil {
+		merged.ResponsesHeartbeat = *i.ResponsesHeartbeat
+	}
+	if i.ResponsesHandshakeLegacy != nil {
+		merged.ResponsesHandshakeLegacy = i.ResponsesHandshakeLegacy
 	}
 	if i.DisableSessionReuse != nil {
 		merged.DisableSessionReuse = *i.DisableSessionReuse
@@ -296,6 +304,9 @@ func validateUpdatedChannelSettings(settings *objects.ChannelSettings, effective
 	if err := settings.ResponsesTransportMode.Validate(); err != nil {
 		return err
 	}
+	if err := settings.ResponsesHeartbeat.Validate(); err != nil {
+		return err
+	}
 	if err := settings.ResponsesServiceTierOverride.Validate(); err != nil {
 		return err
 	}
@@ -323,6 +334,12 @@ func mergeUpdatedChannelSettings(input, stored *objects.ChannelSettings) objects
 	if stored != nil {
 		if settings.ResponsesTransportMode == "" {
 			settings.ResponsesTransportMode = stored.ResponsesTransportMode
+		}
+		if settings.ResponsesHeartbeat == "" {
+			settings.ResponsesHeartbeat = stored.ResponsesHeartbeat
+		}
+		if settings.ResponsesHandshakeLegacy == nil {
+			settings.ResponsesHandshakeLegacy = stored.ResponsesHandshakeLegacy
 		}
 		settings.ResponsesTierRoutingEnabled = settings.ResponsesTierRoutingEnabled || stored.ResponsesTierRoutingEnabled
 		settings.ModelPriceMultiplier = stored.ModelPriceMultiplier

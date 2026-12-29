@@ -6,6 +6,7 @@ import (
 	"net"
 
 	"github.com/looplj/axonhub/internal/server/biz"
+	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
 )
 
@@ -54,7 +55,7 @@ func classifyHealthGateOutcome(ctx context.Context, err error) biz.HealthGateOut
 	if healthGateClientCanceled(ctx) || errors.Is(err, context.Canceled) {
 		return biz.HealthGateOutcomeNeutral
 	}
-	if errors.Is(err, pipeline.ErrEmptyResponse) || errors.Is(err, pipeline.ErrEmptyStreamChunks) ||
+	if errors.Is(err, httpclient.ErrWebSocketHeartbeatTimeout) || errors.Is(err, pipeline.ErrEmptyResponse) || errors.Is(err, pipeline.ErrEmptyStreamChunks) ||
 		errors.Is(err, pipeline.ErrEmptyAggregatedBody) || errors.Is(err, pipeline.ErrStreamFirstEventTimeout) ||
 		errors.Is(err, pipeline.ErrNonStreamResponseTimeout) || errors.Is(err, pipeline.ErrRequestUploadTimeout) || errors.Is(err, context.DeadlineExceeded) ||
 		isRetryableTransportError(err) {

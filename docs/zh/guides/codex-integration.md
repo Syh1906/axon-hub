@@ -58,7 +58,17 @@ Codex 开启 `supports_websockets` 后可在同一条连接上连续向 AxonHub 
 
 30 秒内连续三次新建连接遇到网络故障、超时、握手 502／503／504 或空白、仅含 `Bad Request` 的 400，网关暂停新建连接 10 秒。到期只放行一次试连。再次遇到这类故障时依次暂停 30 秒、60 秒，成功即解除。允许回退的请求可改用 HTTP，仅 WS 请求会收到 `websocket_dial_protected`。
 
+管理员可通过 GraphQL `updateChannelSettings` 按渠道设置 `responsesHeartbeat`，枚举值使用小写。它只控制上游池化连接，默认 `off`。先用 `observe` 观察空闲和写完后等待首帧期间的心跳。`enforce` 仅在同渠道、端点和凭据过去 24 小时内收到过匹配回应时，才会在连续两次探测无回应后淘汰连接。若业务帧正常，但 10 分钟内至少两条连接连续漏回 5 次，自动退回观察 30 分钟；匹配回应可提前恢复。真实写失败在观察模式下也会断开。
+
+HTTP 请求转上游 WS（含 `WS_ONLY`）、显式探测、恢复历史后重新建连和有 HTTP 备选的普通 WS 请求使用自适应握手预算。首次为 8 秒，随后根据实际握手耗时在 5～12 秒间调整。通过 GraphQL `updateChannelSettings` 将该渠道的 `responsesHandshakeLegacy` 设为 `true` 可恢复首次 3 秒、动态 2～5 秒的旧预算，设为 `false` 切回。变更不重置在途轮次的期限。原生 WS 客户端直接在纯 WS 渠道发起新会话时，握手上限仍为 30 秒。所有握手还受本轮和当前地址剩余时间限制。
+
+最终 HTTP 报文已有上传样本且预计无法在剩余时间内发完时，网关在发送前返回 `503 http_upload_budget`。没有样本时允许尝试。参见[上传与响应计时](load-balance.md#大请求的上传与响应计时)。
+
 两台网关都支持逐轮关联时，用上游请求日志 `transport.websocket.connection_id` 和 `turn_seq` 匹配下一站的 `downstream_ws_connection_id` 和 `downstream_ws_turn_seq`。每条连接的 `response.create` 从 1 开始编号，预热和排队拒绝也计数，打断和保活不计数。`write.flushed_bytes` 表示本地已写出的完整帧载荷，不能证明上游已执行。
+
+`transport.timeout.timer` 区分上传、地址启动期限（`start_deadline`）、首事件、非流式响应、探活和整轮期限。`at` 是触发时刻，`remaining_ms` 是本站剩余总预算。`awaiting_peer=true` 仅表示已发出、尚未收到对端首帧就超时。`upstream_websocket_heartbeat_timeout` 表示连续两次探活失联，执行结果未知，不要自动重发。
+
+汇总时用以上关联键配对两站记录，再标记 `outer_timeout_first`：内站先超时并向外站回传错误，记为否；外站先超时、内站仍在执行而后收到断连取消，记为是。两边都超时则比较已校时的 `at`，时间差不超过时钟误差、缺少配对或先后不明时单列未知，不能算作正常。按外站请求去重，分母为任一站超时的串联请求，模拟流量单列。
 
 排查耗时时，将同一站点、项目和调用密钥下具有相同非空 `continuation_key` 的请求按开始时间排序。成功行的首字只包含本次执行，之前同回合失败的耗时需要一并查看。用数据库请求号 `axon_request_id` 关联结构化日志「请求交付分段计时」与「上游请求分段计时」。`body_read_at` 是网关读完正文的时间，`upload_completed_at` 是发完上游正文的时间，`upstream_headers_at` 是收到 HTTP 响应头的时间。首个有效模型内容、网关首次写出事件、网关写出终态、已提交的预算结算分开记录。缺少对应事件的时间留空。慢请求与失败在信息级别记录，快速完成的请求在调试级别记录。
 

@@ -247,7 +247,7 @@
   "system.retry.retryDelayMs.label": "Retry Delay (ms)",
   "system.retry.retryDelayMs.description": "Delay between retry attempts in milliseconds (100-10000ms). Shorter delays provide faster recovery but may overwhelm struggling services. Longer delays give services more time to recover.",
   "system.retry.streamFirstEventTimeoutSeconds.label": "Stream First Event Timeout",
-  "system.retry.streamFirstEventTimeoutSeconds.description": "Maximum seconds to wait for the first streaming event (0-600s). Set to 0 to disable.",
+  "system.retry.streamFirstEventTimeoutSeconds.description": "Wait up to 600 seconds for the first stream event, even when retries are off. Set to 0 to disable this limit.",
   "system.retry.nonStreamResponseTimeoutSeconds.label": "Non-Stream Response Timeout",
   "system.retry.nonStreamResponseTimeoutSeconds.description": "Maximum seconds to wait for a non-streaming response to complete (0-600s). Set to 0 to disable.",
   "system.retry.emptyResponseDetection.label": "Empty Response Detection",

@@ -64,18 +64,17 @@ type Services struct {
 }
 
 func SetupRoutes(server *Server, handlers Handlers, client *ent.Client, services Services, ipAccessControl *middleware.IPAccessControlConfig) {
-	// IP 访问控制 - 全局最优先，拦截所有请求包括静态文件
-	server.Use(middleware.WithIPAccessControl(ipAccessControl))
-
-	// Serve static frontend files
-	server.NoRoute(static.Handler())
-
-	server.Use(middleware.AccessLog())
-	server.Use(middleware.WithEntClient(client))
-	server.Use(middleware.WithLoggingTracing(server.Config.Trace))
-	server.Use(middleware.WithMetrics())
-
-	// Setup CORS middleware at server level if enabled
+	// Capture only the pre-existing base chain. Inference uploads need bounded
+	// cleanup even when IP or CORS rejects before business authentication.
+	inferenceRoot := server.Group("", middleware.WithTimeout(server.Config.LLMRequestTimeout), middleware.WithInferenceDeadline())
+	common := []gin.HandlerFunc{
+		middleware.WithIPAccessControl(ipAccessControl),
+		middleware.AccessLog(),
+		middleware.WithEntClient(client),
+		middleware.WithLoggingTracing(server.Config.Trace),
+		middleware.WithMetrics(),
+	}
+	var corsHandler gin.HandlerFunc
 	if server.Config.CORS.Enabled {
 		corsConfig := cors.DefaultConfig()
 		corsConfig.AllowOrigins = server.Config.CORS.AllowedOrigins
@@ -85,8 +84,13 @@ func SetupRoutes(server *Server, handlers Handlers, client *ent.Client, services
 		corsConfig.AllowCredentials = server.Config.CORS.AllowCredentials
 		corsConfig.MaxAge = server.Config.CORS.MaxAge
 
-		corsHandler := cors.New(corsConfig)
-		server.Use(corsHandler)
+		corsHandler = cors.New(corsConfig)
+		common = append(common, corsHandler)
+	}
+	server.Use(common...)
+	inferenceRoot.Use(common...)
+	server.NoRoute(static.Handler())
+	if corsHandler != nil {
 		server.OPTIONS("*any", corsHandler)
 	}
 
@@ -156,9 +160,10 @@ func SetupRoutes(server *Server, handlers Handlers, client *ent.Client, services
 		adminGroup.GET("/oidc/link/:provider", handlers.OIDC.GetLinkAuthorizeURL)
 
 		// Playground API with channel specification support
-		adminGroup.POST(
-			"/playground/chat",
-			middleware.WithTimeout(server.Config.LLMRequestTimeout),
+		inferenceRoot.POST(
+			"/admin/playground/chat",
+			middleware.WithJWTAuth(services.AuthService),
+			middleware.WithProjectID(),
 			middleware.WithSource(request.SourcePlayground),
 			services.inferenceBody(),
 			middleware.WithResponseHeaders(services.RequestService),
@@ -239,7 +244,7 @@ func SetupRoutes(server *Server, handlers Handlers, client *ent.Client, services
 		handlers.SelfUsageGraphql.Graphql.ServeHTTP(c.Writer, c.Request)
 	})
 
-	registerCodexRoutes(server, handlers, services)
+	registerCodexRoutes(server, inferenceRoot, handlers, services)
 	handlers.OpenAI.SetResponsesFileGrants(server.Config.ResponsesFileGrants)
 
 	apiMiddlewares := []gin.HandlerFunc{
@@ -249,6 +254,7 @@ func SetupRoutes(server *Server, handlers Handlers, client *ent.Client, services
 	}
 	apiGroup := server.Group("/", append([]gin.HandlerFunc{
 		middleware.WithTimeout(server.Config.LLMRequestTimeout),
+		middleware.WithInferenceDeadline(),
 	}, apiMiddlewares...)...)
 
 	// 文件通过 multipart.Reader 直接读取，不进入推理正文缓存和追踪。
@@ -276,7 +282,8 @@ func SetupRoutes(server *Server, handlers Handlers, client *ent.Client, services
 	catalog.GET("/v1/models/*model", handlers.OpenAI.RetrieveModel)
 	catalog.GET("/anthropic/v1/models", handlers.Anthropic.ListModels)
 	catalog.GET("/anthropic/v1/models/*model", handlers.Anthropic.RetrieveModel)
-	inferenceGroup := apiGroup.Group("", inference...)
+	inferenceGroup := inferenceRoot.Group("/", apiMiddlewares...)
+	inferenceGroup.Use(inference...)
 	{
 		openaiGroup := inferenceGroup.Group("/v1")
 		openaiGroup.POST("/chat/completions", handlers.OpenAI.ChatCompletion)
@@ -333,7 +340,7 @@ func SetupRoutes(server *Server, handlers Handlers, client *ent.Client, services
 		doubaoGroup.DELETE("/contents/generations/tasks/:id", handlers.Doubao.DeleteTask)
 	}
 
-	registerGeminiRoutes(server, handlers.Gemini, services)
+	registerGeminiRoutes(server, inferenceRoot, handlers.Gemini, services)
 }
 
 func registerBillingReceiptRoutes(server *Server, handlers *api.OpenAIHandlers, services Services) {
@@ -345,17 +352,19 @@ func registerBillingReceiptRoutes(server *Server, handlers *api.OpenAIHandlers, 
 		handlers.GetBillingReceipt)
 }
 
-func registerGeminiRoutes(server *Server, handlers *api.GeminiHandlers, services Services) {
+func registerGeminiRoutes(server *Server, inferenceRoot *gin.RouterGroup, handlers *api.GeminiHandlers, services Services) {
 	handlers = handlers.WithCacheConfig(server.Config.GeminiExplicitCache)
 	for _, prefix := range []string{"/gemini/:gemini-api-version", "/v1beta"} {
-		group := server.Group(prefix,
-			middleware.WithTimeout(server.Config.LLMRequestTimeout),
+		timed := server.Group(prefix, middleware.WithTimeout(server.Config.LLMRequestTimeout))
+		auth := []gin.HandlerFunc{
 			middleware.WithIPBlocklist(services.SystemService),
 			middleware.WithGeminiKeyAuth(services.AuthService),
 			middleware.WithSource(request.SourceAPI),
-		)
-
-		catalog := group.Group("", requestTracking(server, services)...)
+		}
+		// Explicit cache resources keep their independent upload policy.
+		group := timed.Group("", auth...)
+		catalog := group.Group("", middleware.WithInferenceDeadline())
+		catalog.Use(requestTracking(server, services)...)
 		catalog.GET("/models", handlers.ListModels)
 		catalog.GET("/v1/models", handlers.ListDiscoveryModels)
 		// Require a model name so /models/ keeps Gin's redirect to the list.
@@ -367,8 +376,12 @@ func registerGeminiRoutes(server *Server, handlers *api.GeminiHandlers, services
 		group.GET("/cachedContents/:id", handlers.CacheResource)
 		group.PATCH("/cachedContents/:id", handlers.CacheResource)
 		group.DELETE("/cachedContents/:id", handlers.CacheResource)
-		group.Use(requestTracking(server, services)...)
-		group.POST("/models/*action", handlers.GenerateContent)
+
+		inference := inferenceRoot.Group(prefix)
+		inference.Use(auth...)
+		inference.Use(middleware.RequireInferenceScope)
+		inference.Use(requestTracking(server, services)...)
+		inference.POST("/models/*action", handlers.GenerateContent)
 	}
 }
 

@@ -16,6 +16,9 @@ func (a *AttemptClock) ObserveResponsesEvent(event *httpclient.StreamEvent) {
 		return
 	}
 	kind, delta := responsesEventKind(event)
+	if kind == "response.created" {
+		a.created.Store(true)
+	}
 	if a.firstEvent.Load() != nil && !delta {
 		return
 	}
@@ -25,6 +28,8 @@ func (a *AttemptClock) ObserveResponsesEvent(event *httpclient.StreamEvent) {
 		a.firstDelta.CompareAndSwap(nil, observation)
 	}
 }
+
+func (a *AttemptClock) ReceivedResponseCreated() bool { return a.created.Load() }
 
 func (c *RequestClock) WroteResponsesEvent(event *httpclient.StreamEvent) {
 	if c == nil || event == nil {
@@ -80,6 +85,9 @@ func itemHasResponsesContent(item gjson.Result) bool {
 	case "custom_tool_call":
 		return hasStreamText(item.Get("input"))
 	case "message", "reasoning":
+		if item.Get("type").Str == "reasoning" && hasStreamText(item.Get("encrypted_content")) {
+			return true
+		}
 		for _, field := range []string{"content", "summary"} {
 			found := false
 			item.Get(field).ForEach(func(_, part gjson.Result) bool {

@@ -102,6 +102,8 @@ type PersistenceState struct {
 	// terminals, incomplete (token limit or content filtering) counts as channel
 	// success: it must not trigger channel failure counts or auto-disable rules.
 	Perf *biz.PerformanceRecord
+	// A provider terminal may be read before the pipeline accepts the stream.
+	streamHealth streamHealthPhase
 
 	// StreamCompleted tracks a successful generation outcome, not channel health.
 	// A recognized incomplete terminal keeps this false and is persisted as Failed

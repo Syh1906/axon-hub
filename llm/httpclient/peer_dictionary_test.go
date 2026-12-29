@@ -115,6 +115,56 @@ func TestPeerDictionaryRoundTripAndRecovery(t *testing.T) {
 	t.Logf("body bytes, first full %d and next dictionary-coded %d", wires[0], wires[1])
 }
 
+func TestPeerDictionaryUploadBudgetUsesAcknowledgedScope(t *testing.T) {
+	receiver := new(PeerDictionaries)
+	encodings := make(chan string, 2)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		encodings <- r.Header.Get("Content-Encoding")
+		if err := receiver.Receive(r, w.Header(), r.Header.Get("Authorization"), nil); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+	client := NewHttpClientWithClient(&http.Client{Transport: newRecoveringTransport(server.Client().Transport.(*http.Transport))})
+	defer client.CloseIdleConnections()
+	url := server.URL + "/v1/responses"
+	peer := PeerRequest{Dictionaries: new(PeerDictionaries), Endpoints: []string{url}, Scope: "first"}
+	body := append([]byte(`{"input":"`), bytes.Repeat([]byte{'a'}, minZstdRequestBytes)...)
+	r := &Request{
+		Method: http.MethodPost, URL: url, ContentType: "application/json", Headers: http.Header{"Authorization": {"synthetic"}},
+		Body: append(body, '"', '}'), PeerDictionary: &peer, StartDeadline: time.Now().Add(-time.Second),
+	}
+	send := func(want string) {
+		t.Helper()
+		dispatch, allowed := r.PrepareHTTPUpload(t.Context(), client.EstimateUpload)
+		require.True(t, allowed)
+		res, err := client.Do(t.Context(), dispatch)
+		require.NoError(t, err)
+		require.Empty(t, res.Headers.Get(PeerAck))
+		require.Equal(t, want, <-encodings)
+	}
+	send("")
+	peer.Scope = "other"
+	plain := client.EstimateUpload(r)
+	require.Positive(t, plain.NSPerByte)
+	_, allowed := r.PrepareHTTPUpload(t.Context(), client.EstimateUpload)
+	require.False(t, allowed)
+
+	peer.Scope = "first"
+	require.Zero(t, client.EstimateUpload(r).NSPerByte)
+	send(PeerEncoding)
+	r.ZstdEndpoints = []string{url}
+	estimate := client.EstimateUpload(r)
+	require.False(t, estimate.PreferZstd)
+	require.Zero(t, estimate.NSPerByte)
+	send(PeerEncoding)
+
+	r.NoZstdEndpoints = []string{url}
+	require.Equal(t, plain, client.EstimateUpload(r))
+	_, allowed = r.PrepareHTTPUpload(t.Context(), client.EstimateUpload)
+	require.False(t, allowed)
+}
+
 func TestPeerDictionaryAuthScopeAndDigest(t *testing.T) {
 	cache := new(PeerDictionaries)
 	scope := strings.Repeat("a", 64)

@@ -80,6 +80,7 @@ type WebSocketExecutor struct {
 	mu               sync.Mutex
 	pool             map[webSocketPoolKey]*pooledWebSocketConn
 	opening          map[webSocketPoolKey]chan struct{}
+	closing          map[*pooledWebSocketConn]struct{}
 	cleanupScheduled bool
 	cleanupTimer     *time.Timer
 	closed           bool
@@ -88,6 +89,7 @@ type WebSocketExecutor struct {
 	maxPoolSize      int
 	maxRetainedInput int
 	retainedBudget   *shared.ResponsesBudget
+	heartbeatTiming  webSocketHeartbeatTiming
 }
 
 func NewWebSocketExecutor(inner pipeline.Executor) *WebSocketExecutor {
@@ -116,6 +118,10 @@ func NewWebSocketExecutor(inner pipeline.Executor) *WebSocketExecutor {
 		maxPoolSize:      defaultWebSocketMaxPoolSize,
 		maxRetainedInput: defaultWebSocketMaxRetainedIn,
 		retainedBudget:   shared.NewResponsesBudget(64 << 20),
+		heartbeatTiming: webSocketHeartbeatTiming{
+			idle: 30 * time.Second, first: 30 * time.Second, timeout: 10 * time.Second,
+			retry: 5 * time.Second, control: 5 * time.Second,
+		},
 	}
 }
 
@@ -267,7 +273,10 @@ func topLevelWebSocketError(raw []byte, frame webSocketErrorFrame) error {
 		return errors.Join(ErrWebSocketErrorFrame, httpclient.ErrRequestMayHaveExecuted, fmt.Errorf("failed to encode websocket error response: %w", err))
 	}
 	cause := errors.Join(ErrWebSocketErrorFrame, &httpclient.Error{StatusCode: status, Status: http.StatusText(status), Body: body})
-	if ambiguous || frame.hasResponse || frame.hasUsage || frame.peerClosed || status == http.StatusConflict || frame.history && status != http.StatusBadRequest {
+	if frame.peerClosed {
+		return errors.Join(httpclient.ErrRequestMayHaveExecuted, httpclient.ErrWebSocketPeerClosed1011, cause)
+	}
+	if ambiguous || frame.hasResponse || frame.hasUsage || status == http.StatusConflict || frame.history && status != http.StatusBadRequest {
 		return errors.Join(httpclient.ErrRequestMayHaveExecuted, cause)
 	}
 	return cause
@@ -281,6 +290,7 @@ func (e *WebSocketExecutor) DoStream(ctx context.Context, request *httpclient.Re
 		return nil, fmt.Errorf("websocket executor is nil")
 	}
 
+	request.ReportWebSocketProgress(httpclient.TransportWebSocketPreparing, time.Now())
 	wsURL, err := toWebSocketURL(request.URL)
 	if err != nil {
 		return nil, err
@@ -309,7 +319,11 @@ func (e *WebSocketExecutor) DoStream(ctx context.Context, request *httpclient.Re
 	}
 
 	var timing httpclient.WebSocketTimings
-	defer func() { request.TransportTrace.RecordWebSocket(timing) }()
+	defer func() {
+		if timing.FrameBytes == 0 {
+			request.TransportTrace.RecordWebSocket(timing)
+		}
+	}()
 	lease, err := e.acquireAndWrite(ctx, request, wsURL, headers, payload, &timing)
 	if errors.Is(err, shared.ErrResponsesContinuationUnavailable) && errors.Is(err, httpclient.ErrRequestNotSent) && !errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
 		// Both checkout and the lease's generation check run before the business frame is written.
@@ -351,7 +365,6 @@ func (e *WebSocketExecutor) DoStream(ctx context.Context, request *httpclient.Re
 		return nil, err
 	}
 
-	request.TransportTrace.WebSocketFrameWritten()
 	sentDelta := timing.Payload == "delta"
 	stream := &webSocketStream{ctx: ctx, lease: lease, done: make(chan struct{}), sentDelta: sentDelta, onFirstResponseByte: request.OnFirstResponseByte, evidence: webSocketEvidence{policy: request.ResponsesWebSocket}}
 	go func() {
@@ -370,6 +383,12 @@ func (e *WebSocketExecutor) acquireAndWrite(ctx context.Context, request *httpcl
 	lease, err := e.acquirePreparedLease(ctx, request, wsURL, headers, payload, timing)
 	if err == nil {
 		lease.trace = request.TransportTrace
+		lease.deadline, _ = ctx.Deadline()
+		if request.OnHTTPProgress != nil {
+			lease.progress = request.ReportWebSocketProgress
+		}
+		lease.namedStream = request.ResponsesWebSocket != nil && request.ResponsesWebSocket.NamedStream ||
+			len(payload["stream_id"]) != 0 && gjson.ParseBytes(payload["stream_id"]).String() != ""
 		if pc := lease.pooled; pc != nil {
 			if pc.firstHeaders != nil {
 				request.ObserveResponseHeaders(ctx, pc.firstHeaders)
@@ -378,7 +397,7 @@ func (e *WebSocketExecutor) acquireAndWrite(ctx context.Context, request *httpcl
 				request.ObserveResponseHeaders(ctx, http.Header{httpclient.BillingTierAckHeader: {"1"}})
 			}
 		}
-		timing.FrameBytes, err = lease.write(ctx, payload, request.OnReplayUnsafe, timing)
+		_, err = lease.write(ctx, payload, request.OnReplayUnsafe, timing)
 		if err != nil {
 			if errors.Is(err, httpclient.ErrWebSocketMessageTooLarge) && !errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
 				lease.returnSlot(false, false)
@@ -419,7 +438,7 @@ func (e *WebSocketExecutor) Close() error {
 		e.cleanupTimer = nil
 	}
 	e.cleanupScheduled = false
-	idle := make([]*pooledWebSocketConn, 0, len(e.pool))
+	idle := make([]*pooledWebSocketConn, 0, len(e.pool)+len(e.closing))
 	for key, pc := range e.pool {
 		if pc == nil {
 			delete(e.pool, key)
@@ -429,8 +448,12 @@ func (e *WebSocketExecutor) Close() error {
 			idle = append(idle, pc)
 		}
 	}
+	toClose := len(idle)
+	for pc := range e.closing {
+		idle = append(idle, pc)
+	}
 	e.mu.Unlock()
-	return shutdownWebSockets(idle)
+	return shutdownWebSockets(idle, toClose)
 }
 
 type webSocketPoolKey struct {
@@ -473,6 +496,8 @@ type pooledWebSocketConn struct {
 	retired             bool
 	closeReason         string
 	closeTrace          *httpclient.TransportTrace
+	heartbeat           webSocketHeartbeat
+	progressNegotiated  bool
 
 	mu             sync.Mutex
 	closed         bool
@@ -498,6 +523,13 @@ type webSocketLease struct {
 	generation       uint64
 	native           bool
 	frames           chan pooledWebSocketFrame
+	progressMu       sync.Mutex // Order upload and peer progress without holding the pool lock.
+	progress         func(httpclient.TransportPhase, time.Time)
+	namedStream      bool
+	uploaded         bool
+	receivedFrame    bool
+	heartbeatScope   string
+	deadline         time.Time
 }
 
 func (e *WebSocketExecutor) acquirePreparedLease(ctx context.Context, request *httpclient.Request, wsURL string, headers http.Header, payload webSocketCreatePayload, timing *httpclient.WebSocketTimings) (*webSocketLease, error) {
@@ -568,7 +600,7 @@ func (e *WebSocketExecutor) acquirePreparedLease(ctx context.Context, request *h
 			pc := lease.pooled
 			attempt.PeerMessageLimit.Store(pc.peerMessageLimit)
 			pc.mu.Lock()
-			registered := !pc.unusable && !pc.closed && lane.RegisterLease(origin, func(id string) bool {
+			registered := !pc.unusable && !pc.closed && !pc.heartbeat.suspect && lane.RegisterLease(origin, func(id string) bool {
 				return pc.canContinue(id, origin.Generation, time.Now(), e.idleTTL, e.maxLifetime)
 			}, func() { e.evict(pc) })
 			if registered {
@@ -605,9 +637,9 @@ func (e *WebSocketExecutor) acquire(ctx context.Context, request *httpclient.Req
 		if err != nil {
 			return nil, err
 		}
-		used, ok := pc.claimLease(time.Now(), e.maxLifetime, request.TransportTrace)
+		used, ok := pc.claimLease(time.Now(), e.maxLifetime, request)
 		if !ok {
-			e.releasePooled(pc, true, false)
+			e.releasePooled(pc, false, false)
 			continue
 		}
 		return &webSocketLease{conn: pc.conn, owner: e, pooled: pc, reused: used, generation: pc.generation}, nil
@@ -627,11 +659,9 @@ func (e *WebSocketExecutor) checkout(ctx context.Context, request *httpclient.Re
 			e.mu.Unlock()
 			return nil, fmt.Errorf("websocket executor is closed")
 		}
-		if expired := e.cleanupExpiredLocked(time.Now()); len(expired) != 0 {
+		if overflow := e.cleanupExpiredLocked(time.Now()); len(overflow) != 0 {
 			e.mu.Unlock()
-			for _, pc := range expired {
-				pc.terminate()
-			}
+			abortIdleSockets(overflow)
 			continue
 		}
 		var sockets [1 + webSocketParallelSlots]*pooledWebSocketConn
@@ -677,15 +707,10 @@ func (e *WebSocketExecutor) checkout(ctx context.Context, request *httpclient.Re
 				}
 				return nil, err
 			}
-			select {
-			case pc.inFlight <- struct{}{}:
-				if !pc.isClosed() {
-					return pc, nil
-				}
-				e.releasePooled(pc, true, false)
-			default:
+			if pc == nil {
+				continue // A competing dial published its connection first.
 			}
-			continue
+			return pc, nil
 		}
 		e.mu.Unlock()
 
@@ -713,7 +738,7 @@ func (e *WebSocketExecutor) checkout(ctx context.Context, request *httpclient.Re
 			if !selected.isClosed() {
 				return selected, nil
 			}
-			e.releasePooled(selected, true, false)
+			e.releasePooled(selected, false, false)
 		}
 	}
 }
@@ -721,7 +746,7 @@ func (e *WebSocketExecutor) checkout(ctx context.Context, request *httpclient.Re
 func (e *WebSocketExecutor) dialPooled(ctx context.Context, request *httpclient.Request, key webSocketPoolKey, headers http.Header) (*pooledWebSocketConn, error) {
 	now := time.Now()
 
-	if request.TransportTrace != nil {
+	if request.TransportTrace != nil || request.OnHTTPProgress != nil {
 		headers.Set(WebSocketProgressHeader, "1")
 		headers.Set(WebSocketConnectionHeader, "1")
 	}
@@ -744,27 +769,39 @@ func (e *WebSocketExecutor) dialPooled(ctx context.Context, request *httpclient.
 		readerDone:          make(chan struct{}),
 		readerExited:        make(chan struct{}),
 	}
-	if headers.Get(WebSocketProgressHeader) == "1" && handshake.Get(WebSocketProgressHeader) == "1" {
-		conn.SetPongHandler(pc.observeProgress)
-	}
+	pc.progressNegotiated = headers.Get(WebSocketProgressHeader) == "1" && handshake.Get(WebSocketProgressHeader) == "1"
+	conn.SetPongHandler(func(data string) error { return e.observePong(pc, data) })
 	conn.SetCloseHandler(pc.closeHandler(conn.CloseHandler()))
 
 	e.mu.Lock()
-	if e.closed {
+	if err := ctx.Err(); err != nil {
 		e.mu.Unlock()
-		closeWebSocket(conn, request.TransportTrace, "shutdown")
-		return nil, fmt.Errorf("websocket executor is closed")
+		closeWebSocket(conn, request.TransportTrace, "canceled")
+		return nil, err
+	}
+	// A channel refresh retires the pool, not the turn already dialing.
+	// Reserve its slot before publication so Close cannot mistake it for idle.
+	pc.inFlight <- struct{}{}
+	if e.closed {
+		pc.generation = webSocketGeneration.Add(1)
+		pc.budget = e.retainedBudget
+		e.mu.Unlock()
+		go e.readPooledSocket(pc)
+		return pc, nil
 	}
 	var victim *pooledWebSocketConn
 	if existing := e.pool[key]; existing != nil {
-		if !existing.isClosed() {
+		existing.mu.Lock()
+		if !existing.replaceableLocked() {
+			existing.mu.Unlock()
 			e.mu.Unlock()
 			closeWebSocket(conn, request.TransportTrace, "duplicate")
-			return existing, nil
+			return nil, nil
 		}
-		if e.retireLocked(existing, "replaced") {
+		if e.markRetiredLocked(existing, "replaced") {
 			victim = existing
 		}
+		existing.mu.Unlock()
 	}
 	if e.maxPoolSize > 0 && len(e.pool) >= e.maxPoolSize {
 		if key.Slot == 0 {
@@ -782,6 +819,9 @@ func (e *WebSocketExecutor) dialPooled(ctx context.Context, request *httpclient.
 			return nil, errWebSocketPoolFull
 		}
 	}
+	if victim != nil && e.closeIdleAsyncLocked(victim) {
+		victim = nil
+	}
 	e.pool[key] = pc
 	pc.generation = webSocketGeneration.Add(1)
 	pc.budget = e.retainedBudget
@@ -790,7 +830,7 @@ func (e *WebSocketExecutor) dialPooled(ctx context.Context, request *httpclient.
 
 	go e.readPooledSocket(pc)
 	if victim != nil {
-		victim.terminate()
+		victim.terminateBy(time.Time{})
 	}
 	return pc, nil
 }
@@ -819,8 +859,21 @@ func (e *WebSocketExecutor) socketDialer() *websocket.Dialer {
 }
 
 func (e *WebSocketExecutor) dial(ctx context.Context, request *httpclient.Request, wsURL string, headers http.Header) (*websocket.Conn, http.Header, error) {
-	dialer := e.socketDialer()
-
+	// The phase guard cancels its child but cannot give the whole stream a
+	// startup deadline: the stream may legitimately outlive that deadline.
+	parentDeadline, bounded := ctx.Deadline()
+	if limit := request.StartDeadline; !limit.IsZero() && (!bounded || limit.Before(parentDeadline)) {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, limit)
+		defer cancel()
+		defer func() {
+			// The socket's deadline can wake the executor before either timer.
+			// Publish the phase cause before the first error observer runs.
+			if now := time.Now(); !now.Before(limit) {
+				request.ReportWebSocketProgress(httpclient.TransportWebSocketStartExpired, now)
+			}
+		}()
+	}
 	dialCtx := ctx
 	policy := request.ResponsesWebSocket
 	var complete func(httpclient.WebSocketObservation)
@@ -846,7 +899,7 @@ func (e *WebSocketExecutor) dial(ctx context.Context, request *httpclient.Reques
 	var phases webSocketDialPhases
 	dialCtx = phases.trace(dialCtx)
 	started := time.Now()
-	conn, resp, err := dialer.DialContext(dialCtx, wsURL, headers)
+	conn, resp, err := dialWebSocketHandshake(ctx, dialCtx, e.socketDialer(), wsURL, headers)
 	end := time.Now()
 	outcome := httpclient.WebSocketObservation{Stage: "handshake", Reason: "accepted", Handshake: end.Sub(started)}
 	var failure *webSocketHandshakeError
@@ -871,9 +924,15 @@ func (e *WebSocketExecutor) dial(ctx context.Context, request *httpclient.Reques
 		if resp != nil {
 			request.ObserveResponseHeaders(ctx, resp.Header)
 		}
-		if outcome.Reason != "canceled" {
-			reportWebSocketFailure(policy, "handshake", failure)
+		if outcome.Reason == "canceled" {
+			// A socket deadline can fire before the guard's timer goroutine.
+			// Do not start an HTTP fallback after this address lost its budget.
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
+			return nil, nil, context.DeadlineExceeded
 		}
+		reportWebSocketFailure(policy, "handshake", failure)
 		return nil, nil, failure
 	}
 	if policy != nil && policy.Observe != nil {
@@ -1039,7 +1098,7 @@ func (e *WebSocketExecutor) oldestIdleLocked() *pooledWebSocketConn {
 }
 
 func (e *WebSocketExecutor) cleanupExpiredLocked(now time.Time) []*pooledWebSocketConn {
-	var retired []*pooledWebSocketConn
+	var overflow []*pooledWebSocketConn
 	for key, pc := range e.pool {
 		if pc == nil {
 			delete(e.pool, key)
@@ -1050,12 +1109,12 @@ func (e *WebSocketExecutor) cleanupExpiredLocked(now time.Time) []*pooledWebSock
 		}
 		closed, lastUsedAt, expired := pc.poolState(now, e.maxLifetime)
 		if closed || expired || (e.idleTTL > 0 && now.Sub(lastUsedAt) >= e.idleTTL) {
-			if e.retireIdleLocked(pc, "expired") {
-				retired = append(retired, pc)
+			if e.retireIdleLocked(pc, "expired") && !e.closeIdleAsyncLocked(pc) {
+				overflow = append(overflow, pc)
 			}
 		}
 	}
-	return retired
+	return overflow
 }
 
 func (e *WebSocketExecutor) scheduleCleanupLocked(now time.Time) {
@@ -1076,12 +1135,10 @@ func (e *WebSocketExecutor) runScheduledCleanup() {
 		e.mu.Unlock()
 		return
 	}
-	expired := e.cleanupExpiredLocked(now)
+	overflow := e.cleanupExpiredLocked(now)
 	e.scheduleCleanupLocked(now)
 	e.mu.Unlock()
-	for _, pc := range expired {
-		pc.terminate()
-	}
+	abortIdleSockets(overflow)
 }
 
 func (e *WebSocketExecutor) nextCleanupDelayLocked(now time.Time) time.Duration {
@@ -1140,15 +1197,15 @@ func (e *WebSocketExecutor) evict(pc *pooledWebSocketConn) {
 	}
 }
 
-func (pc *pooledWebSocketConn) claimLease(now time.Time, maxLifetime time.Duration, trace *httpclient.TransportTrace) (used, ok bool) {
+func (pc *pooledWebSocketConn) claimLease(now time.Time, maxLifetime time.Duration, request *httpclient.Request) (used, ok bool) {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
-	if pc.unusable || pc.closed || maxLifetime > 0 && now.Sub(pc.createdAt) >= maxLifetime {
+	if pc.unusable || pc.closed || pc.heartbeat.suspect || maxLifetime > 0 && now.Sub(pc.createdAt) >= maxLifetime {
 		return false, false
 	}
 	// A read failure during encoding belongs to the current turn, but
 	// readerLease must remain nil until we actually start the write.
-	pc.closeTrace = trace
+	pc.beginTurnLocked(request)
 	return pc.used, true
 }
 
@@ -1161,14 +1218,12 @@ func (pc *pooledWebSocketConn) poolState(now time.Time, maxLifetime time.Duratio
 func (pc *pooledWebSocketConn) isClosed() bool {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
-	return pc.unusable || pc.closed
+	return pc.replaceableLocked()
 }
 
-func (pc *pooledWebSocketConn) markUsed() {
-	pc.mu.Lock()
-	pc.lastUsedAt = time.Now()
-	pc.used = true
-	pc.mu.Unlock()
+// A suspect active turn still owns its slot until its own probe completes.
+func (pc *pooledWebSocketConn) replaceableLocked() bool {
+	return pc.unusable || pc.closed || pc.heartbeat.suspect && pc.readerLease == nil
 }
 
 // A waiter can claim inFlight without e.mu. Its final eligibility check
@@ -1194,8 +1249,13 @@ func (e *WebSocketExecutor) markRetiredLocked(pc *pooledWebSocketConn, reason st
 		delete(e.pool, pc.key)
 	}
 	pc.retired, pc.unusable, pc.closed = true, true, true
+	pc.heartbeat.stop()
 	pc.closeReason = reason
-	if pc.readErr != nil {
+	if errors.Is(pc.readErr, httpclient.ErrWebSocketHeartbeatTimeout) {
+		pc.closeReason = "heartbeat_timeout"
+	} else if pc.heartbeat.writeFailed {
+		pc.closeReason = "heartbeat_write_error"
+	} else if pc.readErr != nil {
 		pc.closeReason = "read_error"
 	}
 	if pc.lane != nil {
@@ -1237,17 +1297,26 @@ func (l *webSocketLease) returnSlot(evict, used bool) {
 
 func (e *WebSocketExecutor) releasePooled(pc *pooledWebSocketConn, evict, used bool) {
 	e.mu.Lock()
-	retire := false
-	if evict || e.closed || pc.isClosed() {
-		retire = e.retireLocked(pc, "lease_ended")
-	} else if used {
-		pc.markUsed()
-	}
 	pc.mu.Lock()
-	pc.readerLease = nil
-	if !pc.retired {
+	retire := false
+	switch {
+	case evict || pc.unusable || pc.closed:
+		retire = e.markRetiredLocked(pc, "lease_ended")
+	case e.closed:
+		retire = e.markRetiredLocked(pc, "shutdown")
+	default:
+		now := time.Now()
+		if used {
+			pc.lastUsedAt, pc.used = now, true
+		}
+		// A rejected contender never owned the incumbent's suspect timer.
+		if pc.readerLease != nil || pc.heartbeat.timer == nil {
+			pc.heartbeat.stop()
+			e.scheduleHeartbeatLocked(pc, nil, now.Add(e.heartbeatTiming.idle))
+		}
 		pc.closeTrace = nil
 	}
+	pc.readerLease = nil
 	pc.mu.Unlock()
 	// Hand off the slot before Close inspects the pool, or shutdown can miss
 	// a socket in the gap between completing a turn and becoming idle.
@@ -1300,7 +1369,7 @@ func prepareWebSocketPayloadForLease(payload webSocketCreatePayload, lease *webS
 			return "continuation_unavailable", shared.ResponsesRecoveryError()
 		}
 		lease.pooled.mu.Lock()
-		valid := !lease.pooled.unusable && !lease.pooled.closed && lease.pooled.generation == lease.generation && lease.pooled.lastResponseID == explicitID
+		valid := !lease.pooled.unusable && !lease.pooled.closed && !lease.pooled.heartbeat.suspect && lease.pooled.generation == lease.generation && lease.pooled.lastResponseID == explicitID
 		lease.pooled.mu.Unlock()
 		if !valid {
 			return "continuation_unavailable", shared.ResponsesRecoveryError()
@@ -1512,6 +1581,7 @@ type webSocketStream struct {
 	err                 error
 	closed              bool
 	sawEvent            bool
+	receivedEvent       bool
 	sentDelta           bool
 	terminal            bool
 	onFirstResponseByte func(time.Time)
@@ -1522,7 +1592,9 @@ func observeWebSocketClose(policy *httpclient.ResponsesWebSocketPolicy, err erro
 		return
 	}
 	failure := &httpclient.WebSocketFailure{Phase: phase, SeenEvent: phase == "streaming", Reason: "connection_closed"}
-	if closed, ok := errors.AsType[*websocket.CloseError](err); ok {
+	if errors.Is(err, httpclient.ErrWebSocketHeartbeatTimeout) {
+		failure.Reason = "heartbeat_timeout"
+	} else if closed, ok := errors.AsType[*websocket.CloseError](err); ok {
 		failure.CloseCode = closed.Code
 	} else if _, ok := errors.AsType[*webSocketHandshakeError](err); ok {
 		// The handshake status belongs to HTTP, not a WS error frame.
@@ -1575,37 +1647,28 @@ func (s *webSocketStream) Next() bool {
 		if !s.hasSeenEvent() {
 			err = fmt.Errorf("websocket closed before response event: %w", err)
 		}
-		s.mu.Lock()
-		closed := s.closed
-		s.mu.Unlock()
-		if closed {
-			return false
-		}
-		if s.ctx.Err() == nil {
-			observeWebSocketClose(s.evidence.policy, err, s.failurePhase())
-			reportWebSocketFailure(s.evidence.policy, "model", err)
-		}
 		if websocket.IsCloseError(err, websocket.CloseNormalClosure) || strings.Contains(err.Error(), "use of closed network connection") {
-			if ctxErr := s.ctx.Err(); ctxErr != nil {
-				s.setErr(ctxErr)
-			} else {
-				s.setErr(fmt.Errorf("websocket closed before response completed: %w", err))
-			}
-			s.finish(true)
-			return false
+			err = fmt.Errorf("websocket closed before response completed: %w", err)
 		}
-		s.setErr(err)
-		s.finish(true)
+		s.finishWithReadError(true, err)
 		return false
 	}
 
 	typ := streamEventType(msg)
+	if typ != "" && !s.receivedEvent {
+		s.receivedEvent = true
+		at := time.Now()
+		lease.trace.ObserveWebSocketEvent(at)
+		if lease.heartbeatScope != "" && strings.HasPrefix(typ, "response.") {
+			heartbeatScopes.businessFrame(lease.heartbeatScope, at)
+		}
+	}
 	if !s.lease.native && len(s.lease.nextFullInput) > 0 {
 		s.historyOutput.Observe(typ, msg, nil)
 	}
 	var frame webSocketErrorFrame
 	if typ == "error" {
-		frame = inspectWebSocketErrorFrame(msg)
+		frame = s.inspectErrorFrame(msg)
 	}
 	if frame.peerClosed {
 		reportWebSocketFailure(s.evidence.policy, "model", &websocket.CloseError{Code: websocket.CloseInternalServerErr})
@@ -1625,7 +1688,11 @@ func (s *webSocketStream) Next() bool {
 			}
 			policy.ObserveFailure(failure)
 		}
-		if frame.history || frame.peerClosed || frame.status.code == http.StatusConflict {
+		if frame.peerClosed {
+			s.finish(true)
+			return false
+		}
+		if frame.history || frame.status.code == http.StatusConflict {
 			if reason == "continuation_rejected" {
 				s.setErr(errors.Join(ErrWebSocketErrorFrame, shared.RejectedContinuation(frame.status.code)))
 			} else {
@@ -1752,25 +1819,81 @@ func (s *webSocketStream) markTerminal() {
 	s.mu.Unlock()
 }
 
+// Keep validation and publication together: the cancellation goroutine may
+// finish the lease while the model observer is still processing this frame.
+func (s *webSocketStream) inspectErrorFrame(msg []byte) webSocketErrorFrame {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	frame := inspectWebSocketErrorFrame(msg)
+	if frame.peerClosed && !s.closed && !s.terminal {
+		s.err = pipeline.WrapUpstreamError(topLevelWebSocketError(msg, frame))
+	}
+	return frame
+}
+
 func (s *webSocketStream) setErr(err error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.err != nil {
+		return
+	}
 	if ctxErr := s.ctx.Err(); ctxErr != nil && !s.terminal {
 		s.err = fmt.Errorf("%w: %w", httpclient.ErrRequestMayHaveExecuted, ctxErr)
-	} else if !s.closed {
+	} else {
 		if !errors.Is(err, shared.ErrUpstreamContinuationRejected) && !errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
 			err = fmt.Errorf("%w: %w", httpclient.ErrRequestMayHaveExecuted, err)
 		}
 		s.err = err
 	}
-	s.mu.Unlock()
 }
 
 func (s *webSocketStream) finish(evict bool) {
+	s.finishWithReadError(evict, nil)
+}
+
+// Cancellation may race the reader's wakeup. The socket verdict belongs
+// only to its current turn and cannot override an accepted terminal event.
+func (s *webSocketStream) finalReadErrorLocked(readErr error) error {
+	if s.terminal {
+		return nil
+	}
+	if s.lease != nil && s.lease.pooled != nil {
+		pc := s.lease.pooled
+		pc.mu.Lock()
+		if pc.readerLease == s.lease {
+			pc.heartbeat.stop()
+			if errors.Is(pc.readErr, httpclient.ErrWebSocketHeartbeatTimeout) {
+				readErr = pc.readErr
+			} else if closed, ok := pc.readErr.(*websocket.CloseError); ok && closed.Code == websocket.CloseInternalServerErr {
+				readErr = closed
+			}
+		}
+		pc.mu.Unlock()
+	}
+	if readErr == nil || s.ctx.Err() == nil || errors.Is(readErr, httpclient.ErrWebSocketHeartbeatTimeout) {
+		return readErr
+	}
+	if closed, ok := errors.AsType[*websocket.CloseError](readErr); ok && closed.Code == websocket.CloseInternalServerErr {
+		return readErr
+	}
+	// Local cancellation commonly surfaces as a secondary socket error.
+	return nil
+}
+
+// The reader and cancellation path can discover the same fault. Only the
+// winner publishes its verdict and both observations before releasing the lease.
+func (s *webSocketStream) finishWithReadError(evict bool, readErr error) {
 	s.doneOnce.Do(func() {
 		s.mu.Lock()
 		s.closed = true
 		timedOut := false
-		if !s.terminal {
+		readErr = s.finalReadErrorLocked(readErr)
+		if readErr != nil {
+			s.err = readErr
+			if !errors.Is(readErr, httpclient.ErrRequestMayHaveExecuted) {
+				s.err = fmt.Errorf("%w: %w", httpclient.ErrRequestMayHaveExecuted, readErr)
+			}
+		} else if !s.terminal && (s.err == nil || errors.Is(s.err, context.Canceled) || errors.Is(s.err, context.DeadlineExceeded)) {
 			var cause error
 			if ctxErr := s.ctx.Err(); ctxErr != nil {
 				s.err = errors.Join(httpclient.ErrRequestMayHaveExecuted, ctxErr)
@@ -1790,7 +1913,10 @@ func (s *webSocketStream) finish(evict bool) {
 		}
 		lease := s.lease
 		s.mu.Unlock()
-		if policy := s.evidence.policy; timedOut && policy != nil && policy.ObserveFailure != nil {
+		if policy := s.evidence.policy; readErr != nil {
+			observeWebSocketClose(policy, readErr, s.failurePhase())
+			reportWebSocketFailure(policy, "model", readErr)
+		} else if timedOut && policy != nil && policy.ObserveFailure != nil {
 			phase := s.failurePhase()
 			policy.ObserveFailure(&httpclient.WebSocketFailure{Phase: phase, SeenEvent: phase == "streaming", Reason: "response_timeout"})
 		}
@@ -1830,7 +1956,9 @@ func streamEventType(raw []byte) string {
 	var payload struct {
 		Type string `json:"type"`
 	}
-	_ = json.Unmarshal(raw, &payload)
+	if json.Unmarshal(raw, &payload) != nil {
+		return ""
+	}
 	return payload.Type
 }
 

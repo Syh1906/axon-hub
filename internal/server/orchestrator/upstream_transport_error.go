@@ -53,7 +53,8 @@ func IsUpstreamTransportError(err error) bool {
 		return true
 	}
 
-	if errors.Is(err, io.EOF) ||
+	if errors.Is(err, httpclient.ErrWebSocketHeartbeatTimeout) ||
+		errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, llm.ErrStreamIncomplete) ||
 		errors.Is(err, ErrStreamIncomplete) ||
@@ -68,12 +69,18 @@ func IsUpstreamTransportError(err error) bool {
 }
 
 // ClassifyUpstreamTransportError converts a transport-level upstream failure into a
-// *llm.ResponseError with 502 semantics, a stable code and the original cause, so
+// *llm.ResponseError with a stable status, code and original cause, so
 // clients and the request log see a classifiable error instead of a bare
 // "unexpected EOF". Any other error is returned unchanged.
 func ClassifyUpstreamTransportError(err error) error {
 	if !IsUpstreamTransportError(err) {
 		return err
+	}
+
+	if errors.Is(err, httpclient.ErrWebSocketHeartbeatTimeout) {
+		return &llm.ResponseError{StatusCode: http.StatusGatewayTimeout, Cause: err, Detail: llm.ErrorDetail{
+			Code: requestFailureCode(err), Type: "timeout_error", Message: "The upstream WebSocket stopped responding. The request may have executed; do not retry automatically.",
+		}}
 	}
 
 	code := ErrCodeUpstreamStreamInterrupted

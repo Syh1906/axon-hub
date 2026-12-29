@@ -162,24 +162,24 @@ func (s *ChannelService) WebSocketTestChannel(ctx context.Context, channelID int
 
 func (c *Channel) WebSocketProfile() string { return c.wsProfile }
 
-func (s *ChannelService) WebSocketDecision(key WebSocketScope) (reason string, handshakeTimeout time.Duration) {
+func (s *ChannelService) WebSocketDecision(key WebSocketScope, legacy bool) (reason string, handshakeTimeout time.Duration) {
 	s.wsEvidence.mu.Lock()
 	defer s.wsEvidence.mu.Unlock()
-	return s.wsEvidence.entries[key].decision()
+	return s.wsEvidence.entries[key].decision(legacy)
 }
 
 // WebSocketTrafficDecision nominates WS without reserving a dial token: a
 // healthy pooled connection must remain usable while new dials are protected.
-func (s *ChannelService) WebSocketTrafficDecision(key WebSocketScope) (string, time.Duration) {
-	reason, budget := s.WebSocketDecision(key)
+func (s *ChannelService) WebSocketTrafficDecision(key WebSocketScope, legacy bool) (string, time.Duration) {
+	reason, budget := s.WebSocketDecision(key, legacy)
 	if reason == "websocket_unverified" {
 		reason = ""
 	}
 	return reason, budget
 }
 
-func (v wsSample) decision() (reason string, handshakeTimeout time.Duration) {
-	budget := cmp.Or(v.dial.budget, 3*time.Second)
+func (v wsSample) decision(legacy bool) (reason string, handshakeTimeout time.Duration) {
+	budget := v.dial.handshakeBudget(legacy)
 	if v.ExpiresAt == nil || !time.Now().Before(*v.ExpiresAt) {
 		return "websocket_unverified", budget
 	}
@@ -349,15 +349,6 @@ func (s *ChannelService) RecordWebSocketObservation(key WebSocketScope, mappedMo
 	previous := cache.entries[key]
 	previous.observeMappedModel(mappedModel)
 	previous.applyEvidence(evidence, started, executionID)
-	if observation.Reason == "verified" && observation.Handshake > 0 {
-		previous.dial.handshakes[previous.dial.next] = observation.Handshake
-		previous.dial.next = (previous.dial.next + 1) % len(previous.dial.handshakes)
-		previous.dial.countHandshake = min(previous.dial.countHandshake+1, len(previous.dial.handshakes))
-		sorted := previous.dial.handshakes
-		slices.Sort(sorted[:previous.dial.countHandshake])
-		p95 := sorted[(previous.dial.countHandshake*95+99)/100-1]
-		previous.dial.budget = min(5*time.Second, max(2*time.Second, 4*p95))
-	}
 	cache.put(key, previous)
 	return evidence
 }

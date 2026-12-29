@@ -38,6 +38,8 @@ export const CHANNEL_QUERY_FULL_NODE_SELECTION = `
             streamFirstEventTimeoutSeconds
             nonStreamResponseTimeoutSeconds
             responsesTransportMode
+            responsesHeartbeat
+            responsesHandshakeLegacy
             disableSessionReuse
             adaptedCapabilities
             disabledEndpoints
@@ -205,6 +207,8 @@ export const CHANNEL_QUERY_LIST_NODE_BASE_SELECTION = `
             streamFirstEventTimeoutSeconds
             nonStreamResponseTimeoutSeconds
             responsesTransportMode
+            responsesHeartbeat
+            responsesHandshakeLegacy
             disableSessionReuse
             adaptedCapabilities
             disabledEndpoints
@@ -251,6 +255,8 @@ export const CHANNEL_QUERY_PROXY_SELECTION = `
             streamFirstEventTimeoutSeconds
             nonStreamResponseTimeoutSeconds
             responsesTransportMode
+            responsesHeartbeat
+            responsesHandshakeLegacy
             disableSessionReuse
             adaptedCapabilities
             disabledEndpoints

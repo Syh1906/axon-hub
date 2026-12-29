@@ -20,13 +20,19 @@ const (
 )
 
 const (
-	TransportEncoding   TransportPhase = "encoding"
-	TransportStarted    TransportPhase = "started"
-	TransportConnected  TransportPhase = "connected"
-	TransportUploaded   TransportPhase = "uploaded"
-	TransportHeaders    TransportPhase = "headers"
-	TransportFirstByte  TransportPhase = "first_byte"
-	TransportFirstEvent TransportPhase = "first_event"
+	TransportWebSocketPreparing        TransportPhase = "websocket_preparing"
+	TransportWebSocketStartExpired     TransportPhase = "websocket_start_expired"
+	TransportWebSocketReasoningStarted TransportPhase = WebSocketReasoningSignal
+	TransportWebSocketReasoningReset   TransportPhase = WebSocketReasoningReset
+	webSocketFrame                     TransportPhase = "websocket_frame"
+	webSocketEvent                     TransportPhase = "websocket_event"
+	TransportEncoding                  TransportPhase = "encoding"
+	TransportStarted                   TransportPhase = "started"
+	TransportConnected                 TransportPhase = "connected"
+	TransportUploaded                  TransportPhase = "uploaded"
+	TransportHeaders                   TransportPhase = "headers"
+	TransportFirstByte                 TransportPhase = "first_byte"
+	TransportFirstEvent                TransportPhase = "first_event"
 )
 
 // TransportTrace is local to one attempt. net/http invokes some hooks concurrently.
@@ -53,6 +59,8 @@ type TransportTrace struct {
 	rejectProtocol     func()
 	finishProtocol     func(time.Time)
 	webSocket          *WebSocketTimings
+	uploadBudget       *HTTPUploadBudgetTiming
+	timeout            *ResponseTimeoutTiming
 }
 
 // 对端重试时仍在使用同一条连接，收到撤销提示后不能沿用前一次的时间。
@@ -88,6 +96,7 @@ type WebSocketTimings struct {
 	AgeMs            int64                 `json:"age_ms,omitempty"`
 	IdleMs           int64                 `json:"idle_ms,omitempty"`
 	PeerMessageLimit int64                 `json:"peer_message_limit,omitempty"`
+	LastPongAt       *time.Time            `json:"last_pong_at,omitempty"`
 	Dial             *WebSocketDialTiming  `json:"dial,omitempty"`
 	Write            *WebSocketWriteTiming `json:"write,omitempty"`
 	Close            *WebSocketCloseTiming `json:"close,omitempty"`
@@ -102,6 +111,10 @@ func (t *TransportTrace) RecordWebSocket(timings WebSocketTimings) {
 			}
 			if timings.Close == nil {
 				timings.Close = t.webSocket.Close
+			}
+			if pong := t.webSocket.LastPongAt; pong != nil && t.webSocket.Generation == timings.Generation &&
+				(timings.LastPongAt == nil || pong.After(*timings.LastPongAt)) {
+				timings.LastPongAt = pong
 			}
 		}
 		t.webSocket = &timings
@@ -121,28 +134,73 @@ func (t *TransportTrace) FinishProtocolObservation(first time.Time) {
 	}
 }
 
+type ResponseTimeoutTiming struct {
+	Timer       string    `json:"timer"`
+	At          time.Time `json:"at"`
+	RemainingMs *int64    `json:"remaining_ms,omitempty"`
+	// A matching peer log is required to establish which gateway expired first.
+	AwaitingPeer bool `json:"awaiting_peer,omitempty"`
+}
+
+func (t *TransportTrace) RecordResponseTimeout(timer string, deadline time.Time) {
+	if t == nil {
+		return
+	}
+	at := time.Now()
+	if timer == "request_deadline" && !deadline.IsZero() {
+		// Finalization may run after billing and persistence have completed.
+		at = deadline
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.timeout != nil {
+		return
+	}
+	t.timeout = &ResponseTimeoutTiming{Timer: timer, At: at, AwaitingPeer: t.webSocket != nil &&
+		t.webSocket.ConnectionID != "" && t.webSocket.FrameBytes > 0 && t.times[webSocketFrame].IsZero()}
+	if !deadline.IsZero() {
+		t.timeout.RemainingMs = new(max(int64(0), deadline.Sub(at).Milliseconds()))
+	}
+}
+
+func (t *TransportTrace) ObserveWebSocketFrame(at time.Time) {
+	if t != nil {
+		t.record(webSocketFrame, at)
+	}
+}
+
+func (t *TransportTrace) ObserveWebSocketEvent(at time.Time) {
+	if t != nil {
+		t.record(webSocketEvent, at)
+	}
+}
+
 // TransportTimings uses nullable durations: absent evidence is not zero latency.
 type TransportTimings struct {
-	WebSocket          *WebSocketTimings   `json:"websocket,omitempty"`
-	StreamStart        *StreamStartTimings `json:"stream_start,omitempty"`
-	WireBodyBytes      int64               `json:"wire_body_bytes,omitempty"`
-	ZstdEncoded        bool                `json:"zstd_encoded,omitempty"`
-	EncodeMs           int64               `json:"request_encode_ms,omitempty"`
-	HTTPObserved       bool                `json:"http_observed"`
-	ConnectMs          *int64              `json:"connect_ms,omitempty"`
-	UploadMs           *int64              `json:"upload_ms,omitempty"`
-	HeadersWaitMs      *int64              `json:"headers_wait_ms,omitempty"`
-	FirstByteWaitMs    *int64              `json:"first_byte_wait_ms,omitempty"`
-	FirstEventWaitMs   *int64              `json:"first_event_wait_ms,omitempty"`
-	UploadCompleted    bool                `json:"upload_completed"`
-	PoolGeneration     uint64              `json:"pool_generation,omitempty"`
-	ConnectionID       uint64              `json:"connection_id,omitempty"`
-	Protocol           string              `json:"protocol,omitempty"`
-	Reused             *bool               `json:"connection_reused,omitempty"`
-	ConnectionAttempts int                 `json:"connection_attempts,omitempty"`
-	PoolRecovery       string              `json:"pool_recovery,omitempty"`
-	PoolCount          int                 `json:"pool_count,omitempty"`
-	PoolAction         string              `json:"pool_action,omitempty"`
+	UploadBudget             *HTTPUploadBudgetTiming `json:"upload_budget,omitempty"`
+	Timeout                  *ResponseTimeoutTiming  `json:"timeout,omitempty"`
+	FirstFrameWaitMs         *int64                  `json:"first_frame_wait_ms,omitempty"`
+	FirstProtocolEventWaitMs *int64                  `json:"first_protocol_event_wait_ms,omitempty"`
+	WebSocket                *WebSocketTimings       `json:"websocket,omitempty"`
+	StreamStart              *StreamStartTimings     `json:"stream_start,omitempty"`
+	WireBodyBytes            int64                   `json:"wire_body_bytes,omitempty"`
+	ZstdEncoded              bool                    `json:"zstd_encoded,omitempty"`
+	EncodeMs                 int64                   `json:"request_encode_ms,omitempty"`
+	HTTPObserved             bool                    `json:"http_observed"`
+	ConnectMs                *int64                  `json:"connect_ms,omitempty"`
+	UploadMs                 *int64                  `json:"upload_ms,omitempty"`
+	HeadersWaitMs            *int64                  `json:"headers_wait_ms,omitempty"`
+	FirstByteWaitMs          *int64                  `json:"first_byte_wait_ms,omitempty"`
+	FirstEventWaitMs         *int64                  `json:"first_event_wait_ms,omitempty"`
+	UploadCompleted          bool                    `json:"upload_completed"`
+	PoolGeneration           uint64                  `json:"pool_generation,omitempty"`
+	ConnectionID             uint64                  `json:"connection_id,omitempty"`
+	Protocol                 string                  `json:"protocol,omitempty"`
+	Reused                   *bool                   `json:"connection_reused,omitempty"`
+	ConnectionAttempts       int                     `json:"connection_attempts,omitempty"`
+	PoolRecovery             string                  `json:"pool_recovery,omitempty"`
+	PoolCount                int                     `json:"pool_count,omitempty"`
+	PoolAction               string                  `json:"pool_action,omitempty"`
 }
 
 func (t *TransportTrace) beginPoolAttempt(generation uint64, recoverUpload func() (string, func()), verifyUpload func() bool) {
@@ -341,15 +399,27 @@ func (t *TransportTrace) Snapshot() TransportTimings {
 	defer t.mu.Unlock()
 	duration := func(start, end TransportPhase) *int64 {
 		a, b := t.times[start], t.times[end]
-		if a.IsZero() || b.IsZero() || b.Before(a) {
+		if a.IsZero() || b.IsZero() {
+			return nil
+		}
+		if b.Before(a) {
+			// The pooled reader can observe a reply before the writer reports
+			// its final flush. Unlike HTTP early headers this is zero wait.
+			if end == webSocketFrame || end == webSocketEvent {
+				return new(int64)
+			}
 			return nil
 		}
 		return new(b.Sub(a).Milliseconds())
 	}
 	return TransportTimings{
-		WebSocket:     t.webSocket,
-		StreamStart:   t.streamStart.snapshot(),
-		WireBodyBytes: t.wireBytes, ZstdEncoded: t.zstdEncoded, EncodeMs: t.encodeDuration.Milliseconds(),
+		WebSocket:                t.webSocket,
+		UploadBudget:             t.uploadBudget,
+		Timeout:                  t.timeout,
+		FirstFrameWaitMs:         duration(TransportUploaded, webSocketFrame),
+		FirstProtocolEventWaitMs: duration(TransportUploaded, webSocketEvent),
+		StreamStart:              t.streamStart.snapshot(),
+		WireBodyBytes:            t.wireBytes, ZstdEncoded: t.zstdEncoded, EncodeMs: t.encodeDuration.Milliseconds(),
 		HTTPObserved:     !t.times[TransportStarted].IsZero(),
 		ConnectMs:        duration(TransportStarted, TransportConnected),
 		UploadMs:         duration(TransportConnected, TransportUploaded),
@@ -361,6 +431,14 @@ func (t *TransportTrace) Snapshot() TransportTimings {
 		Protocol: t.protocol, Reused: t.reused, ConnectionAttempts: t.connectionAttempts,
 		PoolRecovery: t.poolRecovery,
 		PoolCount:    t.poolCount, PoolAction: t.poolAction,
+	}
+}
+
+// ReportWebSocketProgress notifies nested response guards without fabricating
+// HTTP dispatch or upload evidence. WebSocketFrameWritten owns write evidence.
+func (r *Request) ReportWebSocketProgress(phase TransportPhase, at time.Time) {
+	if r.OnHTTPProgress != nil {
+		r.OnHTTPProgress(phase, at)
 	}
 }
 

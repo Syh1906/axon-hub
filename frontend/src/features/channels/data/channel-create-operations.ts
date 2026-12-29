@@ -37,6 +37,8 @@ export const CREATE_CHANNEL_MUTATION = `
         streamFirstEventTimeoutSeconds
         nonStreamResponseTimeoutSeconds
         responsesTransportMode
+        responsesHeartbeat
+        responsesHandshakeLegacy
         disableSessionReuse
         adaptedCapabilities
         disabledEndpoints
@@ -167,6 +169,8 @@ export const DUPLICATE_CHANNEL_MUTATION = `
         streamFirstEventTimeoutSeconds
         nonStreamResponseTimeoutSeconds
         responsesTransportMode
+        responsesHeartbeat
+        responsesHandshakeLegacy
         disableSessionReuse
         adaptedCapabilities
         disabledEndpoints
@@ -297,6 +301,8 @@ export const BULK_CREATE_CHANNELS_MUTATION = `
         streamFirstEventTimeoutSeconds
         nonStreamResponseTimeoutSeconds
         responsesTransportMode
+        responsesHeartbeat
+        responsesHandshakeLegacy
         disableSessionReuse
         adaptedCapabilities
         disabledEndpoints

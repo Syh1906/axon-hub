@@ -147,25 +147,22 @@ func TestBodyIngressReadTimeoutOverTCP(t *testing.T) {
 	for _, endpoint := range bodyIngressEndpoints() {
 		t.Run(endpoint.name, func(t *testing.T) {
 			router := gin.New()
-			router.Use(func(c *gin.Context) {
-				if err := http.NewResponseController(c.Writer).SetReadDeadline(time.Now().Add(30 * time.Millisecond)); err != nil {
-					t.Errorf("set fixture read deadline: %v", err)
-				}
-				c.Next()
-			})
+			router.Use(middleware.WithTimeout(40*time.Millisecond), middleware.WithInferenceDeadline())
 			payload := biz.NewRequestPayloadService(biz.RequestPayloadConfig{Directory: t.TempDir(), AcceptPeerDictionary: true})
 			router.Use(func(c *gin.Context) {
 				c.Request = c.Request.WithContext(shared.WithSessionScope(c.Request.Context(), "api_key:fixture"))
 				c.Next()
 			}, middleware.WithInferenceBody(payload), middleware.WithThread(tracing.Config{}, nil), middleware.WithTrace(tracing.Config{ExtraTraceBodyFields: []string{"trace_id"}}, nil))
 			router.POST(endpoint.path, endpoint.handler)
-			server := httptest.NewServer(router)
+			server := httptest.NewUnstartedServer(router)
+			server.Config.WriteTimeout = 40 * time.Millisecond
+			server.Start()
 			defer server.Close()
 			conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
 			require.NoError(t, err)
 			defer conn.Close()
 			require.NoError(t, conn.SetDeadline(time.Now().Add(time.Second)))
-			_, err = fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: local\r\nContent-Length: 100\r\n%s: %s\r\nAH-Thread-Id: body-timeout-thread\r\nAH-Trace-Id: body-timeout-trace\r\nConnection: close\r\n\r\n{", endpoint.path, httpclient.PeerOffer, strings.Repeat("a", 64))
+			_, err = fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: local\r\nContent-Length: 100\r\n%s: %s\r\nAH-Thread-Id: body-timeout-thread\r\nAH-Trace-Id: body-timeout-trace\r\n\r\n{", endpoint.path, httpclient.PeerOffer, strings.Repeat("a", 64))
 			require.NoError(t, err)
 			response, err := http.ReadResponse(bufio.NewReader(conn), nil)
 			require.NoError(t, err)
@@ -174,6 +171,60 @@ func TestBodyIngressReadTimeoutOverTCP(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, http.StatusRequestTimeout, response.StatusCode)
 			assertBodyIngressEnvelope(t, endpoint, response.StatusCode, body)
+		})
+	}
+}
+
+func TestBodyIngressDeadlineHTTP2PreservesProtocolEnvelopes(t *testing.T) {
+	for _, endpoint := range bodyIngressEndpoints() {
+		t.Run(endpoint.name, func(t *testing.T) {
+			router := gin.New()
+			payload := biz.NewRequestPayloadService(biz.RequestPayloadConfig{Directory: t.TempDir(), MaxInflightBodyMiB: 1})
+			router.Use(middleware.WithTimeout(40*time.Millisecond), middleware.WithInferenceDeadline(), middleware.WithInferenceBody(payload))
+			router.POST(endpoint.path, endpoint.handler)
+			server := httptest.NewUnstartedServer(router)
+			server.EnableHTTP2 = true
+			server.StartTLS()
+			defer server.Close()
+			reader, writer := io.Pipe()
+			defer reader.Close()
+			defer writer.Close()
+			written := make(chan struct{})
+			go func() {
+				defer close(written)
+				defer func() {
+					if cause := recover(); cause != nil {
+						t.Errorf("HTTP/2 envelope upload panicked: %v", cause)
+					}
+				}()
+				timer := time.NewTimer(100 * time.Millisecond)
+				defer timer.Stop()
+				<-timer.C
+				_, err := io.WriteString(writer, "late")
+				_ = writer.CloseWithError(err)
+			}()
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+endpoint.path, reader)
+			require.NoError(t, err)
+			request.ContentLength = httpclient.LargeBodyThreshold
+			response, err := server.Client().Do(request)
+			require.NoError(t, err)
+			body, err := io.ReadAll(response.Body)
+			response.Body.Close()
+			reader.Close()
+			require.NoError(t, err)
+			require.Equal(t, 2, response.ProtoMajor)
+			require.Equal(t, http.StatusRequestTimeout, response.StatusCode)
+			assertBodyIngressEnvelope(t, endpoint, response.StatusCode, body)
+			select {
+			case <-written:
+			case <-time.After(time.Second):
+				t.Fatal("late upload writer did not terminate")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			lease, err := payload.BodyBudget.Admit(ctx, httpclient.LargeBodyThreshold)
+			require.NoError(t, err, "timed-out HTTP/2 upload leaked body budget")
+			lease.Release()
 		})
 	}
 }

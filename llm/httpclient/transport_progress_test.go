@@ -93,6 +93,20 @@ func TestHTTPTransportTraceIncludesErrorResponse(t *testing.T) {
 	require.Nil(t, got.FirstEventWaitMs, "an HTTP error body is not a model stream event")
 }
 
+func TestTransportTraceEarlyWebSocketFrameAndLateFinalization(t *testing.T) {
+	trace := new(TransportTrace)
+	deadline := time.Now().Add(-5 * time.Second)
+	trace.ObserveWebSocketFrame(deadline.Add(-time.Second))
+	require.Nil(t, trace.Snapshot().FirstFrameWaitMs)
+	trace.record(TransportUploaded, deadline.Add(-time.Millisecond))
+	trace.RecordResponseTimeout("request_deadline", deadline)
+	got := trace.Snapshot()
+	require.Zero(t, *got.FirstFrameWaitMs)
+	require.Nil(t, got.FirstProtocolEventWaitMs)
+	require.Equal(t, deadline, got.Timeout.At)
+	require.Zero(t, *got.Timeout.RemainingMs)
+}
+
 func TestTransportTraceUnknownAndEarlyResponseAreNotZero(t *testing.T) {
 	trace := new(TransportTrace)
 	require.Equal(t, TransportTimings{}, trace.Snapshot())

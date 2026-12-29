@@ -26,8 +26,8 @@ func (a *AttemptClock) ObserveNormalizedOutput(format llm.APIFormat) {
 
 func (a *AttemptClock) recordOutputProgress(event *TimedStreamEvent, emptyTextStart bool) {
 	first := a.semantic.CompareAndSwap(nil, event)
-	if !emptyTextStart {
-		a.protocolOutput.CompareAndSwap(nil, event)
+	if !emptyTextStart && a.protocolOutput.CompareAndSwap(nil, event) && a.OnProtocolOutput != nil {
+		a.OnProtocolOutput()
 	}
 	if first && event.Type == reasoningStarted && a.notifyReasoning != nil {
 		a.notifyReasoning(true)
@@ -48,7 +48,7 @@ func (a *AttemptClock) OutputProgress(live bool) *TimedStreamEvent {
 	return event
 }
 
-// ProtocolFirstOutput skips empty message containers for protocol comparisons.
+// ProtocolFirstOutput skips empty message and reasoning containers.
 // Request logs keep their existing progress event, including empty text starts.
 func (a *AttemptClock) ProtocolFirstOutput() time.Time {
 	if event := a.protocolOutput.Load(); event != nil {
@@ -72,7 +72,7 @@ func (a *AttemptClock) ObserveOutputProgress(format llm.APIFormat, e *httpclient
 			switch item := gjson.GetBytes(e.Data, "item.type").String(); item {
 			case "reasoning", "message", "function_call", "custom_tool_call", "web_search_call", "file_search_call", "computer_call", "code_interpreter_call", "image_generation_call":
 				kind = event + "." + item
-				emptyTextStart = item == "message" && !wholeResponsesContent(event, e.Data)
+				emptyTextStart = (item == "message" || item == "reasoning") && !wholeResponsesContent(event, e.Data)
 			}
 		}
 		if kind == "" && (delta || wholeResponsesContent(event, e.Data)) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -96,7 +97,7 @@ func optimizeRequestTransport(outbound *PersistentOutboundTransformer) pipeline.
 				d.keys[0].config == channel.UpdatedAt.UnixNano() && d.keys[0].work.size == routeSizeBucket(len(request.Body)) {
 				expected = state.routeHistory.expectedAddressStart(d, addresses[outbound.addressIndex].URL)
 			}
-			if (expected > 0 && expected >= remaining) || addressUploadExceedsDeadline(len(request.Body), estimate, remaining) {
+			if (expected > 0 && expected >= remaining) || addressUploadExceedsDeadline(estimate, remaining) {
 				return nil, pipeline.ErrBackupStartBudget
 			}
 		}
@@ -143,18 +144,8 @@ func (s *PersistenceState) observeProtocolWork(clock *contexts.RequestClock, req
 	})
 }
 
-func addressUploadExceedsDeadline(bytes int, estimate httpclient.UploadEstimate, remaining time.Duration) bool {
-	if remaining <= 0 {
-		return true
-	}
-	predicted := float64(bytes) * estimate.NSPerByte
-	if estimate.PreferZstd {
-		if estimate.ZstdSavingsNS <= 0 {
-			return false // No measured compression cost for this route.
-		}
-		predicted -= estimate.ZstdSavingsNS
-	}
-	return predicted > 0 && predicted >= float64(remaining)
+func addressUploadExceedsDeadline(estimate httpclient.UploadEstimate, remaining time.Duration) bool {
+	return remaining <= 0 || estimate.DurationNS > 0 && estimate.DurationNS >= float64(remaining)
 }
 
 type executionTransport struct {
@@ -167,17 +158,24 @@ type executionTransport struct {
 	history                           string
 }
 
-func (t *executionTransport) record(ctx context.Context, failed bool) {
+func (t *executionTransport) record(ctx context.Context, response *httpclient.Response, cause error) {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	largeRequest := t.bytes >= 5<<20 || (t.optimization != nil && t.optimization.InputBytes >= 5<<20)
+	// Detached persistence may outlive the request after a provider failure.
+	// Only a deadline that won the attempt can explain the transport outcome.
+	if errors.Is(cause, context.DeadlineExceeded) && ctx.Err() == context.DeadlineExceeded {
+		deadline, _ := ctx.Deadline()
+		t.trace.RecordResponseTimeout("request_deadline", deadline)
+	}
 	timings := t.trace.Snapshot()
 	slowUpload := timings.UploadMs != nil && *timings.UploadMs >= 2000
 	poolChanged := timings.PoolAction != "" && timings.PoolAction != "http1_preferred"
 	ws := timings.WebSocket
+	failed := cause != nil || response != nil && response.StatusCode >= 400
 	info := failed || largeRequest || slowUpload || timings.PoolRecovery != "" || poolChanged
 	if ws != nil && !info {
 		info = ws.CheckoutMs >= 2000 || ws.Write != nil && ws.Write.DurationUs >= 2_000_000 ||

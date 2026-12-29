@@ -1,5 +1,11 @@
 # Fork 维护台账
 
+## Responses WS 阶段超时、探活与推理入口期限（未发布）
+
+- [上传与响应计时](zh/guides/load-balance.md#大请求的上传与响应计时)：同步上游时用[嵌套计时测试](../llm/pipeline/websocket_phase_timeout_test.go)和[双站测试](../internal/server/api/responses_two_gateways_timeout_test.go)核对 WS 写完才计首事件、协商进度不延长硬期限、已发请求不重放。排队过期只拒绝本轮，归属失效时按派发状态保留执行风险。
+- [上游连接](zh/guides/codex-integration.md#客户端-ws-与渠道-ws)：核对[探活](../llm/transformer/openai/responses/websocket_heartbeat_network_test.go)的精确回显与旧轮隔离、[礼貌关闭](../llm/transformer/openai/responses/websocket_graceful_network_test.go)的总期限和[各健康策略](../internal/server/orchestrator/responses_health_websocket_test.go)的物理连接去重。渠道探活默认关闭，握手预算可按渠道切回旧值。
+- [推理入口](../internal/server/middleware/inference_deadline_test.go)：核对读体超时仍能返回协议错误、下一请求不继承读期限。升级不需要数据库迁移，不会自动修改代理或站点超时。
+
 ## 跨协议模型目录（未发布）
 
 - [Issue #11](https://github.com/Syh1906/axon-hub/issues/11)：同步上游时用[目录测试](../internal/server/api/billing_receipt_and_catalog_test.go)核对[跨协议模型目录](zh/api-reference/openai-api.md#跨协议模型目录)默认返回仅支持 Messages 或 Gemini 的模型已声明的输入类型和推理能力。混合路由只返回各渠道映射后都能传递的推理档位，普通 OpenAI 列表仍只看 Chat Completions 和 Responses。

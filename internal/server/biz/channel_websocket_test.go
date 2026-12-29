@@ -24,22 +24,22 @@ func TestWebSocketEvidenceScopeExpiryAndLateResult(t *testing.T) {
 	at := time.Now()
 	s.RecordWebSocketObservation(key, "alias", "https://example.invalid/v1/responses?secret=hidden", "safe", "traffic", at, 1, httpclient.WebSocketObservation{Stage: "model", Reason: "verified", Handshake: 900 * time.Millisecond})
 	for _, other := range []WebSocketScope{{9, "changed", "model", "endpoint", "account"}, {9, "config", "other", "endpoint", "account"}, {9, "config", "model", "other", "account"}, {9, "config", "model", "endpoint", "other"}} {
-		reason, budget := s.WebSocketDecision(other)
+		reason, budget := s.WebSocketDecision(other, false)
 		require.Equal(t, "websocket_unverified", reason)
-		require.Equal(t, 3*time.Second, budget)
+		require.Equal(t, 8*time.Second, budget)
 	}
 	s.RecordWebSocketObservation(key, "alias", "", "", "traffic", at.Add(-time.Second), 2, httpclient.WebSocketObservation{Stage: "handshake", Reason: "upgrade_rejected"})
-	reason, budget := s.WebSocketDecision(key)
+	reason, budget := s.WebSocketDecision(key, false)
 	require.Empty(t, reason)
-	require.Equal(t, 3600*time.Millisecond, budget)
+	require.Equal(t, 8*time.Second, budget)
 	cached := s.wsEvidence.entries[key]
 	require.Equal(t, "example.invalid/v1/responses", cached.Endpoint)
 	past := at.Add(-time.Second)
 	cached.ExpiresAt = &past
 	s.wsEvidence.entries[key] = cached
-	reason, budget = s.WebSocketDecision(key)
+	reason, budget = s.WebSocketDecision(key, false)
 	require.Equal(t, "websocket_unverified", reason)
-	require.Equal(t, 3600*time.Millisecond, budget)
+	require.Equal(t, 8*time.Second, budget)
 }
 
 func TestWebSocketTransientObservationsPreserveProtocolOnly(t *testing.T) {
@@ -62,7 +62,7 @@ func TestWebSocketTransientObservationsPreserveProtocolOnly(t *testing.T) {
 				if initial != "" {
 					require.Equal(t, before, s.wsEvidence.entries[key].ChannelWebSocketEvidence)
 				} else {
-					reason, _ := s.WebSocketDecision(key)
+					reason, _ := s.WebSocketDecision(key, false)
 					require.Equal(t, "websocket_unverified", reason)
 				}
 				require.Zero(t, s.wsEvidence.entries[key].dial.count, "Observe must not count physical dials")
@@ -277,7 +277,7 @@ func TestWebSocketHandshakeOnlyDisplayDoesNotVerifyRouting(t *testing.T) {
 	at := time.Now()
 	s.RecordWebSocketObservation(key, "m", "", "", "probe", at, 1, httpclient.WebSocketObservation{Stage: "model", Reason: "empty_output"})
 	require.Equal(t, "handshake_only", s.LatestWebSocketEvidence(ch, "m").State)
-	reason, _ := s.WebSocketDecision(key)
+	reason, _ := s.WebSocketDecision(key, false)
 	require.Equal(t, "websocket_unverified", reason)
 	sample := s.wsEvidence.entries[key]
 	past := at.Add(-time.Second)

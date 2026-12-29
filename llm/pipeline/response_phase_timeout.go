@@ -12,22 +12,25 @@ import (
 
 var ErrRequestUploadTimeout = errors.New("upstream request upload timeout")
 
-// responsePhaseGuard keeps native HTTP upload and response budgets separate.
-// Executors without HTTP progress retain their previous response timeout behavior.
+// responsePhaseGuard separates transport preparation from the response budget.
+// Executors without progress callbacks retain the initial response timer.
 // Every phase still inherits the caller's overall deadline and cancellation.
 type responsePhaseGuard struct {
-	mu              sync.Mutex
-	parent          context.Context
-	request         *httpclient.Request
-	cancel          context.CancelCauseFunc
-	timer           *time.Timer
-	generation      uint64
-	done            bool
-	failure         error
-	phase           httpclient.TransportPhase
-	responseTimeout time.Duration
-	uploadTimeout   time.Duration
-	responseCause   error
+	mu                 sync.Mutex
+	parent             context.Context
+	request            *httpclient.Request
+	cancel             context.CancelCauseFunc
+	timer              *time.Timer
+	generation         uint64
+	done               bool
+	failure            error
+	phase              httpclient.TransportPhase
+	responseTimeout    time.Duration
+	uploadTimeout      time.Duration
+	responseCause      error
+	wsUploaded         bool
+	firstEventDeadline time.Time
+	reasoning          bool
 }
 
 func newResponsePhaseGuard(ctx context.Context, request *httpclient.Request, responseTimeout, uploadTimeout time.Duration, cause error) (context.Context, *responsePhaseGuard) {
@@ -43,7 +46,7 @@ func newResponsePhaseGuard(ctx context.Context, request *httpclient.Request, res
 	g.arm(responseTimeout, cause)
 	previous := request.OnHTTPProgress
 	request.OnHTTPProgress = func(phase httpclient.TransportPhase, at time.Time) {
-		g.progress(phase)
+		g.progress(phase, at)
 		if previous != nil {
 			previous(phase, at)
 		}
@@ -56,10 +59,18 @@ func (g *responsePhaseGuard) arm(timeout time.Duration, cause error) {
 	if g.timer != nil {
 		g.timer.Stop()
 	}
+	timer := "first_event"
+	switch cause {
+	case ErrRequestUploadTimeout:
+		timer = "upload"
+	case ErrNonStreamResponseTimeout:
+		timer = "non_stream"
+	}
 	if limit := g.request.StartDeadline; !limit.IsZero() {
 		remaining := max(time.Nanosecond, time.Until(limit))
 		if timeout <= 0 || remaining < timeout {
 			timeout = remaining
+			timer = "start_deadline"
 		}
 	}
 	if timeout <= 0 {
@@ -72,27 +83,76 @@ func (g *responsePhaseGuard) arm(timeout time.Duration, cause error) {
 			g.mu.Unlock()
 			return
 		}
-		g.failure, g.done = cause, true
+		failure := g.expireLocked(cause, timer)
 		g.mu.Unlock()
 		if cause == ErrRequestUploadTimeout {
 			g.request.RecoverHTTPUpload()
 		}
-		g.cancel(cause)
+		g.cancel(failure)
 	})
 }
 
-func (g *responsePhaseGuard) progress(phase httpclient.TransportPhase) {
+// The first error observer can persist the cancellation cause before the
+// pipeline sees the socket error. Include replay evidence at that boundary.
+func (g *responsePhaseGuard) expireLocked(cause error, timer string) error {
+	deadline, _ := g.parent.Deadline()
+	g.request.TransportTrace.RecordResponseTimeout(timer, deadline)
+	if g.wsUploaded {
+		cause = afterUnsafeDispatch(cause)
+	}
+	g.failure, g.done = cause, true
+	return cause
+}
+
+func (g *responsePhaseGuard) progress(phase httpclient.TransportPhase, at time.Time) {
+	var expired error
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	defer func() {
+		g.mu.Unlock()
+		if expired != nil {
+			g.cancel(expired)
+		}
+	}()
 	if g.done {
 		return
 	}
 	switch phase {
+	case httpclient.TransportWebSocketPreparing:
+		g.phase = phase
+		g.arm(0, g.responseCause)
+	case httpclient.TransportWebSocketStartExpired:
+		if g.parent.Err() == nil {
+			expired = g.expireLocked(g.responseCause, "start_deadline")
+		}
+	case httpclient.TransportWebSocketReasoningStarted:
+		if g.firstEventDeadline.IsZero() || g.reasoning || !at.Before(g.firstEventDeadline) {
+			return
+		}
+		if _, bounded := g.parent.Deadline(); !bounded && g.request.StartDeadline.IsZero() {
+			return
+		}
+		g.reasoning = true
+		g.arm(0, g.responseCause)
+	case httpclient.TransportWebSocketReasoningReset:
+		if !g.reasoning || g.parent.Err() != nil {
+			return
+		}
+		g.reasoning = false
+		if remaining := time.Until(g.firstEventDeadline); remaining > 0 {
+			g.arm(remaining, g.responseCause)
+		} else {
+			// A reset cannot give an expired attempt one more event while
+			// waiting for a zero-duration timer to be scheduled.
+			if g.timer != nil {
+				g.timer.Stop()
+			}
+			expired = g.expireLocked(g.responseCause, "first_event")
+		}
 	case httpclient.TransportEncoding:
 		// Local optional encoding still inherits the total request deadline.
 		// Socket upload and response deadlines start with the next network phase.
 		g.phase = phase
-		g.arm(0, nil)
+		g.arm(0, ErrRequestUploadTimeout)
 	case httpclient.TransportStarted:
 		if g.phase == httpclient.TransportStarted {
 			return
@@ -103,6 +163,16 @@ func (g *responsePhaseGuard) progress(phase httpclient.TransportPhase) {
 		g.phase = phase
 		g.arm(g.uploadTimeout, ErrRequestUploadTimeout)
 	case httpclient.TransportUploaded, httpclient.TransportHeaders:
+		if g.phase == httpclient.TransportWebSocketPreparing && phase == httpclient.TransportUploaded {
+			g.phase, g.wsUploaded = phase, true
+			wait := g.responseTimeout
+			if wait > 0 && g.responseCause == ErrStreamFirstEventTimeout {
+				g.firstEventDeadline = at.Add(wait)
+				wait = max(time.Nanosecond, time.Until(g.firstEventDeadline))
+			}
+			g.arm(wait, g.responseCause)
+			return
+		}
 		if g.phase != httpclient.TransportStarted {
 			return
 		}
@@ -177,8 +247,19 @@ func requestTimeoutCause(ctx context.Context, err error) error {
 
 // The first persistence callback runs before the deferred dispatch guard.
 func responseTimeoutError(cause, err error) error {
-	if errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
+	// A published socket verdict wins over the timer that woke the reader.
+	// Keep the replay barrier even if another layer also claimed "not sent".
+	if httpclient.IsWebSocketTransportVerdict(err) {
+		return afterUnsafeDispatch(err)
+	}
+	if errors.Is(err, httpclient.ErrRequestMayHaveExecuted) || errors.Is(cause, httpclient.ErrRequestMayHaveExecuted) {
 		return afterUnsafeDispatch(cause)
+	}
+	if httpclient.IsLocalWebSocketRejection(err) {
+		return err
+	}
+	if errors.Is(err, httpclient.ErrRequestNotSent) {
+		return errors.Join(httpclient.ErrRequestNotSent, cause)
 	}
 	return cause
 }

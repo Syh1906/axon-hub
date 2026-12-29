@@ -261,7 +261,7 @@ func nextLlmStreamEvent(
 		if !firstEventGuard.acceptFirstEvent() {
 			llmStream.Close()
 
-			return false, firstEventGuard.timeoutError()
+			return false, responseTimeoutError(firstEventGuard.timeoutError(), llmStream.Err())
 		}
 
 		return true, nil
@@ -271,13 +271,18 @@ func nextLlmStreamEvent(
 	if firstEventGuard.timedOut() {
 		llmStream.Close()
 
-		return false, firstEventGuard.timeoutError()
+		return false, responseTimeoutError(firstEventGuard.timeoutError(), llmStream.Err())
 	}
 
 	if ctx.Err() != nil {
 		firstEventGuard.cancelStream()
 		llmStream.Close()
 
+		// Auto-aggregation has an outer response timer and no inner first-event
+		// timer. Its cancellation must not erase an already published failure.
+		if err := llmStream.Err(); httpclient.IsWebSocketTransportVerdict(err) {
+			return false, afterUnsafeDispatch(err)
+		}
 		return false, ctx.Err()
 	}
 
@@ -441,7 +446,7 @@ func (p *pipeline) stream(
 		return nil, WrapUpstreamError(err)
 	}
 
-	firstEventRecorded := false
+	firstEventRecorded := preReadLlm
 	llmStream = preserveStreamCapabilities(llmStream, streams.MapErr(llmStream, func(resp *llm.Response) (*llm.Response, error) {
 		if !firstEventRecorded {
 			request.ReportHTTPProgress(httpclient.TransportFirstEvent, time.Now())

@@ -7,23 +7,26 @@ import (
 	"github.com/looplj/axonhub/internal/server/middleware"
 )
 
-func registerCodexRoutes(server *Server, handlers Handlers, services Services) {
+func registerCodexRoutes(server *Server, inferenceRoot *gin.RouterGroup, handlers Handlers, services Services) {
 	common := []gin.HandlerFunc{
 		middleware.WithIPBlocklist(services.SystemService),
 		handlers.CodexCompatibility.Enabled,
 		middleware.WithStrictAPIKeyConfig(services.AuthService, nil),
 		middleware.WithSource(request.SourceAPI),
 	}
-	group := server.Group("/codex", common...)
-	timedTracking := append([]gin.HandlerFunc{middleware.WithTimeout(server.Config.LLMRequestTimeout)}, requestTracking(server, services)...)
-	account := group.Group("", timedTracking...)
+	timed := server.Group("/codex", middleware.WithTimeout(server.Config.LLMRequestTimeout), middleware.WithInferenceDeadline())
+	timed.Use(common...)
+	account := timed.Group("", requestTracking(server, services)...)
 	account.GET("/v1/user-auth-credential/whoami", handlers.CodexCompatibility.Whoami)
 	account.GET("/api/codex/accounts/check", handlers.CodexCompatibility.AccountsCheck)
-	group.Use(middleware.RequireInferenceScope)
-	httpGroup := group.Group("", timedTracking...)
+	httpGroup := inferenceRoot.Group("/codex", common...)
+	httpGroup.Use(middleware.RequireInferenceScope)
+	httpGroup.Use(requestTracking(server, services)...)
 	httpGroup.POST("/images/generations", handlers.OpenAI.CreateImage)
 	httpGroup.POST("/images/edits", handlers.OpenAI.CreateImageEdit)
 	httpGroup.POST("/responses", handlers.OpenAI.CreateResponse)
-	websocketGroup := group.Group("", requestTracking(server, services)...)
+	websocketGroup := server.Group("/codex", common...)
+	websocketGroup.Use(middleware.RequireInferenceScope)
+	websocketGroup.Use(requestTracking(server, services)...)
 	websocketGroup.GET("/responses", handlers.OpenAI.CreateResponseWebSocket(server.Config.LLMRequestTimeout))
 }

@@ -130,6 +130,8 @@ func isUpstreamTimeoutError(err error) bool {
 
 func requestFailureCode(err error) string {
 	switch {
+	case errors.Is(err, httpclient.ErrWebSocketHeartbeatTimeout):
+		return "upstream_websocket_heartbeat_timeout"
 	case errors.Is(err, pipeline.ErrRequestUploadTimeout):
 		return "upstream_upload_timeout"
 	case isRequestSizeLimitError(err):
@@ -191,6 +193,9 @@ func classifyRequestFailure(ctx context.Context, err error) error {
 		}
 		copy.Cause = err
 		return &copy
+	}
+	if errors.Is(err, httpclient.ErrWebSocketHeartbeatTimeout) {
+		return ClassifyUpstreamTransportError(err)
 	}
 	if errors.Is(err, pipeline.ErrRequestUploadTimeout) {
 		return &llm.ResponseError{StatusCode: http.StatusGatewayTimeout, Cause: err, Detail: llm.ErrorDetail{

@@ -2,13 +2,15 @@ package orchestrator
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/tidwall/gjson"
 
@@ -229,7 +231,15 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 	credential := biz.SafeWebSocketCredential(sel.KeyRemark, sel.KeyHint)
 	service := p.state.ChannelService
 	policy := &httpclient.ResponsesWebSocketPolicy{Probe: probe != nil}
+	turn, _ := contexts.GetResponsesWebSocketTurn(ctx)
+	policy.NamedStream = turn.StreamIDHash != ""
+	legacyHandshake := ch.Settings != nil && ch.Settings.ResponsesHandshakeLegacy != nil && *ch.Settings.ResponsesHandshakeLegacy
 	if ch.Settings != nil {
+		policy.HeartbeatMode = string(ch.Settings.ResponsesHeartbeat)
+		if policy.HeartbeatMode != "" && policy.HeartbeatMode != "off" {
+			digest := sha256.Sum256([]byte(strconv.Itoa(key.ChannelID) + "\x00" + key.EndpointRef + "\x00" + key.CredentialRef))
+			policy.HeartbeatScope = hex.EncodeToString(digest[:])
+		}
 		policy.HTTPDisabled = (mode == objects.ResponsesTransportWSOnly && !background) || slices.Contains(ch.Settings.DisabledEndpoints, string(llm.APIFormatOpenAIResponse))
 	}
 	raw.ResponsesWebSocket = policy
@@ -244,14 +254,7 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 	storeEvidence := sel.ObserveWebSocket()
 	policy.ObserveFailure = sel.ObserveWebSocketFailure()
 	mappedModel := p.GetCurrentModelID()
-	var handshake time.Duration
 	policy.Observe = func(observation httpclient.WebSocketObservation) {
-		if observation.Handshake > 0 {
-			handshake = observation.Handshake
-		}
-		if observation.Reason == "verified" {
-			observation.Handshake = handshake
-		}
 		result := service.RecordWebSocketObservation(key, mappedModel, endpoint, credential, source, started, executionID, observation)
 		storeEvidence(&result)
 		if probe != nil {
@@ -259,17 +262,17 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 		}
 	}
 	if probe != nil {
-		_, policy.HandshakeTimeout = service.WebSocketDecision(key)
+		_, policy.HandshakeTimeout = service.WebSocketDecision(key, legacyHandshake)
 		return nil
 	}
 	policy.BeginDial = func(dialCtx context.Context) (func(httpclient.WebSocketObservation), error) {
-		return service.BeginWebSocketDial(dialCtx, key)
+		return service.BeginWebSocketDial(dialCtx, key, !legacyHandshake && policy.HandshakeTimeout > 0)
 	}
 	c := p.state.ResponsesContinuation
 	if c != nil && c.recoveryOrigin != nil {
 		policy.SkipPrefixMatch = true
 		policy.VerifiedHTTP, policy.NativeOnly = httpClient, true
-		_, policy.HandshakeTimeout = service.WebSocketDecision(key)
+		_, policy.HandshakeTimeout = service.WebSocketDecision(key, legacyHandshake)
 		return p.configureRestoredFallback(raw, *c.recoveryOrigin)
 	}
 	// Proactive expansion starts an independent request, not a retry
@@ -278,14 +281,14 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 	if httpClient {
 		switch mode {
 		case objects.ResponsesTransportPreferWS:
-			policy.HTTPReason, policy.HandshakeTimeout = service.WebSocketTrafficDecision(key)
+			policy.HTTPReason, policy.HandshakeTimeout = service.WebSocketTrafficDecision(key, legacyHandshake)
 		case objects.ResponsesTransportWSOnly:
-			_, policy.HandshakeTimeout = service.WebSocketDecision(key)
+			_, policy.HandshakeTimeout = service.WebSocketDecision(key, legacyHandshake)
 		default:
 			if scope, ok := shared.GetSessionScope(ctx); !ok || strings.TrimSpace(scope) == "" {
 				policy.HTTPReason = "websocket_unverified"
 			} else {
-				policy.HTTPReason, policy.HandshakeTimeout = service.WebSocketDecision(key)
+				policy.HTTPReason, policy.HandshakeTimeout = service.WebSocketDecision(key, legacyHandshake)
 			}
 		}
 		if background {
@@ -321,7 +324,7 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 			// whether it can send the delta or needs the lane's complete copy.
 			policy.NativeOnly = true
 			policy.RestoreBeforeWrite = p.restoreWebSocketContinuation
-			_, policy.HandshakeTimeout = service.WebSocketDecision(key)
+			_, policy.HandshakeTimeout = service.WebSocketDecision(key, legacyHandshake)
 			return nil
 		}
 	}
@@ -372,12 +375,12 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 		if attempt := shared.GetResponsesAttempt(ctx); attempt != nil && originMatches(c.owner.Origin, attempt.Origin()) &&
 			c.owner.Origin.Generation != 0 && c.owner.Origin.Generation == attempt.Origin().Generation && c.lane.CanContinue(*c.owner) {
 			policy.HTTPReason = ""
-			_, policy.HandshakeTimeout = service.WebSocketDecision(key)
+			_, policy.HandshakeTimeout = service.WebSocketDecision(key, legacyHandshake)
 			return nil
 		}
 	}
 	if !httpClient && mode != objects.ResponsesTransportWSOnly {
-		policy.HTTPReason, policy.HandshakeTimeout = service.WebSocketTrafficDecision(key)
+		policy.HTTPReason, policy.HandshakeTimeout = service.WebSocketTrafficDecision(key, legacyHandshake)
 	}
 	return nil
 }

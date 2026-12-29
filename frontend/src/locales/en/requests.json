@@ -283,6 +283,7 @@
   "requests.diagnostics.ws.reasons.handshake_failed": "Handshake failed before the request was sent",
   "requests.diagnostics.ws.reasons.transport_failure": "Upstream WS transport failed",
   "requests.diagnostics.ws.reasons.response_timeout": "Upstream response timed out; execution outcome unknown",
+  "requests.diagnostics.ws.reasons.heartbeat_timeout": "Upstream WebSocket stopped answering heartbeat probes; execution outcome unknown",
   "requests.diagnostics.ws.reasons.other_error": "Upstream returned an error frame",
   "requests.diagnostics.ws.reasons.prior_event": "Earlier events prevent replay",
   "requests.diagnostics.ws.reasons.execution_evidence": "Response or usage field prevents replay",

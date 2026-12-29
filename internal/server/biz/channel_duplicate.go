@@ -34,6 +34,8 @@ func (svc *ChannelService) DuplicateChannel(ctx context.Context, sourceID int, i
 			settings = *input.Settings
 		} else if source.Settings != nil {
 			settings.ResponsesTransportMode = source.Settings.ResponsesTransportMode
+			settings.ResponsesHeartbeat = source.Settings.ResponsesHeartbeat
+			settings.ResponsesHandshakeLegacy = source.Settings.ResponsesHandshakeLegacy
 			settings.ResponsesServiceTierOverride = source.Settings.ResponsesServiceTierOverride
 			settings.ResponsesTierSupport = source.Settings.ResponsesTierSupport
 		}

@@ -323,7 +323,7 @@ func recordRejectedHistory(execution *ent.RequestExecution) {
 
 func (ts *OutboundPersistentStream) finalizeClose() error {
 	ctx := ts.ctx
-	defer func() { ts.transport.record(ctx, ts.terminalState != streamTerminalCompleted) }()
+	defer func() { ts.transport.record(ctx, nil, ts.outcome.finalDecision().cause) }()
 
 	log.Debug(ctx, "Closing persistent stream", log.Int("chunk_count", ts.count), log.Bool("execution_completed", ts.terminalState == streamTerminalCompleted))
 
@@ -559,9 +559,9 @@ func (ts *OutboundPersistentStream) persistExecutionFailure(ctx context.Context,
 	if ts.requestExec == nil {
 		return
 	}
-	if requestWasInterrupted(ts.ctx) {
-		rawErr = biz.ErrRequestInterrupted
-	}
+	// The first failure wins. Persistence already has a detached deadline,
+	// so classify against the actual attempt, not the database write.
+	rawErr = classifyRequestFailure(ts.ctx, rawErr)
 
 	err := persistRequestExecutionFailure(ctx, ts.RequestService, ts.requestExec, rawErr, ts.executionMetrics(), nil, ts.upstreamModelID, ts.responseHeaders(), ts.responseChunks...)
 	if err != nil {

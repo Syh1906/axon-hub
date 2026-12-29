@@ -89,20 +89,26 @@ func (c *requestEncodingCache) shouldEncode(a *encodingAttempt) bool {
 		return false
 	}
 	bucket := encodingBucket(a.size)
-	cost := e.costs[bucket]
-	if cost.cpuPerByte > 0 && a.start.Sub(cost.plainAt) < time.Minute && cost.savedFraction*cost.plainPerByte > cost.cpuPerByte {
-		return true
+	encode, trial := e.costs[bucket].shouldEncode(a.start)
+	if trial {
+		// Only the actual request reserves the trial, never a budget estimate.
+		e.costs[bucket].nextTrial = a.start.Add(time.Minute)
+		c.entries[a.key] = e
 	}
-	if cost.cpuPerByte > 0 && a.start.Sub(cost.plainAt) >= time.Minute {
-		return false // refresh the uncompressed baseline with one real request
+	return encode
+}
+
+func (cost encodingCost) shouldEncode(now time.Time) (encode, trial bool) {
+	if cost.cpuPerByte > 0 {
+		if now.Sub(cost.plainAt) >= time.Minute {
+			return false, false // Refresh the uncompressed baseline with one real request.
+		}
+		if cost.savedFraction*cost.plainPerByte > cost.cpuPerByte {
+			return true, false
+		}
 	}
-	if a.start.Before(cost.nextTrial) {
-		return false
-	}
-	// Permit one bounded trial in this size range using the actual request.
-	e.costs[bucket].nextTrial = a.start.Add(time.Minute)
-	c.entries[a.key] = e
-	return true
+	trial = !now.Before(cost.nextTrial)
+	return trial, trial
 }
 
 func (c *requestEncodingCache) observe(a *encodingAttempt, response *http.Response, trace *TransportTrace) {
@@ -127,7 +133,10 @@ func (c *requestEncodingCache) observe(a *encodingAttempt, response *http.Respon
 	if trace != nil && a.size >= minZstdRequestBytes {
 		trace.mu.Lock()
 		start, end := trace.times[TransportConnected], trace.times[TransportUploaded]
-		if !start.IsZero() && end.After(start) {
+		// WroteRequest can also follow a final response to Expect headers
+		// alone. The planned Content-Length is not a sample in that case.
+		remaining := trace.expectRemaining.Load()
+		if !start.IsZero() && end.After(start) && (remaining == nil || remaining.Load() == 0) {
 			duration, wire = end.Sub(start), trace.wireBytes
 		}
 		trace.mu.Unlock()

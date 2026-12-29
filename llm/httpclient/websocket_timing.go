@@ -1,5 +1,7 @@
 package httpclient
 
+import "time"
+
 // Durations are microseconds so loopback handshakes and TCP aborts remain visible.
 type WebSocketDialTiming struct {
 	DNSUs       *int64 `json:"dns_us,omitempty"`
@@ -16,6 +18,7 @@ type WebSocketCloseTiming struct {
 	Reason     string `json:"reason"`
 	DurationUs int64  `json:"duration_us"`
 	RawClose   bool   `json:"raw_close"`
+	Graceful   bool   `json:"graceful,omitempty"`
 }
 
 type WebSocketWriteTiming struct {
@@ -65,6 +68,25 @@ func (t *TransportTrace) RecordWebSocketClose(closeTime WebSocketCloseTiming) {
 		ws = *t.webSocket
 	}
 	ws.Close = &closeTime
+	t.webSocket = &ws
+	t.mu.Unlock()
+}
+
+func (t *TransportTrace) RecordWebSocketPong(at time.Time, generation uint64) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	var ws WebSocketTimings
+	if t.webSocket != nil {
+		ws = *t.webSocket
+	}
+	if ws.Generation != 0 && ws.Generation != generation {
+		t.mu.Unlock()
+		return
+	}
+	ws.Generation = generation
+	ws.LastPongAt = &at
 	t.webSocket = &ws
 	t.mu.Unlock()
 }

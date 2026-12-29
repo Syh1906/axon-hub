@@ -19,6 +19,14 @@ import (
 
 const errorMatchBodyLimit = 8 * 1024
 
+type streamHealthPhase uint8
+
+const (
+	noHealthStream streamHealthPhase = iota
+	pendingHealthStream
+	acceptedHealthStream
+)
+
 // withPerformanceRecording creates a unified middleware that handles all performance tracking.
 // It initializes metrics, tracks first token in streams, and records final metrics.
 func withPerformanceRecording(outbound *PersistentOutboundTransformer) pipeline.Middleware {
@@ -85,6 +93,7 @@ func (m *performanceRecording) OnOutboundRawRequest(ctx context.Context, request
 	}
 
 	m.outbound.state.Perf = &perf
+	m.outbound.state.streamHealth = noHealthStream
 	request.OnFirstResponseByte = perf.MarkFirstByte
 
 	log.Debug(ctx, "Started performance tracking",
@@ -118,8 +127,10 @@ func (m *performanceRecording) OnOutboundLlmResponse(ctx context.Context, respon
 			}
 		}
 
+		// Video analysis can advance to another paid round without invoking
+		// the final response middleware. Each round still owns its sample.
 		m.outbound.state.Perf.MarkSuccess()
-		if currentWSProbe(ctx) == nil {
+		if m.outbound.state.video != nil && currentWSProbe(ctx) == nil {
 			m.outbound.state.ChannelService.AsyncRecordPerformance(ctx, m.outbound.state.Perf)
 		}
 	}
@@ -127,16 +138,50 @@ func (m *performanceRecording) OnOutboundLlmResponse(ctx context.Context, respon
 	return response, nil
 }
 
+func (m *performanceRecording) OnInboundRawResponse(ctx context.Context, response *httpclient.Response) (*httpclient.Response, error) {
+	state := m.outbound.state
+	if state.streamHealth == pendingHealthStream {
+		// Auto-aggregation validates the final body before closing its stream.
+		state.streamHealth = acceptedHealthStream
+	} else if state.streamHealth == noHealthStream && state.Perf != nil && state.Perf.Success && currentWSProbe(ctx) == nil {
+		if state.video == nil {
+			state.ChannelService.AsyncRecordPerformance(ctx, state.Perf)
+		}
+		state.ChannelService.WebSocketRouteSuccess(routeModelKey(state, state.Perf.ChannelID))
+	}
+	return response, nil
+}
+
+func (m *performanceRecording) OnInboundRawStream(_ context.Context, stream streams.Stream[*httpclient.StreamEvent]) (streams.Stream[*httpclient.StreamEvent], error) {
+	state := m.outbound.state
+	if state.Perf != nil && state.Perf.Stream {
+		state.streamHealth = acceptedHealthStream
+	}
+	return stream, nil
+}
+
 func (m *performanceRecording) OnOutboundRawStream(ctx context.Context, stream streams.Stream[*httpclient.StreamEvent]) (streams.Stream[*httpclient.StreamEvent], error) {
 	return stream, nil
 }
 
 func (m *performanceRecording) OnOutboundLlmStream(ctx context.Context, stream streams.Stream[*llm.Response]) (streams.Stream[*llm.Response], error) {
+	m.outbound.state.streamHealth = pendingHealthStream
 	return &recordPerformanceStream{
 		stream: stream,
 		state:  m.outbound.state,
 		onClose: func() {
-			enqueueCompletedPerformance(ctx, m.outbound.state)
+			state := m.outbound.state
+			if state.Perf != nil && !state.Perf.Success && currentWSProbe(ctx) == nil {
+				err := stream.Err()
+				if err == nil {
+					err = state.StreamTerminalError
+				}
+				if fault := routeFault(ctx, state, err); fault.generation != 0 {
+					recordWebSocketPerformance(ctx, state, fault, err)
+					return
+				}
+			}
+			enqueueCompletedPerformance(ctx, state)
 		},
 	}, nil
 }
@@ -151,6 +196,11 @@ func (m *performanceRecording) OnOutboundRawError(ctx context.Context, err error
 	}
 
 	perf := m.outbound.state.Perf
+	fault := routeFault(ctx, m.outbound.state, err)
+	if fault.generation != 0 {
+		recordWebSocketPerformance(ctx, m.outbound.state, fault, err)
+		return
+	}
 	if errors.Is(err, context.Canceled) {
 		perf.MarkCanceled()
 	} else {
@@ -160,6 +210,17 @@ func (m *performanceRecording) OnOutboundRawError(ctx context.Context, err error
 
 	if currentWSProbe(ctx) == nil {
 		m.outbound.state.ChannelService.AsyncRecordPerformance(ctx, perf)
+	}
+}
+
+func recordWebSocketPerformance(ctx context.Context, state *PersistenceState, fault webSocketRouteFault, err error) {
+	// Finish the attempt even when its fault is discounted. Otherwise the
+	// credential-rule compensation path treats it as an unrecorded failure.
+	if !state.Perf.RequestCompleted {
+		state.Perf.MarkFailedWithMessage(ExtractErrorCode(err), extractErrorMessageForMatching(err))
+	}
+	if fault.outcome(state.ChannelService, biz.WebSocketHealthPerformance) == biz.HealthGateOutcomeFailure {
+		state.ChannelService.AsyncRecordPerformance(ctx, state.Perf)
 	}
 }
 
@@ -275,6 +336,15 @@ func enqueueCompletedPerformance(ctx context.Context, state *PersistenceState) {
 		return
 	}
 
+	// Pre-read closes the chain before reporting ErrEmptyResponse. In that
+	// interval a completed provider envelope is not yet a successful sample.
+	if state.streamHealth == pendingHealthStream {
+		return
+	}
+	if state.Perf.Success && state.StreamTerminalError == nil &&
+		(state.StreamCompleted || state.OutboundStreamTerminal == streamTerminalCompleted) {
+		state.ChannelService.WebSocketRouteSuccess(routeModelKey(state, state.Perf.ChannelID))
+	}
 	state.ChannelService.AsyncRecordPerformance(ctx, state.Perf)
 }
 

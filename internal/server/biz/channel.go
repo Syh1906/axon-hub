@@ -175,6 +175,7 @@ func (svc *ChannelService) Stop() {
 type ChannelService struct {
 	*AbstractService
 	wsEvidence wsEvidenceCache
+	wsHealth   webSocketRouteHealth
 
 	SystemService   *SystemService
 	WebhookNotifier *WebhookNotifier
@@ -656,6 +657,9 @@ func (svc *ChannelService) createChannel(ctx context.Context, input ent.CreateCh
 			return nil, err
 		}
 		if err := input.Settings.ResponsesTransportMode.Validate(); err != nil {
+			return nil, err
+		}
+		if err := input.Settings.ResponsesHeartbeat.Validate(); err != nil {
 			return nil, err
 		}
 		if err := input.Settings.ResponsesServiceTierOverride.Validate(); err != nil {

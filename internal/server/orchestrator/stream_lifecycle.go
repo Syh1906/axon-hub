@@ -54,6 +54,8 @@ type streamLifecycle struct {
 	controlWinner   atomic.Pointer[streamLifecycle]
 	progressClock   *contexts.AttemptClock
 	progressStart   time.Time
+	outputWatch     *firstOutputWatch
+	writing         atomic.Bool
 
 	acknowledged bool
 	deliveryErr  error
@@ -222,6 +224,7 @@ func (s *streamLifecycle) closeAttempt() {
 	attempt := s.attempt
 	s.attempt = nil
 	s.progressClock = nil
+	s.outputWatch.stop()
 	s.mu.Unlock()
 	if attempt != nil {
 		_ = attempt.Close()
@@ -275,6 +278,8 @@ func (s *streamLifecycle) Deliver(ctx context.Context, write func() (bool, error
 			return err
 		}
 	}
+	s.writing.Store(true)
+	defer s.writing.Store(false)
 	terminal, err := write()
 	if err == nil {
 		contexts.GetRequestClock(ctx).Wrote(terminal)
@@ -307,6 +312,7 @@ func (s *streamLifecycle) Close() {
 		return
 	}
 	s.closed = true
+	s.outputWatch.stop()
 	s.controlFinished.Store(true)
 	if s.unregister != nil {
 		s.unregister()

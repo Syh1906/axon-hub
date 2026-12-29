@@ -29,7 +29,7 @@ func TestChannelResponseTimeouts(t *testing.T) {
 	require.Zero(t, first)
 	require.Equal(t, 3*time.Second, full, "channel limits do not depend on retries")
 	first, full = channelResponseTimeouts(policy, nil)
-	require.Zero(t, first)
+	require.Equal(t, 20*time.Second, first)
 	require.Zero(t, full)
 }
 

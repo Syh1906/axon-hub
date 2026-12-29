@@ -79,6 +79,20 @@ test('渠道请求设置的读写返回都包含模式覆写', () => {
     (selections.match(/\bresponsesServiceTierOverride\b/g) ?? []).length);
 });
 
+test('旧弹窗修改渠道超时不会撤销服务端热回滚，允许显式更新策略', () => {
+  const current = { responsesHeartbeat: 'enforce', responsesHandshakeLegacy: true };
+  const merged = mergeChannelSettingsForUpdate(current, { streamFirstEventTimeoutSeconds: 0 });
+  assert.equal('responsesHeartbeat' in merged, false);
+  assert.equal('responsesHandshakeLegacy' in merged, false);
+  assert.equal(merged.streamFirstEventTimeoutSeconds, 0);
+  const copy = mergeChannelSettingsForUpdate(undefined, current);
+  assert.equal(copy.responsesHeartbeat, 'enforce');
+  assert.equal(copy.responsesHandshakeLegacy, true);
+  const reset = mergeChannelSettingsForUpdate(merged, { responsesHeartbeat: 'off', responsesHandshakeLegacy: false });
+  assert.equal(reset.responsesHeartbeat, 'off');
+  assert.equal(reset.responsesHandshakeLegacy, false);
+});
+
 test('清空超时和保存其他设置保留模式，恢复默认保留通用覆盖规则', () => {
   const rules = [{ op: 'set', path: 'service_tier', value: 'ultrafast' }];
   const existing = { responsesTransportMode: 'WS_ONLY', responsesServiceTierOverride: 'FAST', bodyOverrideOperations: rules, streamFirstEventTimeoutSeconds: 120 };

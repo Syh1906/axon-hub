@@ -87,7 +87,7 @@ func (srv *Server) Run() error {
 		Addr:         addr,
 		Handler:      srv.Engine,
 		ReadTimeout:  srv.Config.ReadTimeout,
-		WriteTimeout: max(srv.Config.RequestTimeout, srv.Config.LLMRequestTimeout, srv.Config.ChannelTestTimeout),
+		WriteTimeout: responseWriteTimeout(srv.Config),
 	}
 	srv.addr = addr
 
@@ -101,6 +101,14 @@ func (srv *Server) Run() error {
 	}
 
 	return nil
+}
+
+func responseWriteTimeout(config Config) time.Duration {
+	timeout := max(config.RequestTimeout, config.LLMRequestTimeout, config.ChannelTestTimeout)
+	if timeout <= 0 {
+		return 0
+	}
+	return timeout + middleware.InferenceDeliveryWindow
 }
 
 // Shutdown cancels upgraded connections immediately: a single-instance

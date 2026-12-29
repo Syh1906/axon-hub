@@ -4,12 +4,19 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 // ResponsesWebSocketPolicy separates a deliberate model probe from live traffic.
 // HTTPURL is the saved HTTP endpoint after address selection.
 type ResponsesWebSocketPolicy struct {
 	Probe bool
+	// NamedStream survives removal of the downstream stream_id. Reasoning
+	// control messages carry no stream identifier.
+	NamedStream    bool
+	HeartbeatMode  string
+	HeartbeatScope string
 	// SkipPrefixMatch keeps a recovered full input independent of any pooled turn.
 	SkipPrefixMatch bool
 	// VerifiedHTTP permits an HTTP generation to use a verified pooled WS.
@@ -34,15 +41,27 @@ type ResponsesWebSocketPolicy struct {
 }
 
 var (
-	ErrWebSocketDialProtected   = errors.New("new WebSocket connections temporarily suspended")
-	ErrWebSocketMessageTooLarge = errors.New("response.create exceeds peer message limit")
+	ErrWebSocketHeartbeatTimeout = errors.New("upstream WebSocket heartbeat timed out")
+	ErrWebSocketPeerClosed1011   = errors.New("upstream gateway reported WebSocket close 1011")
+	ErrWebSocketDialProtected    = errors.New("new WebSocket connections temporarily suspended")
+	ErrWebSocketMessageTooLarge  = errors.New("response.create exceeds peer message limit")
 )
 
-// IsLocalWebSocketRejection identifies the two pre-write admission failures.
+// IsWebSocketTransportVerdict excludes ordinary 502s: only the frame reader
+// can attest a relayed 1011 when a timeout races the reply.
+func IsWebSocketTransportVerdict(err error) bool {
+	if errors.Is(err, ErrWebSocketHeartbeatTimeout) || errors.Is(err, ErrWebSocketPeerClosed1011) {
+		return true
+	}
+	closed, ok := errors.AsType[*websocket.CloseError](err)
+	return ok && closed.Code == websocket.CloseInternalServerErr
+}
+
+// IsLocalWebSocketRejection includes the final Responses HTTP fallback budget check.
 // A possibly executed request must never inherit their recovery exemptions.
 func IsLocalWebSocketRejection(err error) bool {
 	return !errors.Is(err, ErrRequestMayHaveExecuted) && errors.Is(err, ErrRequestNotSent) &&
-		(errors.Is(err, ErrWebSocketDialProtected) || errors.Is(err, ErrWebSocketMessageTooLarge))
+		(errors.Is(err, ErrWebSocketDialProtected) || errors.Is(err, ErrWebSocketMessageTooLarge) || errors.Is(err, ErrHTTPUploadBudget))
 }
 
 const ErrCodeUpstreamWebSocketClosed1011 = "upstream_websocket_closed_1011"

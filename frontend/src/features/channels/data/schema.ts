@@ -490,6 +490,8 @@ export const channelSettingsSchema = z.object({
   streamFirstEventTimeoutSeconds: z.number().int().nonnegative().optional().nullable(),
   nonStreamResponseTimeoutSeconds: z.number().int().nonnegative().optional().nullable(),
   responsesTransportMode: responsesTransportModeSchema.optional(),
+  responsesHeartbeat: z.enum(['off', 'observe', 'enforce']).optional(),
+  responsesHandshakeLegacy: z.boolean().nullish(),
   disableSessionReuse: z.boolean().optional(),
   adaptedCapabilities: z.array(z.string()).nullish(),
   disabledEndpoints: z.array(z.string()).nullish(),

@@ -178,6 +178,58 @@ func TestWebSocketLimitAfterRestoreAndUnpooled(t *testing.T) {
 	}
 }
 
+func TestWebSocketHandshakeInterruptedAfterUpgradeRequest(t *testing.T) {
+	for _, mode := range []string{"address", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var upgrades, posts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !websocket.IsWebSocketUpgrade(r) {
+					posts.Add(1)
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				}
+				upgrades.Add(1)
+				if mode == "cancel" {
+					cancel()
+				}
+				<-r.Context().Done()
+			}))
+			defer server.Close()
+			var result httpclient.WebSocketObservation
+			policy := &httpclient.ResponsesWebSocketPolicy{
+				VerifiedHTTP: true, HandshakeTimeout: 3 * time.Second,
+				BeginDial: func(context.Context) (func(httpclient.WebSocketObservation), error) {
+					return func(o httpclient.WebSocketObservation) { result = o }, nil
+				},
+			}
+			r := &httpclient.Request{URL: server.URL, Method: http.MethodPost, Body: []byte(`{"input":"test"}`), ResponsesWebSocket: policy}
+			var addressExpired bool
+			r.OnHTTPProgress = func(phase httpclient.TransportPhase, _ time.Time) {
+				if phase == httpclient.TransportWebSocketStartExpired {
+					addressExpired = true
+				}
+			}
+			start := time.Now()
+			if mode == "address" {
+				r.StartDeadline = start.Add(150 * time.Millisecond)
+			}
+			client := httpclient.NewHttpClientWithClient(server.Client())
+			ws := NewWebSocketExecutor(client)
+			defer ws.Close()
+			_, err := NewTransportExecutor(client, ws, false).DoStream(ctx, r)
+			require.Less(t, time.Since(start), time.Second)
+			require.ErrorIs(t, err, httpclient.ErrRequestNotSent)
+			require.NotErrorIs(t, err, httpclient.ErrRequestMayHaveExecuted)
+			require.Equal(t, "canceled", result.Reason)
+			require.Equal(t, mode == "address", addressExpired)
+			require.EqualValues(t, 1, upgrades.Load())
+			require.Zero(t, posts.Load())
+		})
+	}
+}
+
 func TestWebSocketDialFailurePhase(t *testing.T) {
 	for _, kind := range []string{"tls", "timeout", "upgrade_rejected"} {
 		t.Run(kind, func(t *testing.T) {
@@ -276,6 +328,7 @@ func TestWebSocketUpgradeAndRelayedErrorsAreDifferentEvidence(t *testing.T) {
 			}
 			if tc.frame != "" {
 				require.NotErrorIs(t, err, httpclient.ErrRequestNotSent)
+				require.Equal(t, tc.name == "relay_1011", errors.Is(err, httpclient.ErrWebSocketPeerClosed1011))
 			}
 		})
 	}

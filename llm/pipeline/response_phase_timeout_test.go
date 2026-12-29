@@ -155,6 +155,7 @@ func TestResponsePhaseTimeoutDuringStreamDispatch(t *testing.T) {
 			for _, failure := range []error{observed[0], err} {
 				require.ErrorIs(t, failure, ErrStreamFirstEventTimeout)
 				require.Equal(t, mode != "unsent", errors.Is(failure, httpclient.ErrRequestMayHaveExecuted))
+				require.Equal(t, mode == "unsent", errors.Is(failure, httpclient.ErrRequestNotSent))
 			}
 			if mode == "opened stream" {
 				require.True(t, source.closed)

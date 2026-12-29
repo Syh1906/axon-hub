@@ -12,6 +12,7 @@ import (
 
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/llm"
+	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
 )
 
@@ -198,7 +199,7 @@ func tgClassify(ctx context.Context, err error) tgVerdict {
 	if code >= 400 {
 		return tgNeutral
 	}
-	if errors.Is(err, pipeline.ErrNonStreamResponseTimeout) || errors.Is(err, pipeline.ErrStreamFirstEventTimeout) ||
+	if errors.Is(err, httpclient.ErrWebSocketHeartbeatTimeout) || errors.Is(err, pipeline.ErrNonStreamResponseTimeout) || errors.Is(err, pipeline.ErrStreamFirstEventTimeout) ||
 		errors.Is(err, pipeline.ErrRequestUploadTimeout) || errors.Is(err, context.DeadlineExceeded) ||
 		isRetryableTransportError(err) {
 		return tgFailure

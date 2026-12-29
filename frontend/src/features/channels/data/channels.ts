@@ -54,6 +54,8 @@ const CHANNEL_FIELDS_FRAGMENT = `
         streamFirstEventTimeoutSeconds
         nonStreamResponseTimeoutSeconds
         responsesTransportMode
+        responsesHeartbeat
+        responsesHandshakeLegacy
         disableSessionReuse
         adaptedCapabilities
         disabledEndpoints
@@ -346,6 +348,8 @@ const BULK_IMPORT_CHANNELS_MUTATION = `
           streamFirstEventTimeoutSeconds
           nonStreamResponseTimeoutSeconds
           responsesTransportMode
+          responsesHeartbeat
+          responsesHandshakeLegacy
           disableSessionReuse
           adaptedCapabilities
           disabledEndpoints
@@ -613,6 +617,8 @@ const BULK_UPDATE_CHANNEL_ORDERING_MUTATION = `
           streamFirstEventTimeoutSeconds
           nonStreamResponseTimeoutSeconds
           responsesTransportMode
+          responsesHeartbeat
+          responsesHandshakeLegacy
           disableSessionReuse
           adaptedCapabilities
           disabledEndpoints

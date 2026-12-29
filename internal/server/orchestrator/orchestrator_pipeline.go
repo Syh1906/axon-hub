@@ -31,16 +31,13 @@ func (processor *ChatCompletionOrchestrator) requestPipeline(state *PersistenceS
 		if retryPolicy.EmptyResponseDetection {
 			pipelineOpts = append(pipelineOpts, pipeline.WithEmptyResponseDetection())
 		}
-
-		pipelineOpts = append(pipelineOpts, pipeline.WithResponseTimeouts(
-			time.Duration(retryPolicy.StreamFirstEventTimeoutSeconds)*time.Second,
-			time.Duration(retryPolicy.NonStreamResponseTimeoutSeconds)*time.Second,
-		))
 	} else {
 		// Retries are switched off globally: a channel-level override must not
 		// turn same-channel retries back on.
 		pipelineOpts = append(pipelineOpts, pipeline.WithRetriesDisabled())
 	}
+
+	pipelineOpts = append(pipelineOpts, pipeline.WithResponseTimeouts(channelResponseTimeouts(retryPolicy, nil)))
 
 	var middlewares []pipeline.Middleware
 

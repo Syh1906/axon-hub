@@ -333,6 +333,8 @@ models:
     fields:
       modelPriceMultiplier:
         fieldName: ModelPriceMultiplier
+  ResponsesHeartbeatMode:
+    model: github.com/looplj/axonhub/internal/objects.ResponsesHeartbeatMode
   ResponsesTransportMode:
     model: github.com/looplj/axonhub/internal/objects.ResponsesTransportMode
   ResponsesServiceTierOverride:

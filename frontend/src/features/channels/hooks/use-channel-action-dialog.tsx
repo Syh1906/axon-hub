@@ -1270,6 +1270,8 @@ export function useChannelActionDialog({ currentRow, duplicateFromRow, open, onO
         };
 
         const nextSettings = mergeChannelSettingsForUpdate(settingsForSubmit, {
+          responsesHeartbeat: settingsForSubmit?.responsesHeartbeat,
+          responsesHandshakeLegacy: settingsForSubmit?.responsesHandshakeLegacy,
           ...draftProbeEdits.settings,
           proxy: proxyConfig,
           passThroughUserAgent,

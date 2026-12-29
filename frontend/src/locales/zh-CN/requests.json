@@ -283,6 +283,7 @@
   "requests.diagnostics.ws.reasons.handshake_failed": "握手失败，尚未发送业务请求",
   "requests.diagnostics.ws.reasons.transport_failure": "上游 WS 传输失败",
   "requests.diagnostics.ws.reasons.response_timeout": "等待上游响应超时，执行结果未知",
+  "requests.diagnostics.ws.reasons.heartbeat_timeout": "上游 WebSocket 未回应心跳探测，执行结果未知",
   "requests.diagnostics.ws.reasons.other_error": "上游返回错误帧",
   "requests.diagnostics.ws.reasons.prior_event": "报错前已收到事件，不能重发",
   "requests.diagnostics.ws.reasons.execution_evidence": "错误帧带响应或用量字段，不能重发",

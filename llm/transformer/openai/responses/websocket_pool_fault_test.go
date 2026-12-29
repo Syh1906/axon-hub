@@ -160,8 +160,9 @@ func newPoolFaultServer(tb testing.TB, drain bool) *poolFaultServer {
 
 type poolFaultObservedConn struct {
 	net.Conn
-	pending atomic.Int32
-	bytes   atomic.Int64
+	pending   atomic.Int32
+	bytes     atomic.Int64
+	writeGate atomic.Pointer[chan struct{}]
 }
 
 func (c *poolFaultObservedConn) NetConn() net.Conn { return c.Conn }
@@ -173,9 +174,21 @@ func (c *poolFaultUnwrapConn) Unwrap() net.Conn { return c.Conn }
 func (c *poolFaultObservedConn) Write(p []byte) (int, error) {
 	c.pending.Add(1)
 	defer c.pending.Add(-1)
+	if gate := c.writeGate.Load(); gate != nil {
+		<-*gate
+	}
 	n, err := c.Conn.Write(p)
 	c.bytes.Add(int64(n))
 	return n, err
+}
+
+// TCP may admit one small control frame even after a large write timed out.
+// Hold the actual Gorilla write lock until the competing writer has run;
+// the socket itself still produces the deadline error.
+func (c *poolFaultObservedConn) holdWrite() func() {
+	gate := make(chan struct{})
+	c.writeGate.Store(&gate)
+	return sync.OnceFunc(func() { c.writeGate.Store(nil); close(gate) })
 }
 
 type poolFaultClient struct {
@@ -617,6 +630,7 @@ func TestResponsesWebSocketPoolFaultTLSFastClose(t *testing.T) {
 					require.NoError(t, poolFaultSaturate(poolFaultReceive(t, client.raws)))
 					if mode == "shutdown-dial" {
 						executor.closed = true
+						cancel()
 					}
 				}()
 				started := time.Now()
@@ -624,11 +638,15 @@ func TestResponsesWebSocketPoolFaultTLSFastClose(t *testing.T) {
 				require.Less(t, time.Since(started), 50*time.Millisecond, "discarding a new TLS socket must use fault fast-close")
 				if mode == "duplicate" {
 					require.NoError(t, result.err)
-					require.Same(t, pc, result.value)
+					require.Nil(t, result.value)
+					require.Same(t, pc, executor.pool[key])
+					require.Len(t, pc.inFlight, 1)
 				} else {
 					require.Error(t, result.err)
 					if mode == "pool-full" {
 						require.ErrorIs(t, result.err, errWebSocketPoolFull)
+					} else {
+						require.ErrorIs(t, result.err, context.Canceled)
 					}
 				}
 			})

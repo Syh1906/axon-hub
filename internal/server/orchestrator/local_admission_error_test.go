@@ -29,6 +29,7 @@ func localAdmissionCases() map[string]error {
 	return map[string]error{
 		"disabled endpoint":    &llm.ResponseError{StatusCode: 422, Detail: llm.ErrorDetail{Code: "no_compatible_endpoint"}, Cause: httpclient.ErrRequestNotSent},
 		"websocket protection": &llm.ResponseError{StatusCode: http.StatusServiceUnavailable, Detail: llm.ErrorDetail{Code: "websocket_dial_protected"}, Cause: errors.Join(httpclient.ErrRequestNotSent, httpclient.ErrWebSocketDialProtected)},
+		"http upload budget":   &llm.ResponseError{StatusCode: http.StatusServiceUnavailable, Detail: llm.ErrorDetail{Code: "http_upload_budget"}, Cause: errors.Join(httpclient.ErrRequestNotSent, httpclient.ErrHTTPUploadBudget)},
 		"websocket size limit": &llm.ResponseError{StatusCode: http.StatusRequestEntityTooLarge, Detail: llm.ErrorDetail{Code: "websocket_message_too_large"}, Cause: errors.Join(httpclient.ErrRequestNotSent, httpclient.ErrWebSocketMessageTooLarge)},
 		"queue full":           asChannelQueueError(ch, ErrChannelQueueFull),
 		"queue timeout":        asChannelQueueError(ch, ErrChannelQueueTimeout),
@@ -48,6 +49,8 @@ func TestLocalAdmissionErrorClassification(t *testing.T) {
 	for _, err := range []error{
 		nil, context.Canceled, errors.New("network failure"), httpclient.ErrRequestNotSent,
 		httpclient.ErrWebSocketDialProtected, httpclient.ErrWebSocketMessageTooLarge,
+		httpclient.ErrHTTPUploadBudget,
+		errors.Join(httpclient.ErrRequestNotSent, httpclient.ErrRequestMayHaveExecuted, httpclient.ErrHTTPUploadBudget),
 		errors.Join(httpclient.ErrRequestNotSent, httpclient.ErrRequestMayHaveExecuted, httpclient.ErrWebSocketDialProtected),
 		errors.Join(httpclient.ErrRequestNotSent, httpclient.ErrRequestMayHaveExecuted, httpclient.ErrWebSocketMessageTooLarge),
 		&llm.ResponseError{Detail: llm.ErrorDetail{Code: "no_compatible_endpoint"}},
@@ -91,6 +94,9 @@ func TestLocalAdmissionDoesNotPenalizeHealthOrOverwritePerformance(t *testing.T)
 			rate.OnOutboundRawError(ctx, withHeaders)
 			require.False(t, tracker.IsCoolingDown(42))
 			require.False(t, outbound.CanRetry(wrapped))
+			if errors.Is(wrapped, httpclient.ErrHTTPUploadBudget) {
+				require.False(t, isUpstreamAddressFailure(wrapped))
+			}
 			if isPluginOverloaded(wrapped) {
 				state.PluginOverloaded = true
 			}

@@ -36,8 +36,11 @@ type AttemptClock struct {
 	firstEvent, firstDelta atomic.Pointer[TimedStreamEvent]
 	semantic               atomic.Pointer[TimedStreamEvent]
 	protocolOutput         atomic.Pointer[TimedStreamEvent]
-	prepared               time.Time
-	dispatched             atomic.Pointer[time.Time]
+	created                atomic.Bool
+	// Register once before dispatch; control frames are not protocol output.
+	OnProtocolOutput func()
+	prepared         time.Time
+	dispatched       atomic.Pointer[time.Time]
 }
 
 // TimedStreamEvent records the time, protocol category and byte count of an event.
@@ -48,17 +51,18 @@ type TimedStreamEvent struct {
 }
 
 type AttemptTiming struct {
-	Semantic     *TimedStreamEvent `json:"first_output_progress,omitempty"`
-	FirstEvent   *TimedStreamEvent `json:"first_responses_event,omitempty"`
-	FirstDelta   *TimedStreamEvent `json:"first_responses_delta,omitempty"`
-	ExecutionID  int               `json:"execution_id"`
-	ChannelID    int               `json:"channel_id"`
-	Prepared     time.Time         `json:"attempt_prepared_at,omitzero"`
-	Dispatched   *time.Time        `json:"upstream_dispatch_at,omitempty"`
-	Uploaded     *time.Time        `json:"upload_completed_at,omitempty"`
-	Headers      *time.Time        `json:"upstream_headers_at,omitempty"`
-	FirstContent *time.Time        `json:"first_model_content_at,omitempty"`
-	Settled      *time.Time        `json:"budget_settled_at,omitempty"`
+	Semantic       *TimedStreamEvent `json:"first_output_progress,omitempty"`
+	ProtocolOutput *TimedStreamEvent `json:"first_protocol_output,omitempty"`
+	FirstEvent     *TimedStreamEvent `json:"first_responses_event,omitempty"`
+	FirstDelta     *TimedStreamEvent `json:"first_responses_delta,omitempty"`
+	ExecutionID    int               `json:"execution_id"`
+	ChannelID      int               `json:"channel_id"`
+	Prepared       time.Time         `json:"attempt_prepared_at,omitzero"`
+	Dispatched     *time.Time        `json:"upstream_dispatch_at,omitempty"`
+	Uploaded       *time.Time        `json:"upload_completed_at,omitempty"`
+	Headers        *time.Time        `json:"upstream_headers_at,omitempty"`
+	FirstContent   *time.Time        `json:"first_model_content_at,omitempty"`
+	Settled        *time.Time        `json:"budget_settled_at,omitempty"`
 }
 
 type RequestTiming struct {
@@ -195,7 +199,7 @@ func (c *RequestClock) Snapshot() RequestTiming {
 			ExecutionID: a.ID, ChannelID: a.ChannelID, Uploaded: upload, Headers: headers,
 			FirstContent: a.firstContent.Load(), Settled: a.settled.Load(),
 			FirstEvent: a.firstEvent.Load(), FirstDelta: a.firstDelta.Load(),
-			Semantic: a.OutputProgress(false),
+			Semantic: a.OutputProgress(false), ProtocolOutput: a.protocolOutput.Load(),
 			Prepared: a.prepared, Dispatched: a.dispatched.Load(),
 		})
 	}

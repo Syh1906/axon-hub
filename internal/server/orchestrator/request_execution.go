@@ -234,6 +234,10 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawRequest(ctx context.Con
 	state.attemptClock = clock.AddAttempt(requestExec.ID, requestExec.ChannelID, request.TransportTrace)
 	if owner := streamLifecycleFromContext(ctx); owner != nil && state.Perf != nil && state.Perf.Stream {
 		owner.trackProgress(state.attemptClock, state.Perf.StartTime)
+		if state.attemptClock != nil && isResponsesFormat(format) {
+			first, _ := channelResponseTimeouts(&state.settings().RetryPolicy, channel)
+			owner.observeFirstOutput(request, state.attemptClock, first)
+		}
 	}
 	state.observeProtocolWork(clock, request)
 	state.observeFirstContentChoice(ctx, requestExec)
@@ -414,7 +418,7 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawResponse(ctx context.Co
 	// HTTP 200 can carry a provider failure. Later decoding/aggregation failures
 	// can also promote a debug timing record to info through the error callback.
 	state := m.outbound.state
-	state.ExecutionTransport.record(ctx, state.ResponseTerminalError != nil || (response != nil && response.StatusCode >= 400))
+	state.ExecutionTransport.record(ctx, response, state.ResponseTerminalError)
 	return response, nil
 }
 
@@ -474,7 +478,7 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawError(ctx context.Conte
 		return
 	}
 	if record := state.ExecutionTransport; record != nil && record.executionID == state.RequestExec.ID {
-		record.record(ctx, true)
+		record.record(ctx, nil, err)
 	}
 
 	// Log error with channel information for better debugging
@@ -597,7 +601,7 @@ func extractExecutionErrorInfo(err error, secret string) *biz.ExecutionErrorInfo
 		}
 		failure.Code = sanitizeDiagnosticText(respErr.Detail.Code, secret)
 		failure.Type = sanitizeDiagnosticText(respErr.Detail.Type, secret)
-		if respErr.Detail.Code == ErrCodeUpstreamStreamInterrupted || respErr.Detail.Code == httpclient.ErrCodeUpstreamWebSocketClosed1011 {
+		if respErr.Detail.Code == ErrCodeUpstreamStreamInterrupted || respErr.Detail.Code == httpclient.ErrCodeUpstreamWebSocketClosed1011 || errors.Is(err, httpclient.ErrWebSocketHeartbeatTimeout) {
 			failure.Source = "transport"
 		}
 	}

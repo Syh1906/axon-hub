@@ -75,7 +75,13 @@ func (s *BudgetService) RecoverAttempt(ctx context.Context, executionID int) err
 		_, err = db.RequestExecution.Update().Where(requestexecution.IDEQ(charge.ExecutionID), requestexecution.ProjectIDEQ(charge.ProjectID),
 			requestexecution.StatusIn(requestexecution.StatusPending, requestexecution.StatusProcessing)).
 			SetStatus(requestexecution.StatusFailed).SetErrorMessage(message).
-			SetFailure(&objects.RequestExecutionFailure{Source: "gateway", Code: "execution_owner_lost", Type: "budget_error"}).Save(ctx)
+			SetFailure(&objects.RequestExecutionFailure{
+				Source: "gateway", Code: "execution_owner_lost", Type: "budget_error",
+				// Releasing a hold after the dispatch boundary does not prove
+				// the provider stopped work when the owner disappeared.
+				MayHaveExecuted: charge.Status != budgetcharge.StatusPrepared,
+				ConfirmedUnsent: charge.Status == budgetcharge.StatusPrepared,
+			}).Save(ctx)
 		if err != nil {
 			return err
 		}

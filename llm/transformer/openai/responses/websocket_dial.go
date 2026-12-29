@@ -11,8 +11,34 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/looplj/axonhub/llm/httpclient"
 )
+
+// Gorilla sets an absolute socket deadline but does not watch cancellation
+// during proxy CONNECT or the Upgrade exchange. Unhook before pool publication;
+// never let a late request cancellation close a socket borrowed by another turn.
+func dialWebSocketHandshake(parent, ctx context.Context, base *websocket.Dialer, url string, headers http.Header) (*websocket.Conn, *http.Response, error) {
+	dialer := *base
+	var stop func() bool
+	if dial := base.NetDialContext; dial != nil && parent.Done() != nil {
+		dialer.NetDialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dial(ctx, network, address)
+			if err == nil {
+				stop = context.AfterFunc(parent, func() {
+					defer recoverWebSocketWorker("handshake cancellation")
+					_ = conn.Close()
+				})
+			}
+			return conn, err
+		}
+	}
+	conn, resp, err := dialer.DialContext(ctx, url, headers)
+	if stop != nil && !stop() && err == nil {
+		return nil, resp, parent.Err()
+	}
+	return conn, resp, err
+}
 
 // Each handshake owns its hooks. DNS and parallel address attempts may finish
 // concurrently, even after DialContext has returned to the request.

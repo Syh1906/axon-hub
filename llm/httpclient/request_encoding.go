@@ -40,9 +40,12 @@ type UploadEstimate struct {
 	NSPerByte     float64
 	PreferZstd    bool
 	ZstdSavingsNS float64
+	// DurationNS includes encoding CPU and upload time for this exact body.
+	// Zero means the selected path has no usable measurement.
+	DurationNS float64
 }
 
-// EstimateUpload is used only for large inline images, before optional PNG work.
+// EstimateUpload serves image optimization and final HTTP upload admission.
 // It never reserves an encoding trial or sends a request.
 func (hc *HttpClient) EstimateUpload(request *Request) UploadEstimate {
 	if hc == nil || len(request.Body) < minZstdRequestBytes || request.ResponsesWebSocket != nil {
@@ -60,23 +63,36 @@ func (hc *HttpClient) EstimateUpload(request *Request) UploadEstimate {
 	}
 	url := raw.URL.String()
 	key := encodingKey(request.EncodingScope, request.EncodingGeneration, url, raw.Header)
-	now := time.Now()
-	t.encodings.mu.Lock()
-	e := t.encodings.entries[key]
-	t.encodings.mu.Unlock()
-	cost := e.costs[encodingBucket(len(request.Body))]
 	resource := sha256.New()
 	resource.Write(key.url[:])
 	resource.Write(key.account[:])
 	var estimate UploadEstimate
 	resource.Sum(estimate.Resource[:0])
+	// An acknowledged dictionary takes precedence over ordinary zstd. Neither
+	// the plain baseline nor ordinary zstd trials measure that wire format.
+	peer := request.PeerDictionary
+	if scope, id := peer.identity(raw, request); scope != "" && peer.Dictionaries.get(id).id != "" {
+		return estimate
+	}
+	now := time.Now()
+	t.encodings.mu.Lock()
+	e := t.encodings.entries[key]
+	t.encodings.mu.Unlock()
+	cost := e.costs[encodingBucket(len(request.Body))]
 	if now.Sub(cost.plainAt) < encodingEvidenceTTL {
 		estimate.NSPerByte = cost.plainPerByte
 	}
+	size := float64(len(request.Body))
 	if !slices.Contains(request.NoZstdEndpoints, url) && !now.Before(e.blockedUntil) && raw.Header.Get("Content-Encoding") == "" {
-		estimate.PreferZstd = slices.Contains(request.ZstdEndpoints, url) || request.LearnZstd && now.Before(e.until) &&
-			(cost.cpuPerByte == 0 || cost.savedFraction*estimate.NSPerByte > cost.cpuPerByte || !now.Before(cost.nextTrial))
-		estimate.ZstdSavingsNS = float64(len(request.Body)) * (cost.savedFraction*estimate.NSPerByte - cost.cpuPerByte)
+		learned, _ := cost.shouldEncode(now)
+		estimate.PreferZstd = slices.Contains(request.ZstdEndpoints, url) || request.LearnZstd && now.Before(e.until) && learned
+		estimate.ZstdSavingsNS = size * (cost.savedFraction*estimate.NSPerByte - cost.cpuPerByte)
+	}
+	if !estimate.PreferZstd {
+		estimate.DurationNS = size * estimate.NSPerByte
+	} else if cost.cpuPerByte > 0 && estimate.NSPerByte > 0 {
+		// A trial that did not shrink the body still spent CPU before the plain POST.
+		estimate.DurationNS = size*estimate.NSPerByte - estimate.ZstdSavingsNS
 	}
 	return estimate
 }

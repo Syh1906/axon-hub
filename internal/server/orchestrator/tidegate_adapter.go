@@ -107,6 +107,7 @@ type tgOutbound struct {
 	ticket            tgTicket
 	active, onPrimary bool
 	lastPrimaryErr    error
+	lastPrimaryFault  webSocketRouteFault
 	initialTracker    ChannelSelectionTracker
 	attempts          map[int]tgChannelAttempt
 	gateModel         string
@@ -268,6 +269,7 @@ func (w *tgOutbound) enterPrimary(ctx context.Context, model string, gate *tgCir
 	if ticket.phase != tgBypass {
 		w.gate, w.ticket, w.gateModel = gate, ticket, model
 		w.active, w.onPrimary, w.lastPrimaryErr = true, false, nil
+		w.lastPrimaryFault = webSocketRouteFault{}
 	}
 	return ticket
 }
@@ -396,7 +398,7 @@ func (w *tgOutbound) finishPreviousPrimary(ctx context.Context) {
 		w.finish(ctx, tgNeutral, nil)
 		return
 	}
-	w.finish(ctx, tgClassify(ctx, w.lastPrimaryErr), w.lastPrimaryErr)
+	w.finishFault(ctx, tgClassify(ctx, w.lastPrimaryErr), w.lastPrimaryErr, w.lastPrimaryFault)
 }
 
 // Some upstreams return quota errors inside an HTTP 200 SSE stream.
@@ -479,14 +481,25 @@ func (w *tgOutbound) FinishDispatchAttempt(err error) {
 	// 本地冷却等准入拒绝没有到达上游，不能覆盖上一次主模型的实际结果。
 	if w.active && w.onPrimary && (err == nil || !tgSkippedDispatch(err)) {
 		w.lastPrimaryErr = err
+		w.lastPrimaryFault = dispatchRouteFault(w.state, err)
 	}
 }
 
 func (w *tgOutbound) finish(ctx context.Context, v tgVerdict, err error) {
+	w.finishFault(ctx, v, err, routeFault(ctx, w.state, err))
+}
+
+func (w *tgOutbound) finishFault(ctx context.Context, v tgVerdict, err error, fault webSocketRouteFault) {
 	if !w.active {
 		return
 	}
 	w.active = false
+	if fault.generation != 0 && !healthGateClientCanceled(ctx) {
+		v = tgFailure
+		if fault.outcome(w.state.ChannelService, biz.WebSocketHealthTidegate) != biz.HealthGateOutcomeFailure {
+			v = tgNeutral
+		}
+	}
 	status, _ := tgUpstreamResult(err)
 	w.gate.settle(ctx, w.ticket, v, status)
 }

@@ -23,13 +23,24 @@ import (
 )
 
 func TestBackupUploadUsesRemainingDeadlineAndRouteEvidence(t *testing.T) {
-	const size = 4 << 20
-	estimate := httpclient.UploadEstimate{NSPerByte: 1000}
-	require.True(t, addressUploadExceedsDeadline(size, estimate, time.Second))
-	require.False(t, addressUploadExceedsDeadline(size, estimate, 6*time.Second))
-	require.False(t, addressUploadExceedsDeadline(size, httpclient.UploadEstimate{}, time.Second))
-	estimate.PreferZstd, estimate.ZstdSavingsNS = true, float64(4*time.Second)
-	require.False(t, addressUploadExceedsDeadline(size, estimate, time.Second))
+	for _, tc := range []struct {
+		name     string
+		estimate httpclient.UploadEstimate
+		reject   bool
+	}{
+		{"plain", httpclient.UploadEstimate{DurationNS: float64(2 * time.Second)}, true},
+		{"unmeasured", httpclient.UploadEstimate{}, false},
+		{"zstd trial", httpclient.UploadEstimate{PreferZstd: true, NSPerByte: 1000}, false},
+		{"zstd faster", httpclient.UploadEstimate{PreferZstd: true, DurationNS: float64(time.Second / 2)}, false},
+		{"zstd break even", httpclient.UploadEstimate{PreferZstd: true, DurationNS: float64(time.Second)}, true},
+		{"zstd slower", httpclient.UploadEstimate{PreferZstd: true, DurationNS: float64(2 * time.Second), ZstdSavingsNS: -float64(time.Second)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.reject, addressUploadExceedsDeadline(tc.estimate, time.Second))
+			require.False(t, addressUploadExceedsDeadline(tc.estimate, 6*time.Second))
+			require.True(t, addressUploadExceedsDeadline(tc.estimate, 0))
+		})
+	}
 }
 
 type addressStreamErrorExecutor struct{ sequenceExecutor }

@@ -13,6 +13,7 @@ import (
 // 首段回复规则可能在流对象创建前等待读取正文，先登记本次转发的时钟。
 func (s *streamLifecycle) trackProgress(clock *contexts.AttemptClock, start time.Time) {
 	s.mu.Lock()
+	s.outputWatch.stop()
 	s.progressClock, s.progressStart = clock, start
 	s.mu.Unlock()
 }

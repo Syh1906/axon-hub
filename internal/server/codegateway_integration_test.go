@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,6 +27,157 @@ import (
 	"github.com/looplj/axonhub/internal/server/orchestrator"
 	"github.com/looplj/axonhub/llm/httpclient"
 )
+
+func TestInferenceProtectionPrecedesBusinessAuthentication(t *testing.T) {
+	h := newCodexRouteHarness(t)
+	h.requests.PayloadService.BodyBudget = httpclient.NewBodyBudget(1 << 20)
+	auth := biz.NewAuthService(biz.AuthServiceParams{Ent: h.db, SystemService: h.system, APIKeyService: h.keys})
+	server := &Server{Engine: gin.New(), Config: Config{RequestTimeout: 5 * time.Second, LLMRequestTimeout: 100 * time.Millisecond}}
+	ip, err := middleware.NewIPAccessControlConfig(false, nil, "")
+	require.NoError(t, err)
+	SetupRoutes(server, Handlers{
+		OpenAI: h.openAI, Gemini: new(api.GeminiHandlers), CodexCompatibility: api.NewCodexCompatibilityHandlers(h.system),
+		Graphql: gql.NewGraphqlHandlers(gql.Dependencies{Ent: h.db, ChannelService: h.channels, RequestService: h.requests}),
+	}, h.db, Services{SystemService: h.system, AuthService: auth, RequestService: h.requests}, ip)
+	httpServer := httptest.NewServer(server)
+	defer httpServer.Close()
+	for _, tc := range []struct {
+		method, path        string
+		status              int
+		key, encoding, wire string
+	}{
+		{"POST", "/v1/chat/completions", 401, "bad", "", ""},
+		{"POST", "/admin/playground/chat", 401, "", "", ""},
+		{"POST", "/v1beta/models/m:generateContent", 401, "", "", ""},
+		{"POST", "/codex/responses", 404, "", "", ""},
+		{"DELETE", "/v1/videos/task", 400, h.key.Key, "gzip", "broken"},
+		{"DELETE", "/doubao/v3/contents/generations/tasks/task", 400, h.key.Key, "gzip", "broken"},
+		{"DELETE", "/v1/videos/task", 408, h.key.Key, "gzip", ""},
+		{"DELETE", "/doubao/v3/contents/generations/tasks/task", 408, h.key.Key, "gzip", ""},
+	} {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			conn, err := net.DialTimeout("tcp", httpServer.Listener.Addr().String(), time.Second)
+			require.NoError(t, err)
+			defer conn.Close()
+			require.NoError(t, conn.SetDeadline(time.Now().Add(time.Second)))
+			length := 100
+			if tc.wire != "" {
+				length = len(tc.wire)
+			}
+			headers := ""
+			if tc.key != "" {
+				headers += "Authorization: Bearer " + tc.key + "\r\n"
+			}
+			if tc.encoding != "" {
+				headers += "Content-Encoding: " + tc.encoding + "\r\n"
+			}
+			_, err = fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: local\r\nContent-Length: %d\r\n%s\r\n%s", tc.method, tc.path, length, headers, tc.wire)
+			require.NoError(t, err)
+			response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			require.NoError(t, err)
+			body, err := io.ReadAll(response.Body)
+			response.Body.Close()
+			require.NoError(t, err)
+			require.Equal(t, tc.status, response.StatusCode, string(body))
+			if tc.wire == "" {
+				require.True(t, response.Close)
+			}
+		})
+	}
+	require.Zero(t, h.db.Request.Query().CountX(h.ctx), "rejected authentication/upload reached model dispatch")
+}
+
+func TestInferenceProtectionPrecedesIPAndCORS(t *testing.T) {
+	h := newCodexRouteHarness(t)
+	require.NoError(t, h.system.SetSecretKey(h.ctx, "integration-test-secret"))
+	auth := biz.NewAuthService(biz.AuthServiceParams{Ent: h.db, SystemService: h.system, APIKeyService: h.keys})
+	server := &Server{Engine: gin.New(), Config: Config{
+		RequestTimeout: 5 * time.Second, LLMRequestTimeout: 5 * time.Second,
+		CORS: CORS{Enabled: true, AllowedOrigins: []string{"https://allowed.example"}, AllowedMethods: []string{"GET", "POST", "DELETE", "OPTIONS"}, AllowedHeaders: []string{"Authorization", "Content-Type"}},
+	}}
+	ip, err := middleware.NewIPAccessControlConfig(true, []string{"192.0.2.1"}, "")
+	require.NoError(t, err)
+	SetupRoutes(server, Handlers{
+		OpenAI: h.openAI, Gemini: new(api.GeminiHandlers), CodexCompatibility: api.NewCodexCompatibilityHandlers(h.system),
+		Graphql: gql.NewGraphqlHandlers(gql.Dependencies{Ent: h.db, ChannelService: h.channels, RequestService: h.requests}),
+	}, h.db, Services{SystemService: h.system, AuthService: auth, RequestService: h.requests}, ip)
+	httpServer := httptest.NewServer(server)
+	defer httpServer.Close()
+	for _, policy := range []struct {
+		name, redirect, origin string
+		ipEnabled              bool
+		status                 int
+	}{
+		{"ip404", "", "https://denied.example", true, http.StatusNotFound},
+		{"ipRedirect", "https://blocked.example/", "https://denied.example", true, http.StatusFound},
+		{"cors403", "", "https://denied.example", false, http.StatusForbidden},
+		{"businessAuth", "", "https://allowed.example", false, http.StatusUnauthorized},
+	} {
+		require.NoError(t, ip.Apply(policy.ipEnabled, []string{"192.0.2.1"}, policy.redirect))
+		for _, route := range []struct {
+			method, path string
+			business     int
+		}{
+			{"POST", "/v1/chat/completions", 401},
+			{"POST", "/admin/playground/chat", 401},
+			{"POST", "/v1beta/models/m:generateContent", 401},
+			{"POST", "/gemini/v1beta/models/m:generateContent", 401},
+			{"POST", "/codex/responses", 404},
+			{"POST", "/codex/images/generations", 404},
+			{"DELETE", "/v1/videos/task", 401},
+			{"DELETE", "/doubao/v3/contents/generations/tasks/task", 401},
+		} {
+			t.Run(policy.name+route.method+route.path, func(t *testing.T) {
+				conn, err := net.DialTimeout("tcp", httpServer.Listener.Addr().String(), time.Second)
+				require.NoError(t, err)
+				defer conn.Close()
+				// No DATA is sent. Every refusal must beat the five-second body
+				// budget rather than waiting for an upload that has stopped.
+				require.NoError(t, conn.SetDeadline(time.Now().Add(time.Second)))
+				_, err = fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: local\r\nOrigin: %s\r\nAuthorization: Bearer invalid\r\nContent-Length: 100\r\n\r\n", route.method, route.path, policy.origin)
+				require.NoError(t, err)
+				response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+				require.NoError(t, err)
+				body, err := io.ReadAll(response.Body)
+				response.Body.Close()
+				require.NoError(t, err)
+				want := policy.status
+				if policy.name == "businessAuth" {
+					want = route.business
+				}
+				require.Equal(t, want, response.StatusCode, string(body))
+				require.True(t, response.Close, "unread refusal must close HTTP/1 framing")
+				if policy.ipEnabled {
+					require.Equal(t, policy.redirect, response.Header.Get("Location"))
+					require.Empty(t, response.Header.Get("Access-Control-Allow-Origin"), "IP denial must precede CORS")
+				} else if policy.name == "businessAuth" {
+					require.Equal(t, "https://allowed.example", response.Header.Get("Access-Control-Allow-Origin"))
+				}
+			})
+		}
+	}
+	for _, path := range []string{"/v1/chat/completions", "/v1/files", "/v1beta/cachedContents", "/admin/graphql", "/v1/responses"} {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodOptions, httpServer.URL+path, nil)
+		require.NoError(t, err)
+		request.Header.Set("Origin", "https://allowed.example")
+		request.Header.Set("Access-Control-Request-Method", "POST")
+		response, err := httpServer.Client().Do(request)
+		require.NoError(t, err)
+		response.Body.Close()
+		require.Equal(t, http.StatusNoContent, response.StatusCode, path)
+		require.Equal(t, "https://allowed.example", response.Header.Get("Access-Control-Allow-Origin"))
+	}
+	for _, path := range []string{"/v1/files", "/v1beta/cachedContents", "/admin/graphql"} {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, httpServer.URL+path, strings.NewReader("complete"))
+		require.NoError(t, err)
+		request.Header.Set("Origin", "https://denied.example")
+		response, err := httpServer.Client().Do(request)
+		require.NoError(t, err)
+		response.Body.Close()
+		require.Equal(t, http.StatusForbidden, response.StatusCode, path)
+	}
+	require.Zero(t, h.db.Request.Query().CountX(h.ctx), "front-door refusals reached execution")
+}
 
 // Exercise the public catalog and the management queries used by CodeGateway
 // against the same request, recorded by a real generation through a local upstream.

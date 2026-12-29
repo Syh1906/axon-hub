@@ -43,6 +43,60 @@ func TestResponsesTransportModeGraphQLRoundTrip(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestResponsesHeartbeatGraphQLRoundTrip(t *testing.T) {
+	client := enttest.NewEntClient(t, "sqlite3", "file:ent?mode=memory&_fk=0")
+	defer client.Close()
+	ctx := authz.WithTestBypass(ent.NewContext(t.Context(), client))
+	resolver := &mutationResolver{&Resolver{channelService: biz.NewChannelServiceForTest(client)}}
+	ec := &executionContext{}
+	var initial bytes.Buffer
+	objects.ResponsesHeartbeatMode("").MarshalGQL(&initial)
+	require.Equal(t, `"off"`, initial.String())
+	settings, err := ec.unmarshalInputChannelSettingsInput(ctx, map[string]any{
+		"responsesHeartbeat": "observe", "responsesHandshakeLegacy": true,
+	})
+	require.NoError(t, err)
+	created, err := resolver.CreateChannel(ctx, ent.CreateChannelInput{
+		Type: channel.TypeOpenaiResponses, Name: "heartbeat", SupportedModels: []string{"test"}, DefaultTestModel: "test",
+		Credentials: objects.ChannelCredentials{APIKey: "fixture"}, Settings: &settings,
+	})
+	require.NoError(t, err)
+	id := objects.GUID{Type: "Channel", ID: created.ID}
+	duplicate, err := resolver.DuplicateChannel(ctx, id, ent.CreateChannelInput{
+		Type: channel.TypeOpenaiResponses, Name: "heartbeat-copy", SupportedModels: []string{"test"}, DefaultTestModel: "test",
+		Credentials: objects.ChannelCredentials{APIKey: "copy"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, objects.ResponsesHeartbeatObserve, duplicate.Settings.ResponsesHeartbeat)
+	require.True(t, *duplicate.Settings.ResponsesHandshakeLegacy)
+	nullSettings, err := ec.unmarshalInputChannelSettingsInput(ctx, map[string]any{"responsesHeartbeat": nil, "responsesHandshakeLegacy": nil})
+	require.NoError(t, err)
+	_, err = resolver.UpdateChannel(ctx, id, ent.UpdateChannelInput{Settings: &nullSettings})
+	require.NoError(t, err)
+	require.Equal(t, objects.ResponsesHeartbeatObserve, client.Channel.GetX(ctx, id.ID).Settings.ResponsesHeartbeat)
+	for _, mode := range []string{"observe", "enforce", "off"} {
+		if mode != "observe" {
+			patch, err := ec.unmarshalInputUpdateChannelSettingsInput(ctx, map[string]any{
+				"responsesHeartbeat": mode, "responsesHandshakeLegacy": false,
+			})
+			require.NoError(t, err)
+			_, err = resolver.UpdateChannelSettings(ctx, id, patch)
+			require.NoError(t, err)
+		}
+		_, err = resolver.UpdateChannel(ctx, id, ent.UpdateChannelInput{Settings: &objects.ChannelSettings{ExtraModelPrefix: "test"}})
+		require.NoError(t, err)
+		stored := client.Channel.GetX(ctx, id.ID).Settings
+		var out bytes.Buffer
+		stored.ResponsesHeartbeat.MarshalGQL(&out)
+		require.Equal(t, `"`+mode+`"`, out.String())
+		require.Equal(t, mode == "observe", *stored.ResponsesHandshakeLegacy)
+	}
+	for _, mode := range []any{"", "unknown", 1} {
+		_, err = ec.unmarshalInputUpdateChannelSettingsInput(ctx, map[string]any{"responsesHeartbeat": mode})
+		require.Error(t, err)
+	}
+}
+
 func TestResponsesServiceTierOverrideGraphQLRoundTrip(t *testing.T) {
 	client := enttest.NewEntClient(t, "sqlite3", "file:ent?mode=memory&_fk=0")
 	defer client.Close()

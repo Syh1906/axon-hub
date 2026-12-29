@@ -124,6 +124,10 @@ export function mergeChannelSettingsForUpdate(
     modelContexts: pick('modelContexts', existing?.modelContexts ?? []),
     nonStreamResponseTimeoutSeconds: pick('nonStreamResponseTimeoutSeconds', existing?.nonStreamResponseTimeoutSeconds ?? null),
     responsesTransportMode: pick('responsesTransportMode', existing?.responsesTransportMode ?? 'AUTO'),
+    // These policies can be rolled back while an unrelated editor is open.
+    // Omission preserves the server value, unlike echoing the dialog snapshot.
+    ...(patch.responsesHeartbeat !== undefined && { responsesHeartbeat: patch.responsesHeartbeat }),
+    ...(patch.responsesHandshakeLegacy !== undefined && { responsesHandshakeLegacy: patch.responsesHandshakeLegacy }),
     disableSessionReuse: pick('disableSessionReuse', existing?.disableSessionReuse ?? false),
     adaptedCapabilities: pick('adaptedCapabilities', existing?.adaptedCapabilities),
     disabledEndpoints: pick('disabledEndpoints', existing?.disabledEndpoints),

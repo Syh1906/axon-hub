@@ -197,6 +197,8 @@ type ChannelSettings struct {
 	StreamFirstEventTimeoutSeconds  *int                   `json:"streamFirstEventTimeoutSeconds,omitempty"`
 	NonStreamResponseTimeoutSeconds *int                   `json:"nonStreamResponseTimeoutSeconds,omitempty"`
 	ResponsesTransportMode          ResponsesTransportMode `json:"responsesTransportMode,omitempty"`
+	ResponsesHeartbeat              ResponsesHeartbeatMode `json:"responsesHeartbeat,omitempty"`
+	ResponsesHandshakeLegacy        *bool                  `json:"responsesHandshakeLegacy,omitempty"`
 	DisableSessionReuse             bool                   `json:"disableSessionReuse,omitempty"`
 	// Nil preserves the default permission for existing channels.
 	AdaptedCapabilities      []string                 `json:"adaptedCapabilities,omitempty"`

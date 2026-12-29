@@ -22,6 +22,7 @@ import (
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
+	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
@@ -161,12 +162,45 @@ func TestTransportFailureIsLoggedAfterHTTP200(t *testing.T) {
 		require.NoError(t, err)
 		if !semanticFailure {
 			require.Zero(t, count, "successful small bodies stay quiet at info")
-			state.ExecutionTransport.record(ctx, true)
+			state.ExecutionTransport.record(ctx, nil, llm.ErrStreamIncomplete)
 		}
-		state.ExecutionTransport.record(ctx, true)
-		state.ExecutionTransport.record(ctx, false)
+		state.ExecutionTransport.record(ctx, nil, llm.ErrStreamIncomplete)
+		state.ExecutionTransport.record(ctx, nil, nil)
 		require.Equal(t, 1, count, "a later failure must still produce one info diagnostic")
 	}
+}
+
+func TestTransportDeadlineRequiresFailedAttemptCause(t *testing.T) {
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	transformer, err := responses.NewOutboundTransformer("https://example.test", "fixture")
+	require.NoError(t, err)
+	for _, terminalFirst := range []bool{true, false} {
+		transport := &executionTransport{trace: new(httpclient.TransportTrace)}
+		s := &OutboundPersistentStream{
+			ctx: ctx, stream: &continuationBudgetStream{}, transport: transport,
+			transformer: transformer, state: new(PersistenceState),
+		}
+		if !terminalFirst {
+			s.outcome.observeContextError(ctx.Err())
+		}
+		s.outcome.observeTerminal(streamTerminalFailed)
+		require.NoError(t, s.finalizeClose())
+		timeout := transport.trace.Snapshot().Timeout
+		if terminalFirst {
+			require.Nil(t, timeout)
+		} else {
+			require.NotNil(t, timeout)
+			require.Equal(t, "request_deadline", timeout.Timer)
+			require.Equal(t, deadline, timeout.At)
+		}
+	}
+	state := &PersistenceState{ExecutionTransport: &executionTransport{trace: new(httpclient.TransportTrace)}}
+	m := &persistRequestExecutionMiddleware{outbound: &PersistentOutboundTransformer{state: state}}
+	_, err = m.OnOutboundRawResponse(ctx, &httpclient.Response{StatusCode: http.StatusBadRequest})
+	require.NoError(t, err)
+	require.Nil(t, state.ExecutionTransport.trace.Snapshot().Timeout)
 }
 
 func TestSlowSuccessfulUploadIsLoggedWithoutBody(t *testing.T) {
@@ -191,7 +225,7 @@ func TestSlowSuccessfulUploadIsLoggedWithoutBody(t *testing.T) {
 	request.ReportHTTPProgress(httpclient.TransportConnected, now)
 	request.ReportHTTPProgress(httpclient.TransportUploaded, now.Add(3*time.Second))
 	record := &executionTransport{trace: request.TransportTrace, bytes: 128 << 10}
-	record.record(ctx, false)
-	record.record(ctx, false)
+	record.record(ctx, nil, nil)
+	record.record(ctx, nil, nil)
 	require.Equal(t, 1, count)
 }

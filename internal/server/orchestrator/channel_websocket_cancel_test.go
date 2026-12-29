@@ -45,11 +45,11 @@ func TestChannelWebSocketParentCancellationDoesNotCountRealHandshake(t *testing.
 		// Two real counted failures after the canceled dial must still be
 		// insufficient for the three-failure protection threshold.
 		for range 2 {
-			complete, err := service.BeginWebSocketDial(t.Context(), key)
+			complete, err := service.BeginWebSocketDial(t.Context(), key, true)
 			require.NoError(t, err)
 			complete(httpclient.WebSocketObservation{Stage: "handshake", Reason: "timeout"})
 		}
-		complete, err := service.BeginWebSocketDial(t.Context(), key)
+		complete, err := service.BeginWebSocketDial(t.Context(), key, true)
 		require.NoError(t, err)
 		complete(httpclient.WebSocketObservation{Stage: "handshake", Reason: "accepted"})
 		cancel()

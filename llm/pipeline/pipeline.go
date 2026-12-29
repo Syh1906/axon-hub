@@ -433,6 +433,10 @@ func (p *pipeline) Prepare(ctx context.Context, request *httpclient.Request) (*l
 func (p *pipeline) transformDispatchError(ctx context.Context, response *httpclient.Error, cause error) error {
 	converted := p.Outbound.TransformError(ctx, response)
 	switch {
+	case errors.Is(cause, httpclient.ErrWebSocketPeerClosed1011):
+		// Only the reader attests a relayed close. The response timer can
+		// still expire while the raw failure is being persisted or converted.
+		return WrapUpstreamError(errors.Join(httpclient.ErrRequestMayHaveExecuted, httpclient.ErrWebSocketPeerClosed1011, converted))
 	case errors.Is(cause, httpclient.ErrRequestMayHaveExecuted):
 		return WrapUpstreamError(afterUnsafeDispatch(converted))
 	case errors.Is(cause, httpclient.ErrRequestNotSent):

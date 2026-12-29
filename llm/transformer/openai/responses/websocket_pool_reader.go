@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/looplj/axonhub/llm/httpclient"
@@ -20,12 +21,32 @@ type pooledWebSocketFrame struct {
 }
 
 func (pc *pooledWebSocketConn) observeProgress(data string) error {
-	if data == httpclient.WebSocketReasoningSignal || data == httpclient.WebSocketReasoningReset {
-		pc.mu.Lock()
-		if lease := pc.readerLease; lease != nil && lease.trace != nil {
-			lease.trace.SetPeerReasoning(data == httpclient.WebSocketReasoningSignal)
+	pc.mu.Lock()
+	lease := pc.readerLease
+	pc.mu.Unlock()
+	if lease == nil {
+		return nil
+	}
+	// A fast peer may answer while the upload callback is still arming the
+	// guard. Wait outside pc.mu, then recheck ownership before delivery.
+	lease.progressMu.Lock()
+	defer lease.progressMu.Unlock()
+	pc.mu.Lock()
+	active := pc.readerLease == lease && pc.progressNegotiated && !pc.unusable && lease.uploaded && !lease.namedStream && lease.generation == pc.generation
+	pc.mu.Unlock()
+	if !active {
+		return nil
+	}
+	started := data == httpclient.WebSocketReasoningSignal
+	if lease.trace != nil {
+		lease.trace.SetPeerReasoning(started)
+	}
+	if lease.progress != nil {
+		phase := httpclient.TransportWebSocketReasoningReset
+		if started {
+			phase = httpclient.TransportWebSocketReasoningStarted
 		}
-		pc.mu.Unlock()
+		lease.progress(phase, time.Now())
 	}
 	return nil
 }
@@ -39,7 +60,9 @@ func (pc *pooledWebSocketConn) closeHandler(reply func(int, string) error) func(
 			closed.Text = "no available account"
 		}
 		pc.mu.Lock()
-		pc.unusable, pc.readErr = true, closed
+		if pc.readErr == nil {
+			pc.unusable, pc.readErr = true, closed
+		}
 		writing := pc.writeState == writeBusiness
 		pc.mu.Unlock()
 		if writing {
@@ -74,7 +97,19 @@ func (e *WebSocketExecutor) readPooledSocket(pc *pooledWebSocketConn) {
 			pc.mu.Unlock()
 			return
 		}
+		if pc.unusable {
+			pc.mu.Unlock()
+			return
+		}
+		first := !lease.receivedFrame
+		if first {
+			lease.receivedFrame = true
+			pc.heartbeat.stop()
+		}
 		pc.mu.Unlock()
+		if first {
+			lease.trace.ObserveWebSocketFrame(time.Now())
+		}
 		frame := pooledWebSocketFrame{reader: reader, consumed: make(chan struct{})}
 		select {
 		case lease.frames <- frame:
@@ -92,6 +127,10 @@ func (e *WebSocketExecutor) readPooledSocket(pc *pooledWebSocketConn) {
 func (l *webSocketLease) nextReader() (io.Reader, chan struct{}, error) {
 	if l.pooled == nil {
 		_, r, err := l.conn.NextReader()
+		if err == nil && !l.receivedFrame {
+			l.receivedFrame = true
+			l.trace.ObserveWebSocketFrame(time.Now())
+		}
 		return r, nil, err
 	}
 	select {

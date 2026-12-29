@@ -236,6 +236,96 @@ func TestEncodingCostUsesOnlyPlainUploadsInSameSizeClass(t *testing.T) {
 	require.False(t, cache.shouldEncode(&a), "a late older response cannot undo a newer withdrawal")
 }
 
+func TestUploadEstimateRequiresCompletedExpectBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	client := NewHttpClient()
+	defer client.CloseIdleConnections()
+	r := &Request{
+		Method: http.MethodPost, URL: server.URL, ContentType: "application/json",
+		Headers: http.Header{"Expect": {"100-continue"}}, Body: bytes.Repeat([]byte{' '}, minZstdRequestBytes),
+		MeasurePlainUpload: true,
+	}
+	_, err := client.Do(t.Context(), r)
+	require.NoError(t, err)
+	require.False(t, r.TransportTrace.UploadedBody())
+	require.Zero(t, client.EstimateUpload(r).NSPerByte)
+}
+
+func TestUploadEstimateTracksEncodingTrialAndRefresh(t *testing.T) {
+	client := NewHttpClient()
+	defer client.CloseIdleConnections()
+	r := &Request{
+		Method: http.MethodPost, URL: "https://example.test/responses", ContentType: "application/json",
+		Body: bytes.Repeat([]byte{' '}, minZstdRequestBytes), LearnZstd: true,
+	}
+	transport := client.client.Transport.(*recoveringTransport)
+	key := encodingKey(0, 0, r.URL, nil)
+	now := time.Now()
+	e := encodingEvidence{until: now.Add(time.Minute)}
+	transport.encodings.entries = map[encodingResource]encodingEvidence{key: e}
+	require.True(t, client.EstimateUpload(r).PreferZstd)
+	require.True(t, transport.encodings.shouldEncode(&encodingAttempt{key: key, size: len(r.Body), start: now}))
+	require.False(t, client.EstimateUpload(r).PreferZstd, "a reserved trial leaves the next upload plain")
+
+	e.costs[0] = encodingCost{plainAt: now.Add(-2 * time.Minute), plainPerByte: 100, savedFraction: .75, cpuPerByte: 5}
+	transport.encodings.entries[key] = e
+	refresh := client.EstimateUpload(r)
+	require.False(t, refresh.PreferZstd, "the next upload refreshes the older plain sample")
+	require.Equal(t, float64(len(r.Body)*100), refresh.DurationNS)
+	r.ZstdEndpoints = []string{r.URL}
+	explicit := client.EstimateUpload(r)
+	require.True(t, explicit.PreferZstd)
+	require.Equal(t, float64(len(r.Body)*30), explicit.DurationNS)
+}
+
+func TestUploadEstimateExplicitZstdNetCost(t *testing.T) {
+	client := NewHttpClient()
+	defer client.CloseIdleConnections()
+	const url = "https://example.test/responses"
+	const sampleSize = minZstdRequestBytes
+	r := &Request{
+		Method: http.MethodPost, URL: url, ContentType: "application/json", ZstdEndpoints: []string{url},
+		Body: make([]byte, sampleSize+sampleSize/2), StartDeadline: time.Now().Add(-time.Second),
+	}
+	cache := &client.client.Transport.(*recoveringTransport).encodings
+	key := encodingKey(0, 0, url, nil)
+	now := time.Now()
+	success := &http.Response{StatusCode: http.StatusOK}
+	plain := &TransportTrace{wireBytes: sampleSize, times: map[TransportPhase]time.Time{
+		TransportConnected: now, TransportUploaded: now.Add(8 * sampleSize * time.Nanosecond),
+	}}
+	cache.observe(&encodingAttempt{key: key, start: now, size: sampleSize, measure: true}, success, plain)
+	for _, tc := range []struct {
+		name                          string
+		cpuPerByte, savings, duration int
+	}{
+		{"no trial", 0, 0, 0},
+		{"positive savings", 2, 2, 6},
+		{"zero savings", 4, 0, 8},
+		{"negative savings", 7, -3, 11},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.cpuPerByte != 0 {
+				cache.observe(&encodingAttempt{
+					key: key, start: now, size: sampleSize, saved: sampleSize / 2,
+					encoded: true, explicit: true, cpu: time.Duration(tc.cpuPerByte * sampleSize),
+				}, success, nil)
+			}
+			e := client.EstimateUpload(r)
+			require.True(t, e.PreferZstd)
+			require.Equal(t, float64(8), e.NSPerByte)
+			require.Equal(t, float64(tc.savings*len(r.Body)), e.ZstdSavingsNS)
+			require.Equal(t, float64(tc.duration*len(r.Body)), e.DurationNS)
+			_, allowed := r.PrepareHTTPUpload(t.Context(), client.EstimateUpload)
+			require.Equal(t, tc.cpuPerByte == 0, allowed)
+		})
+	}
+}
+
 func TestNegotiatedFastLinkKeepsUnprofitableRequestsPlain(t *testing.T) {
 	codings := make(chan string, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

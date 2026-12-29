@@ -74,17 +74,31 @@ func (m *modelCircuitBreakerTracker) OnOutboundLlmResponse(ctx context.Context, 
 	}
 	if m.outbound.state.ResponseTerminalError != nil {
 		m.OnOutboundRawError(ctx, m.outbound.state.ResponseTerminalError)
-	} else {
-		m.releaseProbeLease()
+	} else if m.outbound.state.video != nil {
+		// A successful video round can start another request without returning
+		// a final response, so it must release its probe before nextRound.
+		m.recordSuccess(ctx)
+	}
+	return response, nil
+}
 
-		channel := m.outbound.GetCurrentChannel()
-		modelID := m.outbound.GetRequestedModel()
-		if channel != nil && modelID != "" {
-			m.modelCircuitBreaker.RecordSuccess(ctx, channel.ID, modelID)
+func (m *modelCircuitBreakerTracker) OnInboundRawResponse(ctx context.Context, response *httpclient.Response) (*httpclient.Response, error) {
+	if m.shouldTrack() {
+		state := m.outbound.state
+		if state.ResponseTerminalError == nil && state.video == nil && state.streamHealth == noHealthStream {
+			m.recordSuccess(ctx)
 		}
 	}
-
 	return response, nil
+}
+
+func (m *modelCircuitBreakerTracker) recordSuccess(ctx context.Context) {
+	m.releaseProbeLease()
+	channel := m.outbound.GetCurrentChannel()
+	modelID := m.outbound.GetRequestedModel()
+	if channel != nil && modelID != "" {
+		m.modelCircuitBreaker.RecordSuccess(ctx, channel.ID, modelID)
+	}
 }
 
 func (m *modelCircuitBreakerTracker) OnOutboundRawError(ctx context.Context, err error) {
@@ -101,7 +115,12 @@ func (m *modelCircuitBreakerTracker) OnOutboundRawError(ctx context.Context, err
 	wasProbe := m.probeActive
 	m.releaseProbeLease()
 
-	if errors.Is(err, context.Canceled) || invalidResponsesContinuation(err) {
+	fault := routeFault(ctx, m.outbound.state, err)
+	if fault.generation != 0 {
+		if fault.outcome(m.outbound.state.ChannelService, biz.WebSocketHealthBreaker) != biz.HealthGateOutcomeFailure {
+			return
+		}
+	} else if errors.Is(err, context.Canceled) || invalidResponsesContinuation(err) {
 		return
 	}
 
@@ -129,19 +148,16 @@ func (m *modelCircuitBreakerTracker) OnOutboundLlmStream(ctx context.Context, st
 		channelID = channel.ID
 	}
 
+	ws := routeWebSocket(m.outbound.state)
 	return &probeReleasingStream{
-		ctx:       ctx,
-		stream:    stream,
-		state:     m.outbound.state,
-		channelID: channelID,
-		modelID:   modelID,
-		release: func() {
-			if m.outbound != nil {
-				m.releaseProbeLease()
-			}
-		},
+		ctx:                 ctx,
+		stream:              stream,
+		state:               m.outbound.state,
+		channelID:           channelID,
+		modelID:             modelID,
+		tracker:             m,
+		webSocket:           ws != nil && ws.Connection != "",
 		released:            false,
-		recorded:            false,
 		modelCircuitBreaker: m.modelCircuitBreaker,
 	}, nil
 }
@@ -168,12 +184,14 @@ func (m *modelCircuitBreakerTracker) releaseProbeLease() {
 
 //nolint:containedctx // Checked.
 type probeReleasingStream struct {
-	ctx      context.Context
-	stream   streams.Stream[*llm.Response]
-	state    *PersistenceState
-	release  func()
-	released bool
-	recorded bool
+	ctx       context.Context
+	stream    streams.Stream[*llm.Response]
+	state     *PersistenceState
+	tracker   *modelCircuitBreakerTracker
+	webSocket bool
+	released  bool
+	hasUsage  bool
+	recorded  bool
 
 	modelCircuitBreaker *biz.ModelCircuitBreaker
 	channelID           int
@@ -190,20 +208,24 @@ func (s *probeReleasingStream) Current() *llm.Response {
 		return nil
 	}
 
-	if s.modelCircuitBreaker == nil {
+	// A Responses stream can report usage before a later disconnect.
+	if s.webSocket || s.modelCircuitBreaker == nil {
 		return event
 	}
 
-	if !s.recorded {
-		if tokenCount := event.Usage.GetCompletionTokens(); tokenCount != nil && *tokenCount > 0 {
-			if s.channelID != 0 && s.modelID != "" {
-				s.modelCircuitBreaker.RecordSuccess(s.ctx, s.channelID, s.modelID)
-			}
-			s.recorded = true
-		}
+	if !s.hasUsage {
+		tokenCount := event.Usage.GetCompletionTokens()
+		s.hasUsage = tokenCount != nil && *tokenCount > 0
 	}
-
+	s.recordAcceptedUsage()
 	return event
+}
+
+func (s *probeReleasingStream) recordAcceptedUsage() {
+	if s.hasUsage && !s.recorded && s.state.streamHealth != pendingHealthStream && s.channelID != 0 && s.modelID != "" {
+		s.modelCircuitBreaker.RecordSuccess(s.ctx, s.channelID, s.modelID)
+		s.recorded = true
+	}
 }
 
 func (s *probeReleasingStream) Err() error {
@@ -211,10 +233,35 @@ func (s *probeReleasingStream) Err() error {
 }
 
 func (s *probeReleasingStream) Close() error {
-	if !s.released && s.release != nil {
-		s.released = true
-		s.release()
+	if s.released {
+		return nil
 	}
-
-	return s.stream.Close()
+	s.released = true
+	if s.state.streamHealth == pendingHealthStream {
+		// Pre-read closes before notifying raw error middleware. The latter
+		// owns the probe so an empty probe failure still advances backoff.
+		return s.stream.Close()
+	}
+	if !s.webSocket {
+		// Pre-read may have consumed the only usage chunk before acceptance.
+		s.recordAcceptedUsage()
+		s.tracker.releaseProbeLease()
+		return s.stream.Close()
+	}
+	defer s.tracker.releaseProbeLease()
+	closeErr := s.stream.Close()
+	err := s.stream.Err()
+	if err == nil {
+		err = s.state.StreamTerminalError
+	}
+	if err == nil {
+		err = closeErr
+	}
+	if err == nil && (s.state.StreamCompleted || s.state.OutboundStreamTerminal == streamTerminalCompleted) && s.channelID != 0 && s.modelID != "" {
+		s.modelCircuitBreaker.RecordSuccess(s.ctx, s.channelID, s.modelID)
+	} else if fault := routeFault(s.ctx, s.state, err); fault.generation != 0 &&
+		fault.outcome(s.state.ChannelService, biz.WebSocketHealthBreaker) == biz.HealthGateOutcomeFailure {
+		s.modelCircuitBreaker.RecordError(s.ctx, s.channelID, s.modelID, s.tracker.probeActive)
+	}
+	return closeErr
 }

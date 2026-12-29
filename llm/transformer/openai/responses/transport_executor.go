@@ -72,21 +72,51 @@ func (e *transportExecutor) DoStream(ctx context.Context, r *httpclient.Request)
 }
 
 func (e *transportExecutor) doHTTP(ctx context.Context, r *httpclient.Request) (*httpclient.Response, error) {
-	if err := e.checkContinuation(ctx, r); err != nil {
+	r, err := e.prepareHTTP(ctx, r)
+	if err != nil {
 		return nil, err
 	}
-	return e.http.Do(ctx, PrepareHTTPDispatchRequest(r, e.stripPrevious))
+	return e.http.Do(ctx, r)
 }
+
 func (e *transportExecutor) streamHTTP(ctx context.Context, r *httpclient.Request) (streams.Stream[*httpclient.StreamEvent], error) {
-	if err := e.checkContinuation(ctx, r); err != nil {
+	r, err := e.prepareHTTP(ctx, r)
+	if err != nil {
 		return nil, err
 	}
-	r = PrepareHTTPDispatchRequest(r, e.stripPrevious)
 	if run := r.RunResponsesHTTPStream; run != nil {
 		return run(ctx, r, e.http.DoStream)
 	}
 	return e.http.DoStream(ctx, r)
 }
+
+func (e *transportExecutor) prepareHTTP(ctx context.Context, r *httpclient.Request) (*httpclient.Request, error) {
+	if err := e.checkContinuation(ctx, r); err != nil {
+		return nil, err
+	}
+	dispatch := PrepareHTTPDispatchRequest(r, e.stripPrevious)
+	// The channel's proxy override creates a fresh transport per attempt.
+	// Never borrow evidence from the configured client behind that override.
+	client, ok := e.http.(interface {
+		EstimateUpload(*httpclient.Request) httpclient.UploadEstimate
+	})
+	if !ok {
+		return dispatch, nil
+	}
+	dispatch, allowed := dispatch.PrepareHTTPUpload(ctx, client.EstimateUpload)
+	if !allowed {
+		return nil, &llm.ResponseError{
+			StatusCode: http.StatusServiceUnavailable,
+			Cause:      errors.Join(httpclient.ErrRequestNotSent, httpclient.ErrHTTPUploadBudget),
+			Detail: llm.ErrorDetail{
+				Type: "service_unavailable", Code: "http_upload_budget",
+				Message: "Insufficient time to upload the Responses HTTP request",
+			},
+		}
+	}
+	return dispatch, nil
+}
+
 func (e *transportExecutor) checkContinuation(ctx context.Context, r *httpclient.Request) error {
 	// The orchestrator removes previous_response_id only after restoring the history.
 	if (e.stripPrevious || shared.IsResponsesWebSocket(ctx)) && gjson.GetBytes(r.Body, "previous_response_id").String() != "" {

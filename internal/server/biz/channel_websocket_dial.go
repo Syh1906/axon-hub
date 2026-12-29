@@ -3,6 +3,7 @@ package biz
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -77,6 +78,7 @@ type wsDialProtection struct {
 	handshakes           [32]time.Duration
 	countHandshake, next int
 	budget               time.Duration
+	legacyBudget         time.Duration
 }
 
 type wsDialToken struct {
@@ -95,8 +97,9 @@ func (e *webSocketDialProtectedError) Unwrap() error             { return httpcl
 func (e *webSocketDialProtectedError) RetryAfter() time.Duration { return e.retryAfter }
 
 // BeginWebSocketDial is called only when the transport is about to create a
-// physical connection. The completion callback settles that dial exactly once.
-func (s *ChannelService) BeginWebSocketDial(ctx context.Context, key WebSocketScope) (func(httpclient.WebSocketObservation), error) {
+// physical connection. adaptiveBudget describes the deadline applied to this
+// dial, not the channel's potentially changed setting when it completes.
+func (s *ChannelService) BeginWebSocketDial(ctx context.Context, key WebSocketScope, adaptiveBudget bool) (func(httpclient.WebSocketObservation), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -108,7 +111,7 @@ func (s *ChannelService) BeginWebSocketDial(ctx context.Context, key WebSocketSc
 		cache.mu.Unlock()
 		return nil, &webSocketDialProtectedError{retryAfter: max(time.Duration(0), sample.dial.until.Sub(now))}
 	}
-	reason, _ := sample.decision()
+	reason, _ := sample.decision(false)
 	token := &wsDialToken{recovery: sample.dial.level > 0}
 	trial := token.recovery || reason == "websocket_unverified" && !sample.dial.accepted
 	if trial {
@@ -136,10 +139,12 @@ func (s *ChannelService) BeginWebSocketDial(ctx context.Context, key WebSocketSc
 			if cache.trials[key] == token {
 				delete(cache.trials, key)
 			}
-			if ctx.Err() != nil || observation.Stage != "handshake" || observation.Reason == "canceled" {
+			deadline, hasDeadline := ctx.Deadline()
+			if ctx.Err() != nil || hasDeadline && !completed.Before(deadline) || observation.Stage != "handshake" || observation.Reason == "canceled" {
 				return
 			}
 			sample := cache.entries[key]
+			sample.dial.observeHandshake(adaptiveBudget, observation)
 			sample.dial.complete(completed, token, observation)
 			cache.put(key, sample)
 		})
@@ -211,6 +216,40 @@ func (d *wsDialProtection) complete(at time.Time, token *wsDialToken, observatio
 		until := d.lastFailure.Add([3]time.Duration{10 * time.Second, 30 * time.Second, 60 * time.Second}[d.level-1])
 		if until.After(d.until) {
 			d.until = until
+		}
+	}
+}
+
+func (d *wsDialProtection) handshakeBudget(legacy bool) time.Duration {
+	if legacy {
+		if d.legacyBudget != 0 {
+			return d.legacyBudget
+		}
+		return 3 * time.Second
+	}
+	if d.budget != 0 {
+		return d.budget
+	}
+	return 8 * time.Second
+}
+
+func (d *wsDialProtection) observeHandshake(adaptiveBudget bool, observation httpclient.WebSocketObservation) {
+	switch observation.Reason {
+	case "accepted":
+		if observation.Handshake <= 0 {
+			return
+		}
+		d.handshakes[d.next] = observation.Handshake
+		d.next = (d.next + 1) % len(d.handshakes)
+		d.countHandshake = min(d.countHandshake+1, len(d.handshakes))
+		sorted := d.handshakes
+		slices.Sort(sorted[:d.countHandshake])
+		p95 := sorted[(d.countHandshake*95+99)/100-1]
+		d.budget = min(12*time.Second, max(5*time.Second, 4*p95))
+		d.legacyBudget = min(5*time.Second, max(2*time.Second, 4*p95))
+	case "timeout":
+		if adaptiveBudget {
+			d.budget = min(12*time.Second, d.handshakeBudget(false)+2*time.Second)
 		}
 	}
 }

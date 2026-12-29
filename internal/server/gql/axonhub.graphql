@@ -219,6 +219,12 @@ input ChannelProviderQuotaSettingsInput {
   ollama: OllamaQuotaSettingsInput
 }
 
+enum ResponsesHeartbeatMode {
+  off
+  observe
+  enforce
+}
+
 enum ResponsesTransportMode {
   AUTO
   PREFER_WS
@@ -260,6 +266,8 @@ type ChannelSettings {
   streamFirstEventTimeoutSeconds: Int
   nonStreamResponseTimeoutSeconds: Int
   responsesTransportMode: ResponsesTransportMode!
+  responsesHeartbeat: ResponsesHeartbeatMode!
+  responsesHandshakeLegacy: Boolean
   disableSessionReuse: Boolean!
   adaptedCapabilities: [String!]
   disabledEndpoints: [String!]
@@ -368,6 +376,8 @@ input ChannelSettingsInput {
   streamFirstEventTimeoutSeconds: Int
   nonStreamResponseTimeoutSeconds: Int
   responsesTransportMode: ResponsesTransportMode
+  responsesHeartbeat: ResponsesHeartbeatMode
+  responsesHandshakeLegacy: Boolean
   disableSessionReuse: Boolean
   adaptedCapabilities: [String!]
   disabledEndpoints: [String!]
@@ -423,6 +433,8 @@ input UpdateChannelSettingsInput {
   streamFirstEventTimeoutSeconds: Int
   nonStreamResponseTimeoutSeconds: Int
   responsesTransportMode: ResponsesTransportMode
+  responsesHeartbeat: ResponsesHeartbeatMode
+  responsesHandshakeLegacy: Boolean
   disableSessionReuse: Boolean
   adaptedCapabilities: [String!]
   disabledEndpoints: [String!]

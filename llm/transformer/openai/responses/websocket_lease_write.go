@@ -160,9 +160,20 @@ func (w *webSocketMessageWriter) Write(p []byte) (int, error) {
 		return 0, err
 	}
 	start := time.Now()
-	if finish := measureWebSocketTCP(l.conn.NetConn(), start, measure); finish != nil {
-		defer finish()
-	}
+	finish := measureWebSocketTCP(l.conn.NetConn(), start, measure)
+	var uploaded time.Time
+	defer func() {
+		// The TCP sampler still mutates measure until finish returns. Publish
+		// its final value before the phase callback can snapshot this attempt.
+		if finish != nil {
+			finish()
+		}
+		if !uploaded.IsZero() {
+			timing.FrameBytes = len(p)
+			l.trace.RecordWebSocket(*timing)
+			l.uploadedAt(uploaded)
+		}
+	}()
 	stop := context.AfterFunc(w.ctx, l.cancelWrite)
 	defer stop()
 	if w.onWrite != nil {
@@ -199,6 +210,7 @@ func (w *webSocketMessageWriter) Write(p []byte) (int, error) {
 	measure.Flushed = len(p)
 	recordFlush(measure, start)
 	measure.DurationUs = measure.LastFlushUs
+	uploaded = time.Now()
 	return len(p), nil
 }
 
@@ -224,7 +236,7 @@ func recordFlush(m *httpclient.WebSocketWriteTiming, start time.Time) {
 func (w *webSocketMessageWriter) claim(pc *pooledWebSocketConn) error {
 	for {
 		pc.mu.Lock()
-		if pc.unusable || pc.closed || pc.generation != w.lease.generation || (w.previous != "" && w.previous != pc.lastResponseID) {
+		if pc.unusable || pc.closed || pc.heartbeat.suspect || pc.generation != w.lease.generation || (w.previous != "" && w.previous != pc.lastResponseID) {
 			pc.mu.Unlock()
 			return shared.ResponsesRecoveryError()
 		}
@@ -232,6 +244,12 @@ func (w *webSocketMessageWriter) claim(pc *pooledWebSocketConn) error {
 			pc.writeState = writeBusiness
 			w.lease.frames = make(chan pooledWebSocketFrame)
 			pc.readerLease = w.lease
+			if pc.heartbeat.mode == "observe" || pc.heartbeat.mode == "enforce" {
+				w.lease.heartbeatScope = pc.heartbeat.scope
+			}
+			if !pc.heartbeat.lastPongAt.IsZero() {
+				w.timing.LastPongAt = new(pc.heartbeat.lastPongAt)
+			}
 			w.timing.AgeMs = time.Since(pc.createdAt).Milliseconds()
 			if pc.used {
 				w.timing.IdleMs = time.Since(pc.lastUsedAt).Milliseconds()
@@ -261,12 +279,16 @@ func (w *webSocketMessageWriter) claim(pc *pooledWebSocketConn) error {
 
 func (pc *pooledWebSocketConn) releaseWrite() {
 	pc.mu.Lock()
+	pc.releaseWriteLocked()
+	pc.mu.Unlock()
+}
+
+func (pc *pooledWebSocketConn) releaseWriteLocked() {
 	pc.writeState = writeIdle
 	if pc.writeReady != nil {
 		close(pc.writeReady)
 		pc.writeReady = nil
 	}
-	pc.mu.Unlock()
 }
 
 func (l *webSocketLease) cancelWrite() {

@@ -37,7 +37,7 @@ func TestWebSocketDialAdmissionDistinguishesLocalAndPhysicalFailures(t *testing.
 	service := new(biz.ChannelService)
 	key := biz.WebSocketScope{ChannelID: 1, Model: "m"}
 	policy := &httpclient.ResponsesWebSocketPolicy{HTTPURL: server.URL, BeginDial: func(ctx context.Context) (func(httpclient.WebSocketObservation), error) {
-		return service.BeginWebSocketDial(ctx, key)
+		return service.BeginWebSocketDial(ctx, key, true)
 	}}
 	ctx, cancel := context.WithTimeout(shared.WithResponsesWebSocket(t.Context()), 5*time.Second)
 	defer cancel()

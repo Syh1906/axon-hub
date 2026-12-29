@@ -51,7 +51,10 @@ func TestBudgetOwnerRecoveryClosesRecentOrphanAndSettlesLateCost(t *testing.T) {
 				require.Zero(t, account.Reserved)
 			}
 			require.Equal(t, request.StatusFailed, f.db.Request.GetX(f.ctx, req.ID).Status)
-			require.Equal(t, "execution_owner_lost", f.db.RequestExecution.GetX(f.ctx, execution.ID).Failure.Code)
+			failure := f.db.RequestExecution.GetX(f.ctx, execution.ID).Failure
+			require.Equal(t, "execution_owner_lost", failure.Code)
+			require.Equal(t, sent, failure.MayHaveExecuted)
+			require.Equal(t, !sent, failure.ConfirmedUnsent)
 			require.Error(t, f.service.MarkSent(f.ctx, execution.ID))
 			active, err := f.service.renewAttemptOwner(f.ctx, execution.ID)
 			require.Error(t, err)

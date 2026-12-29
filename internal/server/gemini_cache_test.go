@@ -36,7 +36,8 @@ func geminiTestRouter(t *testing.T, h *codexRouteHarness) func(api.GeminiCacheCo
 	return func(config api.GeminiCacheConfig) *gin.Engine {
 		e := gin.New()
 		e.Use(middleware.WithEntClient(h.db))
-		registerGeminiRoutes(&Server{Engine: e, Config: Config{GeminiExplicitCache: config, LLMRequestTimeout: 5 * time.Second}}, handler, Services{AuthService: auth, SystemService: h.system, RequestService: h.requests})
+		inferenceRoot := e.Group("", middleware.WithTimeout(5*time.Second), middleware.WithInferenceDeadline())
+		registerGeminiRoutes(&Server{Engine: e, Config: Config{GeminiExplicitCache: config, LLMRequestTimeout: 5 * time.Second}}, inferenceRoot, handler, Services{AuthService: auth, SystemService: h.system, RequestService: h.requests})
 		return e
 	}
 }

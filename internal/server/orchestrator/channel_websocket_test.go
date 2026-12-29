@@ -166,7 +166,7 @@ func TestChannelWebSocketWithoutSnapshotRequiresMatchingLiveGeneration(t *testin
 			service.RecordWebSocketObservation(key, "m", raw.URL, "", "traffic", time.Now().Add(-time.Minute), 1, httpclient.WebSocketObservation{Stage: "handshake", Reason: "upgrade_rejected"})
 			err := p.configureWebSocket(ctx, raw, &ent.RequestExecution{Selection: &objects.RequestExecutionSelection{}})
 			require.NoError(t, err)
-			require.Equal(t, 3*time.Second, raw.ResponsesWebSocket.HandshakeTimeout)
+			require.Equal(t, 8*time.Second, raw.ResponsesWebSocket.HandshakeTimeout)
 			if tc.snapshot {
 				require.Empty(t, raw.ResponsesWebSocket.HTTPReason, "a retained snapshot registers recovery despite the saved rejection and dead socket")
 				require.NotNil(t, raw.ResponsesWebSocket.RestoreBeforeWrite)

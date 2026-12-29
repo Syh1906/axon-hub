@@ -34,12 +34,12 @@ func TestWebSocketDialFailureClassification(t *testing.T) {
 			s := new(ChannelService)
 			key := WebSocketScope{ChannelID: 1, Model: "m"}
 			for range 3 {
-				finish, err := s.BeginWebSocketDial(t.Context(), key)
+				finish, err := s.BeginWebSocketDial(t.Context(), key, true)
 				require.NoError(t, err)
 				finish(httpclient.WebSocketObservation{Stage: "handshake", Reason: tc.reason, Status: tc.status})
 				finish(httpclient.WebSocketObservation{Stage: "handshake", Reason: tc.reason, Status: tc.status})
 			}
-			_, err := s.BeginWebSocketDial(t.Context(), key)
+			_, err := s.BeginWebSocketDial(t.Context(), key, true)
 			if tc.counted {
 				require.ErrorIs(t, err, httpclient.ErrWebSocketDialProtected)
 				var retry interface{ RetryAfter() time.Duration }
@@ -57,25 +57,25 @@ func TestWebSocketDialTrialHandshakeReleaseAndCancellationCAS(t *testing.T) {
 	s := new(ChannelService)
 	key := WebSocketScope{ChannelID: 1, Model: "m"}
 	ctx, cancel := context.WithCancel(t.Context())
-	old, err := s.BeginWebSocketDial(ctx, key)
+	old, err := s.BeginWebSocketDial(ctx, key, true)
 	require.NoError(t, err)
-	_, err = s.BeginWebSocketDial(t.Context(), key)
+	_, err = s.BeginWebSocketDial(t.Context(), key, true)
 	require.ErrorIs(t, err, httpclient.ErrWebSocketDialProtected)
 	cancel()
 	old(httpclient.WebSocketObservation{Stage: "handshake", Reason: "timeout"})
-	current, err := s.BeginWebSocketDial(t.Context(), key)
+	current, err := s.BeginWebSocketDial(t.Context(), key, true)
 	require.NoError(t, err)
 	old(httpclient.WebSocketObservation{Stage: "handshake", Reason: "accepted"})
-	_, err = s.BeginWebSocketDial(t.Context(), key)
+	_, err = s.BeginWebSocketDial(t.Context(), key, true)
 	require.ErrorIs(t, err, httpclient.ErrWebSocketDialProtected, "old completion/cancellation cannot release current token")
 	current(httpclient.WebSocketObservation{Stage: "handshake", Reason: "accepted"})
-	first, err := s.BeginWebSocketDial(t.Context(), key)
+	first, err := s.BeginWebSocketDial(t.Context(), key, true)
 	require.NoError(t, err)
-	second, err := s.BeginWebSocketDial(t.Context(), key)
+	second, err := s.BeginWebSocketDial(t.Context(), key, true)
 	require.NoError(t, err, "accepted unlocks concurrent handshakes without waiting for a model result")
 	first(httpclient.WebSocketObservation{Stage: "handshake", Reason: "other", Status: 500})
 	second(httpclient.WebSocketObservation{Stage: "handshake", Reason: "other", Status: 500})
-	reason, _ := s.WebSocketDecision(key)
+	reason, _ := s.WebSocketDecision(key, false)
 	require.Equal(t, "websocket_unverified", reason)
 	require.Zero(t, s.wsEvidence.entries[key].dial.count)
 }
@@ -84,7 +84,7 @@ func TestWebSocketDialProtectionExpiryEscalatesSingleTrial(t *testing.T) {
 	s := new(ChannelService)
 	key := WebSocketScope{ChannelID: 1, Model: "m"}
 	for range 3 {
-		finish, err := s.BeginWebSocketDial(t.Context(), key)
+		finish, err := s.BeginWebSocketDial(t.Context(), key, true)
 		require.NoError(t, err)
 		finish(httpclient.WebSocketObservation{Stage: "handshake", Reason: "timeout"})
 	}
@@ -96,9 +96,9 @@ func TestWebSocketDialProtectionExpiryEscalatesSingleTrial(t *testing.T) {
 			sample.dial.failures[i] = time.Now().Add(-time.Minute)
 		}
 		s.wsEvidence.entries[key] = sample
-		finish, err := s.BeginWebSocketDial(t.Context(), key)
+		finish, err := s.BeginWebSocketDial(t.Context(), key, true)
 		require.NoError(t, err)
-		_, err = s.BeginWebSocketDial(t.Context(), key)
+		_, err = s.BeginWebSocketDial(t.Context(), key, true)
 		require.ErrorIs(t, err, httpclient.ErrWebSocketDialProtected)
 		at := time.Now()
 		finish(httpclient.WebSocketObservation{Stage: "handshake", Reason: "other", Status: 503})
@@ -108,7 +108,7 @@ func TestWebSocketDialProtectionExpiryEscalatesSingleTrial(t *testing.T) {
 	sample := s.wsEvidence.entries[key]
 	sample.dial.until = time.Now().Add(-time.Second)
 	s.wsEvidence.entries[key] = sample
-	finish, err := s.BeginWebSocketDial(t.Context(), key)
+	finish, err := s.BeginWebSocketDial(t.Context(), key, true)
 	require.NoError(t, err)
 	finish(httpclient.WebSocketObservation{Stage: "handshake", Reason: "accepted"})
 	require.Zero(t, s.wsEvidence.entries[key].dial.level)
@@ -169,12 +169,12 @@ func TestWebSocketProtocolObservationsAndReuseIgnoreDialProtection(t *testing.T)
 	require.Zero(t, s.wsEvidence.entries[key].dial.count)
 	s.RecordWebSocketObservation(key, "m", "", "", "traffic", time.Now(), 2, httpclient.WebSocketObservation{Stage: "model", Reason: "verified"})
 	for range 3 {
-		finish, err := s.BeginWebSocketDial(t.Context(), key)
+		finish, err := s.BeginWebSocketDial(t.Context(), key, true)
 		require.NoError(t, err)
 		finish(httpclient.WebSocketObservation{Stage: "handshake", Reason: "timeout"})
 	}
-	reason, _ := s.WebSocketTrafficDecision(key)
+	reason, _ := s.WebSocketTrafficDecision(key, false)
 	require.Empty(t, reason, "routing must allow a healthy pooled connection while new dials are protected")
-	_, err := s.BeginWebSocketDial(t.Context(), key)
+	_, err := s.BeginWebSocketDial(t.Context(), key, true)
 	require.ErrorIs(t, err, httpclient.ErrWebSocketDialProtected)
 }

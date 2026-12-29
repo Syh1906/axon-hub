@@ -31,6 +31,7 @@ type healthGateAttemptTracker struct {
 	ticket      biz.HealthGateTicket
 	lastOutcome biz.HealthGateOutcome
 	lastInfo    biz.HealthGateErrorInfo
+	lastFault   webSocketRouteFault
 	lastResort  bool
 	decision    *healthGateRequestDecision
 	committed   bool
@@ -54,6 +55,12 @@ func (m *healthGateAttemptTracker) finishActive(ctx context.Context) {
 	ctx, cancel := xcontext.DetachWithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	state := m.outbound.state
+	if m.lastFault.generation != 0 {
+		m.lastOutcome = m.lastFault.outcome(state.ChannelService, biz.WebSocketHealthGate)
+		if m.lastOutcome == biz.HealthGateOutcomeNeutral {
+			m.lastInfo = biz.HealthGateErrorInfo{}
+		}
+	}
 	resolve := currentHealthGateConfig(ctx, state.RetryPolicyProvider, state.ChannelService, m.channel, m.policy)
 	if err := m.gate.Finish(ctx, m.ticket, resolve, m.lastOutcome, m.lastInfo); err != nil {
 		log.Warn(ctx, "failed to finalize health gate attempt", log.Cause(err))
@@ -96,6 +103,7 @@ func (m *healthGateAttemptTracker) OnOutboundRawRequest(ctx context.Context, req
 	m.lastResort = lastResort
 	m.lastOutcome = biz.HealthGateOutcomeNeutral
 	m.lastInfo = biz.HealthGateErrorInfo{}
+	m.lastFault = webSocketRouteFault{}
 	ticket, ok, err := m.gate.Begin(ctx, key, resolve, allowProbe, lastResort)
 	if err != nil {
 		return nil, err
@@ -115,8 +123,16 @@ func (m *healthGateAttemptTracker) OnOutboundRawError(ctx context.Context, err e
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.active {
-		m.lastOutcome = classifyHealthGateOutcome(ctx, err)
-		m.lastInfo = healthGateErrorInfo(err)
+		m.recordError(ctx, err)
+	}
+}
+
+func (m *healthGateAttemptTracker) recordError(ctx context.Context, err error) {
+	m.lastOutcome = classifyHealthGateOutcome(ctx, err)
+	m.lastInfo = healthGateErrorInfo(err)
+	m.lastFault = routeFault(ctx, m.outbound.state, err)
+	if m.lastFault.generation != 0 {
+		m.lastOutcome = biz.HealthGateOutcomeFailure
 	}
 }
 
@@ -150,6 +166,7 @@ func (m *healthGateAttemptTracker) finalize(ctx context.Context, err error, stre
 	}
 	if err == nil {
 		m.lastOutcome = biz.HealthGateOutcomeSuccess
+		m.lastFault = webSocketRouteFault{}
 		m.lastInfo = biz.HealthGateErrorInfo{}
 		if healthGateClientCanceled(ctx) {
 			m.lastOutcome = biz.HealthGateOutcomeNeutral
@@ -157,8 +174,7 @@ func (m *healthGateAttemptTracker) finalize(ctx context.Context, err error, stre
 	} else if m.active {
 		// The final error can be synthesized after the raw error callback (timeouts,
 		// empty bodies); use its classification when it carries new information.
-		m.lastOutcome = classifyHealthGateOutcome(ctx, err)
-		m.lastInfo = healthGateErrorInfo(err)
+		m.recordError(ctx, err)
 	}
 	failure := m.lastResort && m.lastOutcome == biz.HealthGateOutcomeFailure
 	m.finishActive(ctx)
@@ -209,7 +225,7 @@ func (s *healthGateStream) Close() error {
 		// A structured failed terminal can end the converted stream cleanly.
 		// Preserve this request error when deciding health after commitment too.
 		continuationError := invalidResponsesContinuation(s.state.StreamTerminalError)
-		if continuationError {
+		if continuationError || streamErr == nil {
 			streamErr = s.state.StreamTerminalError
 		} else {
 			continuationError = invalidResponsesContinuation(streamErr)
@@ -233,6 +249,10 @@ func (s *healthGateStream) Close() error {
 		}
 		m.lastInfo = healthGateErrorInfo(streamErr)
 		if m.committed {
+			m.lastFault = webSocketRouteFault{}
+			if outcome == biz.HealthGateOutcomeUnstable || outcome == biz.HealthGateOutcomeFailure {
+				m.lastFault = routeFault(s.ctx, s.state, streamErr)
+			}
 			m.finishActive(s.ctx)
 			m.finishSession(s.ctx, outcome == biz.HealthGateOutcomeSuccess && !healthGateClientCanceled(s.ctx))
 		}

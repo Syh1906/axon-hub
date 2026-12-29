@@ -799,6 +799,8 @@ type ComplexityRoot struct {
 		Proxy                           func(childComplexity int) int
 		QuotaRoutingMode                func(childComplexity int) int
 		RateLimit                       func(childComplexity int) int
+		ResponsesHandshakeLegacy        func(childComplexity int) int
+		ResponsesHeartbeat              func(childComplexity int) int
 		ResponsesServiceTierOverride    func(childComplexity int) int
 		ResponsesTierSupport            func(childComplexity int) int
 		ResponsesTransportMode          func(childComplexity int) int
@@ -7201,6 +7203,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.ChannelSettings.RateLimit(childComplexity), true
+	case "ChannelSettings.responsesHandshakeLegacy":
+		if e.complexity.ChannelSettings.ResponsesHandshakeLegacy == nil {
+			break
+		}
+
+		return e.complexity.ChannelSettings.ResponsesHandshakeLegacy(childComplexity), true
+	case "ChannelSettings.responsesHeartbeat":
+		if e.complexity.ChannelSettings.ResponsesHeartbeat == nil {
+			break
+		}
+
+		return e.complexity.ChannelSettings.ResponsesHeartbeat(childComplexity), true
 	case "ChannelSettings.responsesServiceTierOverride":
 		if e.complexity.ChannelSettings.ResponsesServiceTierOverride == nil {
 			break
@@ -34976,6 +34990,10 @@ func (ec *executionContext) fieldContext_Channel_settings(_ context.Context, fie
 				return ec.fieldContext_ChannelSettings_nonStreamResponseTimeoutSeconds(ctx, field)
 			case "responsesTransportMode":
 				return ec.fieldContext_ChannelSettings_responsesTransportMode(ctx, field)
+			case "responsesHeartbeat":
+				return ec.fieldContext_ChannelSettings_responsesHeartbeat(ctx, field)
+			case "responsesHandshakeLegacy":
+				return ec.fieldContext_ChannelSettings_responsesHandshakeLegacy(ctx, field)
 			case "disableSessionReuse":
 				return ec.fieldContext_ChannelSettings_disableSessionReuse(ctx, field)
 			case "adaptedCapabilities":
@@ -41187,6 +41205,64 @@ func (ec *executionContext) fieldContext_ChannelSettings_responsesTransportMode(
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type ResponsesTransportMode does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelSettings_responsesHeartbeat(ctx context.Context, field graphql.CollectedField, obj *objects.ChannelSettings) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelSettings_responsesHeartbeat,
+		func(ctx context.Context) (any, error) {
+			return obj.ResponsesHeartbeat, nil
+		},
+		nil,
+		ec.marshalNResponsesHeartbeatMode2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐResponsesHeartbeatMode,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelSettings_responsesHeartbeat(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelSettings",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type ResponsesHeartbeatMode does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelSettings_responsesHandshakeLegacy(ctx context.Context, field graphql.CollectedField, obj *objects.ChannelSettings) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelSettings_responsesHandshakeLegacy,
+		func(ctx context.Context) (any, error) {
+			return obj.ResponsesHandshakeLegacy, nil
+		},
+		nil,
+		ec.marshalOBoolean2ᚖbool,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelSettings_responsesHandshakeLegacy(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelSettings",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
 		},
 	}
 	return fc, nil
@@ -121566,7 +121642,7 @@ func (ec *executionContext) unmarshalInputChannelSettingsInput(ctx context.Conte
 		asMap[k] = v
 	}
 
-	fieldsInOrder := [...]string{"protocolPolicy", "responsesServiceTierOverride", "serviceTierBilling", "responsesTierSupport", "cacheWriteBilling", "modelContexts", "upstreamAddresses", "addressFailover", "streamFirstEventTimeoutSeconds", "nonStreamResponseTimeoutSeconds", "responsesTransportMode", "disableSessionReuse", "adaptedCapabilities", "disabledEndpoints", "allowWebSearchTool", "allowImageGenerationTool", "extraModelPrefix", "modelMappings", "autoTrimedModelPrefixes", "hideOriginalModels", "hideMappedModels", "lowercaseModelId", "proxy", "transformOptions", "headerOverrideOperations", "bodyOverrideOperations", "passThroughUserAgent", "passThroughBody", "rateLimit", "retryableStatusCodes", "retryableErrorPatterns", "maxSingleChannelRetries", "modelProtocols", "apiKeyStrategy", "apiKeyRoundRobinSwitchAfter", "providerQuota", "primaryApiFormat", "healthGateFailureThreshold", "forceOneHourPromptCache", "quotaRoutingMode"}
+	fieldsInOrder := [...]string{"protocolPolicy", "responsesServiceTierOverride", "serviceTierBilling", "responsesTierSupport", "cacheWriteBilling", "modelContexts", "upstreamAddresses", "addressFailover", "streamFirstEventTimeoutSeconds", "nonStreamResponseTimeoutSeconds", "responsesTransportMode", "responsesHeartbeat", "responsesHandshakeLegacy", "disableSessionReuse", "adaptedCapabilities", "disabledEndpoints", "allowWebSearchTool", "allowImageGenerationTool", "extraModelPrefix", "modelMappings", "autoTrimedModelPrefixes", "hideOriginalModels", "hideMappedModels", "lowercaseModelId", "proxy", "transformOptions", "headerOverrideOperations", "bodyOverrideOperations", "passThroughUserAgent", "passThroughBody", "rateLimit", "retryableStatusCodes", "retryableErrorPatterns", "maxSingleChannelRetries", "modelProtocols", "apiKeyStrategy", "apiKeyRoundRobinSwitchAfter", "providerQuota", "primaryApiFormat", "healthGateFailureThreshold", "forceOneHourPromptCache", "quotaRoutingMode"}
 	for _, k := range fieldsInOrder {
 		v, ok := asMap[k]
 		if !ok {
@@ -121650,6 +121726,20 @@ func (ec *executionContext) unmarshalInputChannelSettingsInput(ctx context.Conte
 				return it, err
 			}
 			it.ResponsesTransportMode = data
+		case "responsesHeartbeat":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("responsesHeartbeat"))
+			data, err := ec.unmarshalOResponsesHeartbeatMode2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐResponsesHeartbeatMode(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ResponsesHeartbeat = data
+		case "responsesHandshakeLegacy":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("responsesHandshakeLegacy"))
+			data, err := ec.unmarshalOBoolean2ᚖbool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ResponsesHandshakeLegacy = data
 		case "disableSessionReuse":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("disableSessionReuse"))
 			data, err := ec.unmarshalOBoolean2bool(ctx, v)
@@ -141124,7 +141214,7 @@ func (ec *executionContext) unmarshalInputUpdateChannelSettingsInput(ctx context
 		asMap[k] = v
 	}
 
-	fieldsInOrder := [...]string{"protocolPolicy", "responsesServiceTierOverride", "serviceTierBilling", "responsesTierSupport", "streamFirstEventTimeoutSeconds", "nonStreamResponseTimeoutSeconds", "responsesTransportMode", "disableSessionReuse", "adaptedCapabilities", "disabledEndpoints", "allowWebSearchTool", "allowImageGenerationTool", "extraModelPrefix", "modelMappings", "autoTrimedModelPrefixes", "hideOriginalModels", "hideMappedModels", "lowercaseModelId", "proxy", "transformOptions", "headerOverrideOperations", "bodyOverrideOperations", "passThroughUserAgent", "passThroughBody", "rateLimit", "retryableStatusCodes", "retryableErrorPatterns", "modelProtocols", "apiKeyStrategy", "apiKeyRoundRobinSwitchAfter", "providerQuota", "quotaRoutingMode"}
+	fieldsInOrder := [...]string{"protocolPolicy", "responsesServiceTierOverride", "serviceTierBilling", "responsesTierSupport", "streamFirstEventTimeoutSeconds", "nonStreamResponseTimeoutSeconds", "responsesTransportMode", "responsesHeartbeat", "responsesHandshakeLegacy", "disableSessionReuse", "adaptedCapabilities", "disabledEndpoints", "allowWebSearchTool", "allowImageGenerationTool", "extraModelPrefix", "modelMappings", "autoTrimedModelPrefixes", "hideOriginalModels", "hideMappedModels", "lowercaseModelId", "proxy", "transformOptions", "headerOverrideOperations", "bodyOverrideOperations", "passThroughUserAgent", "passThroughBody", "rateLimit", "retryableStatusCodes", "retryableErrorPatterns", "modelProtocols", "apiKeyStrategy", "apiKeyRoundRobinSwitchAfter", "providerQuota", "quotaRoutingMode"}
 	for _, k := range fieldsInOrder {
 		v, ok := asMap[k]
 		if !ok {
@@ -141180,6 +141270,20 @@ func (ec *executionContext) unmarshalInputUpdateChannelSettingsInput(ctx context
 				return it, err
 			}
 			it.ResponsesTransportMode = data
+		case "responsesHeartbeat":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("responsesHeartbeat"))
+			data, err := ec.unmarshalOResponsesHeartbeatMode2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐResponsesHeartbeatMode(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ResponsesHeartbeat = data
+		case "responsesHandshakeLegacy":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("responsesHandshakeLegacy"))
+			data, err := ec.unmarshalOBoolean2ᚖbool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ResponsesHandshakeLegacy = data
 		case "disableSessionReuse":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("disableSessionReuse"))
 			data, err := ec.unmarshalOBoolean2ᚖbool(ctx, v)
@@ -153368,6 +153472,13 @@ func (ec *executionContext) _ChannelSettings(ctx context.Context, sel ast.Select
 			if out.Values[i] == graphql.Null {
 				atomic.AddUint32(&out.Invalids, 1)
 			}
+		case "responsesHeartbeat":
+			out.Values[i] = ec._ChannelSettings_responsesHeartbeat(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "responsesHandshakeLegacy":
+			out.Values[i] = ec._ChannelSettings_responsesHandshakeLegacy(ctx, field, obj)
 		case "disableSessionReuse":
 			out.Values[i] = ec._ChannelSettings_disableSessionReuse(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -188899,6 +189010,16 @@ func (ec *executionContext) unmarshalNRequestWhereInput2ᚖgithubᚗcomᚋlooplj
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
+func (ec *executionContext) unmarshalNResponsesHeartbeatMode2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐResponsesHeartbeatMode(ctx context.Context, v any) (objects.ResponsesHeartbeatMode, error) {
+	var res objects.ResponsesHeartbeatMode
+	err := res.UnmarshalGQL(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalNResponsesHeartbeatMode2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐResponsesHeartbeatMode(ctx context.Context, sel ast.SelectionSet, v objects.ResponsesHeartbeatMode) graphql.Marshaler {
+	return v
+}
+
 func (ec *executionContext) unmarshalNResponsesServiceTierOverride2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐResponsesServiceTierOverride(ctx context.Context, v any) (objects.ResponsesServiceTierOverride, error) {
 	var res objects.ResponsesServiceTierOverride
 	err := res.UnmarshalGQL(v)
@@ -197660,6 +197781,32 @@ func (ec *executionContext) unmarshalORequestWhereInput2ᚖgithubᚗcomᚋlooplj
 	}
 	res, err := ec.unmarshalInputRequestWhereInput(ctx, v)
 	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) unmarshalOResponsesHeartbeatMode2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐResponsesHeartbeatMode(ctx context.Context, v any) (objects.ResponsesHeartbeatMode, error) {
+	var res objects.ResponsesHeartbeatMode
+	err := res.UnmarshalGQL(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalOResponsesHeartbeatMode2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐResponsesHeartbeatMode(ctx context.Context, sel ast.SelectionSet, v objects.ResponsesHeartbeatMode) graphql.Marshaler {
+	return v
+}
+
+func (ec *executionContext) unmarshalOResponsesHeartbeatMode2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐResponsesHeartbeatMode(ctx context.Context, v any) (*objects.ResponsesHeartbeatMode, error) {
+	if v == nil {
+		return nil, nil
+	}
+	var res = new(objects.ResponsesHeartbeatMode)
+	err := res.UnmarshalGQL(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalOResponsesHeartbeatMode2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐResponsesHeartbeatMode(ctx context.Context, sel ast.SelectionSet, v *objects.ResponsesHeartbeatMode) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return v
 }
 
 func (ec *executionContext) unmarshalOResponsesServiceTierOverride2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐResponsesServiceTierOverride(ctx context.Context, v any) (objects.ResponsesServiceTierOverride, error) {
