@@ -1,24 +1,24 @@
-# v1.0.0-rc1-fork.66
+# v1.0.0-rc1-fork.67
 
-## 分组报销与严谨未计价账务口径
+## 渠道与模型缓存命中率及有效时长只读查询（Issue #14）
 
-- 新增请求级三态派发证据 `requests.billing_dispatched`，在派发回撤、本地失败、普通 HTTP 首次建连前失败及预算预占失主恢复路径下记录确证未派发，并同步纳入统计失效白名单与在线请求备份/恢复。
-- 统计与归档（`billing_version = 2`，免计费归档行 `pricing_complete = NULL`）排除确证未派发的失败/取消请求以及无账单 `openai/alpha_search` 直通搜索请求，避免误报未计价，同时不计入完整计价请求数、不稀释单次均价。已派发给上游（含竞速全失败）或缺少派发证据（历史 `NULL` 行或 `v1` 旧归档）但无账单的失败/取消请求仍保留待核验。
-- 分组月度摘要与月榜向报表插件透传完整计价请求数 `priced`（配合 `syh1906.group-reimbursement` 0.3.0，分组存在未计价请求但已有完整计价请求或舍入后已有非零费用时正常计算展示金额并保留「待核验」，全无完整计价且舍入后费用为 0 时保持留空）。
-- 渠道维度统计快照升至版本 7 并退场 `fork.31` 渠道快升路径，避免历史渠道快照残留 `openai/alpha_search` 旧未计价计数，同时继续保留已删除渠道历史。
+- 在 `/admin/graphql` 新增只读查询 `channelModelCacheRetentionStats`，按「渠道 × 实际执行模型」汇总全量缓存命中率（64 位 `Int64` Token 计数）及同会话续轮缓存有效时长，同时输出 `rawDataAvailableFrom` 与 `partialRawCoverage` 区分无记录与历史明细已清理。
+- 服务账号需同时持有 `read_requests` 与 `read_channels` 且严格按所属 `project_id` 隔离聚合事实、硬删渠道快照回填、跨窗口回溯与 60 秒结果缓存，拒绝 `personal` 密钥与越权 `projectID`；管理员用户按系统/项目级权限查询，绝不暴露密钥、内部 `key_ref` 或 `base_url`。
+- 在 OpenAI Chat/Images/Responses、Anthropic、Gemini 及 OpenRouter、NanoGPT、Cline、Copilot、Sub2API 等出站路径记录显式缓存读量上报标记，经 `usage_logs.prompt_cached_tokens_reported` 与 `budget_charges.usage_cached_tokens_reported` 持久化并纳入在线备份与恢复，区分「明确上报 0 缓存读量」与「未上报缓存详情」。
+- 续轮配对统一基于采用执行的创建时间轴批量回溯跨窗口前驱与三态上游身份，在完整同模型跨渠道会话序列上划分互斥五桶，并在有效样本达到门槛后计算夹紧在 `[300s, maxGapSeconds]` 的参考推测时长。
 
-## 密钥管理、预算锁与前端安全错误契约
+## Responses WebSocket 大历史续聊、连接复用与传输观测
 
-- 统一个人密钥删除、批量管理、预算保存/重置及渠道倍率写入的主库权威权限校验与行级锁，禁止 `noauth` 密钥写入，并在批量管理提交后精确失效已提交密钥缓存（回滚行不触发缓存失效）。
-- 修复 `allowedIps` 空值处理与 PostgreSQL 双赋值冲突，完善模型映射导入校验与角色权限更新语义；管理端统一 GraphQL、multipart 与 REST 安全错误分类与弹窗去重。
+- 引入 Responses HTTP 转 WS 超过 16 MiB 大历史混合前缀证据（支持 `off`/`shadow`/`trial` 灰度与单连接模式锁定），默认关闭；延后 `enforce` 路径的 PNG 压缩至写帧与 HTTP 回退阶段，避免压缩前后与前缀匹配冲突。
+- 过滤反代源端口头（`X-Real-Port`、`X-Remote-Port`、`X-Client-Port`）避免无谓打散 WS 连接池，新增 21 MiB 请求体零拷贝协议适配、分段传输耗时、脱敏连接池未命中归因、工具调用首字计时及不可恢复拒收关联日志。
 
-## Responses WebSocket 与跨协议模型目录
+## 宿主机容量治理与依赖整理
 
-- 统一 Responses WebSocket 握手、上传与首事件阶段期限，完善探活回显、礼貌关闭、路由健康判定、计费重放保护及推理请求读体期限。
-- 跨协议模型目录（Issue #11）默认补齐仅支持 Messages 或 Gemini 的模型输入模态与推理能力，混合路由按各渠道映射交集返回推理档位。
+- 新增 `scripts/maintenance/compose_disk.py` 及配套单测、systemd 与 logrotate 模板，支持在部署验收后按目录锁和升级收据安全清理旧镜像并定期记录磁盘与数据库容量。
+- 同步 `go.mod` 直接依赖声明并清理 `go.sum` 过期散列。
 
 ## 升级与回退
 
-本版提供 Linux amd64 和 arm64 镜像，固定摘要见 `release.json`。从 fork.65 升级时由 Ent 自动新增可空列 `requests.billing_dispatched`，无新增 data migration 或必填配置，升级无需创建数据库备份。升级后后台统计任务会按小时分段重新生成共享费用小时快照、渠道维度快照、分组费用日快照和分组费用累计榜。
+本版为精简正式版，提供 Linux amd64 和 arm64 镜像，固定摘要见 `release.json`。从 fork.66 升级时由 Ent 自动新增 `usage_logs.prompt_cached_tokens_reported` 与 `budget_charges.usage_cached_tokens_reported` 两列可空布尔列，无新增 data migration 或必填配置，升级无需创建数据库备份。
 
-单实例重建会断开现有 WebSocket 并清空进程内历史，升级前请先核对在途请求。如需回退，可切回 fork.65 的固定镜像摘要；回退后保留既有数据列，但将失去本版的严谨未计价口径、分组 `priced` 透传、密钥批量行级隔离与 Responses WebSocket 阶段期限改进。切换镜像不会撤销已发往上游的请求。
+单实例重建会断开现有 WebSocket 并清空进程内历史，升级前请先核对在途请求。如需回退，可切回 fork.66 的固定镜像摘要；回退仅切回应用进程，不会撤销新增可空列及已写入的业务数据，且将失去本版的缓存命中率只读查询与 Responses WS 大历史优化。切换镜像不会撤销已发往上游的请求。
