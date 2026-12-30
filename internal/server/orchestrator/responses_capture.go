@@ -20,6 +20,7 @@ import (
 type responsesCompletion struct {
 	restoredBytes  int
 	observeHistory func(string)
+	trace          *httpclient.TransportTrace
 	output         responses.HistoryOutput
 	mu             sync.Mutex
 	body           []byte
@@ -270,10 +271,45 @@ func (c *responsesContinuation) remember(ctx context.Context, body []byte) {
 			if reason == "stored" {
 				fullTurnsLeft = int(record.FullTurnsLeft)
 			}
-			log.Info(ctx, "Responses WS continuation committed",
-				log.Int("channel_id", origin.ChannelID), log.String("history", reason),
-				log.Bool("recovered", c.recoveryOrigin != nil), log.Bool("adaptive_full", c.adaptiveFull),
-				log.Int("full_turns_left", fullTurnsLeft))
+			nextDeltaSucceeded := !c.interrupted && c.owner != nil && c.owner.RecoveredRefusals > 0 && c.recoveryOrigin == nil && !c.complete
+			fields := []log.Field{
+				log.Int("channel_id", origin.ChannelID),
+				log.String("history", reason),
+				log.Bool("recovered", c.recoveryOrigin != nil),
+				log.Bool("adaptive_full", c.adaptiveFull),
+				log.Bool("interrupted", c.interrupted),
+				log.Int("recovered_refusals", int(record.RecoveredRefusals)),
+				log.Int("full_turns_left", fullTurnsLeft),
+				log.Int("restored_bytes", c.capture.restoredBytes),
+				log.Bool("next_delta_succeeded", nextDeltaSucceeded),
+			}
+			if c.capture.trace != nil {
+				if ws := c.capture.trace.Snapshot().WebSocket; ws != nil {
+					fields = append(fields,
+						log.String("ws_connection", ws.Connection),
+						log.String("ws_connection_id", ws.ConnectionID),
+						log.Uint64("ws_generation", ws.Generation),
+						log.Int64("ws_idle_ms", ws.IdleMs),
+						log.Int64("ws_age_ms", ws.AgeMs),
+					)
+				}
+			}
+			if c.refusedIdleMs != nil {
+				fields = append(fields, log.Int64("refused_idle_ms", *c.refusedIdleMs))
+			}
+			if c.refusedAgeMs != nil {
+				fields = append(fields, log.Int64("refused_age_ms", *c.refusedAgeMs))
+			}
+			if c.refusedConnection != "" {
+				fields = append(fields, log.String("refused_connection", c.refusedConnection))
+			}
+			if c.refusedConnectionID != "" {
+				fields = append(fields, log.String("refused_connection_id", c.refusedConnectionID))
+			}
+			if c.refusedGeneration != 0 {
+				fields = append(fields, log.Uint64("refused_generation", c.refusedGeneration))
+			}
+			log.Info(ctx, "Responses WS continuation committed", fields...)
 		}
 		if observe := c.capture.observeHistory; observe != nil && reason != "" {
 			observe(reason)
@@ -307,6 +343,7 @@ func (c *responsesContinuation) acceptInterrupted(ctx context.Context, body []by
 		return false
 	}
 	c.capture.wsCommitted = true
+	c.interrupted = true
 	// The synthetic response is built from completed downstream items, not from
 	// an unfinished provider terminal. Do not reuse its closed upstream ID.
 	if attempt := shared.GetResponsesAttempt(ctx); attempt != nil {

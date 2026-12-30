@@ -73,6 +73,60 @@ const webSocketWriteBuffer = 64 << 10
 
 var webSocketWritePool sync.Pool
 
+// WebSocketPoolStats exposes non-sensitive classified counters for connection
+// reuse, pool misses, header diffs, and prefix matching.
+type WebSocketPoolStats struct {
+	Reused              uint64
+	FirstUse            uint64
+	HeaderDiffPortOnly  uint64
+	HeaderDiffWindowID  uint64
+	HeaderDiffOther     uint64
+	PoolKeyChanged      uint64
+	Expired             uint64
+	PeerClosed          uint64
+	ConfigRefresh       uint64
+	Evicted             uint64
+	ConcurrentBranch    uint64
+	PrefixMatched       uint64
+	PrefixShadowMatched uint64
+	PrefixMismatch      uint64
+	HistoryUnavailable  uint64
+	UpstreamRejected    uint64
+}
+
+type webSocketPoolCounters struct {
+	reused              atomic.Uint64
+	firstUse            atomic.Uint64
+	headerDiffPortOnly  atomic.Uint64
+	headerDiffWindowID  atomic.Uint64
+	headerDiffOther     atomic.Uint64
+	poolKeyChanged      atomic.Uint64
+	expired             atomic.Uint64
+	peerClosed          atomic.Uint64
+	configRefresh       atomic.Uint64
+	evicted             atomic.Uint64
+	concurrentBranch    atomic.Uint64
+	prefixMatched       atomic.Uint64
+	prefixShadowMatched atomic.Uint64
+	prefixMismatch      atomic.Uint64
+	historyUnavailable  atomic.Uint64
+	upstreamRejected    atomic.Uint64
+}
+
+// webSocketSessionTrackKey hashes (Scope, SessionID, ChannelID, Model) into a fixed
+// 32-byte digest so sessionHistory never retains raw SessionIDs or URLs after eviction.
+type webSocketSessionTrackKey [32]byte
+
+type webSocketSessionTrack struct {
+	keyDigest       [32]byte
+	nonHeaderDigest [32]byte
+	headersDigest   string
+	noPortDigest    string
+	noWindowDigest  string
+	lastCloseReason string
+	updatedAt       time.Time
+}
+
 type WebSocketExecutor struct {
 	inner  pipeline.Executor
 	dialer *websocket.Dialer
@@ -81,6 +135,7 @@ type WebSocketExecutor struct {
 	pool             map[webSocketPoolKey]*pooledWebSocketConn
 	opening          map[webSocketPoolKey]chan struct{}
 	closing          map[*pooledWebSocketConn]struct{}
+	sessionHistory   map[webSocketSessionTrackKey]*webSocketSessionTrack
 	cleanupScheduled bool
 	cleanupTimer     *time.Timer
 	closed           bool
@@ -89,7 +144,33 @@ type WebSocketExecutor struct {
 	maxPoolSize      int
 	maxRetainedInput int
 	retainedBudget   *shared.ResponsesBudget
+	shadowBudget     *shared.ResponsesBudget
 	heartbeatTiming  webSocketHeartbeatTiming
+	counters         webSocketPoolCounters
+}
+
+func (e *WebSocketExecutor) PoolStats() WebSocketPoolStats {
+	if e == nil {
+		return WebSocketPoolStats{}
+	}
+	return WebSocketPoolStats{
+		Reused:              e.counters.reused.Load(),
+		FirstUse:            e.counters.firstUse.Load(),
+		HeaderDiffPortOnly:  e.counters.headerDiffPortOnly.Load(),
+		HeaderDiffWindowID:  e.counters.headerDiffWindowID.Load(),
+		HeaderDiffOther:     e.counters.headerDiffOther.Load(),
+		PoolKeyChanged:      e.counters.poolKeyChanged.Load(),
+		Expired:             e.counters.expired.Load(),
+		PeerClosed:          e.counters.peerClosed.Load(),
+		ConfigRefresh:       e.counters.configRefresh.Load(),
+		Evicted:             e.counters.evicted.Load(),
+		ConcurrentBranch:    e.counters.concurrentBranch.Load(),
+		PrefixMatched:       e.counters.prefixMatched.Load(),
+		PrefixShadowMatched: e.counters.prefixShadowMatched.Load(),
+		PrefixMismatch:      e.counters.prefixMismatch.Load(),
+		HistoryUnavailable:  e.counters.historyUnavailable.Load(),
+		UpstreamRejected:    e.counters.upstreamRejected.Load(),
+	}
 }
 
 func NewWebSocketExecutor(inner pipeline.Executor) *WebSocketExecutor {
@@ -118,6 +199,8 @@ func NewWebSocketExecutor(inner pipeline.Executor) *WebSocketExecutor {
 		maxPoolSize:      defaultWebSocketMaxPoolSize,
 		maxRetainedInput: defaultWebSocketMaxRetainedIn,
 		retainedBudget:   shared.NewResponsesBudget(64 << 20),
+		// Isolated 16 MiB budget for read-only shadow evidence so shadow sessions never starve production traffic.
+		shadowBudget: shared.NewResponsesBudget(16 << 20),
 		heartbeatTiming: webSocketHeartbeatTiming{
 			idle: 30 * time.Second, first: 30 * time.Second, timeout: 10 * time.Second,
 			retry: 5 * time.Second, control: 5 * time.Second,
@@ -397,6 +480,9 @@ func (e *WebSocketExecutor) acquireAndWrite(ctx context.Context, request *httpcl
 				request.ObserveResponseHeaders(ctx, http.Header{httpclient.BillingTierAckHeader: {"1"}})
 			}
 		}
+		if request.ResponsesWebSocket != nil {
+			lease.optimizeBeforeWrite = request.ResponsesWebSocket.OptimizeBeforeWrite
+		}
 		_, err = lease.write(ctx, payload, request.OnReplayUnsafe, timing)
 		if err != nil {
 			if errors.Is(err, httpclient.ErrWebSocketMessageTooLarge) && !errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
@@ -404,6 +490,11 @@ func (e *WebSocketExecutor) acquireAndWrite(ctx context.Context, request *httpcl
 			} else {
 				lease.release(true)
 			}
+		} else if lease.reused && lease.pooled != nil {
+			// Count physical reuse only once the business frame has actually been
+			// written onto the reused socket (never double-count internal reconnects
+			// or pre-write recovery retries).
+			e.counters.reused.Add(1)
 		}
 	}
 	if err != nil {
@@ -499,15 +590,21 @@ type pooledWebSocketConn struct {
 	heartbeat           webSocketHeartbeat
 	progressNegotiated  bool
 
-	mu             sync.Mutex
-	closed         bool
-	lastInput      []json.RawMessage
-	lastResponseID string
-	generation     uint64
-	retainedBytes  int
-	budget         *shared.ResponsesBudget
-	lane           *shared.ResponsesLane
-	origin         shared.ResponsesOrigin
+	mu                  sync.Mutex
+	closed              bool
+	lastInput           []json.RawMessage
+	lastInputCount      int
+	lastEvidence        *webSocketHistoryEvidence
+	lastResponseID      string
+	historyLostReason   string
+	largeHistoryMode    httpclient.ResponsesWSLargeHistoryMode
+	generation          uint64
+	retainedBytes       int
+	retainedShadowBytes int
+	budget              *shared.ResponsesBudget
+	shadowBudget        *shared.ResponsesBudget
+	lane                *shared.ResponsesLane
+	origin              shared.ResponsesOrigin
 }
 
 type webSocketPendingProgress uint8
@@ -525,9 +622,15 @@ type webSocketLease struct {
 	pooled            *pooledWebSocketConn
 	reused            bool
 	poolBypass        string
+	poolMiss          string
+	headerDiff        string
 	peerMessageLimit  int64
-	nextFullInput     []json.RawMessage
-	once              sync.Once
+	nextFullInput       []json.RawMessage
+	nextEvidence        *webSocketHistoryEvidence
+	historyLostReason   string
+	largeHistoryMode    httpclient.ResponsesWSLargeHistoryMode
+	optimizeBeforeWrite func(context.Context, []byte) []byte
+	once                sync.Once
 	generation        uint64
 	native            bool
 	frames            chan pooledWebSocketFrame
@@ -549,6 +652,11 @@ func (e *WebSocketExecutor) acquirePreparedLease(ctx context.Context, request *h
 	var err error
 	timing.Connection, timing.Payload = "", ""
 	var reconnectReason string
+	var carriedEvidence *webSocketHistoryEvidence
+	requestedMode := httpclient.ResponsesWSLargeHistoryOff
+	if request.ResponsesWebSocket != nil && request.ResponsesWebSocket.LargeHistoryMode != "" {
+		requestedMode = request.ResponsesWebSocket.LargeHistoryMode
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			timing.Reason = "checkout_canceled"
@@ -569,21 +677,44 @@ func (e *WebSocketExecutor) acquirePreparedLease(ctx context.Context, request *h
 			return nil, err
 		}
 		lease.native = shared.IsResponsesWebSocket(ctx)
+		// Bind large-history rollout mode to the connection's first turn so
+		// increasing trial_percent only enrolls new sessions/connections.
+		effectiveMode := requestedMode
+		if lease.pooled != nil && !lease.native {
+			lease.pooled.mu.Lock()
+			if lease.reused && lease.pooled.largeHistoryMode != "" {
+				effectiveMode = lease.pooled.largeHistoryMode
+			} else if lease.pooled.largeHistoryMode == "" {
+				lease.pooled.largeHistoryMode = effectiveMode
+			}
+			lease.pooled.mu.Unlock()
+		}
+		lease.largeHistoryMode = effectiveMode
+		if timing.PoolMiss == "" && lease.poolMiss != "" {
+			timing.PoolMiss = lease.poolMiss
+		}
+		if timing.HeaderDiff == "" && lease.headerDiff != "" {
+			timing.HeaderDiff = lease.headerDiff
+		}
 		skipPrefixMatch := timing.Restored || request.ResponsesWebSocket != nil && request.ResponsesWebSocket.SkipPrefixMatch
-		timing.Reason, err = prepareWebSocketPayloadForLease(payload, lease, skipPrefixMatch)
+		timing.Reason, err = prepareWebSocketPayloadForLeaseWithTiming(payload, lease, skipPrefixMatch, timing, carriedEvidence)
 		if err == nil {
 			if reconnectReason != "" && !lease.reused {
 				timing.Reason = reconnectReason
 			}
 			break
 		}
-		lease.release(true)
-		if !errors.Is(err, errWebSocketReconnectRequired) {
-			return nil, err
+		carriedEvidence = lease.nextEvidence
+		lease.nextEvidence = nil
+		if errors.Is(err, errWebSocketReconnectRequired) {
+			lease.releaseWithReason("reconnect_required")
+			// Another turn may take the replacement before this one gets its slot.
+			// Recheck the acquired socket while this request is still unsent.
+			reconnectReason = timing.Reason
+			continue
 		}
-		// Another turn may take the replacement before this one gets its slot.
-		// Recheck the acquired socket while this request is still unsent.
-		reconnectReason = timing.Reason
+		lease.release(true)
+		return nil, err
 	}
 	switch {
 	case lease.pooled == nil:
@@ -653,7 +784,8 @@ func (e *WebSocketExecutor) acquire(ctx context.Context, request *httpclient.Req
 			e.releasePooled(pc, false, false)
 			continue
 		}
-		return &webSocketLease{conn: pc.conn, owner: e, pooled: pc, reused: used, generation: pc.generation}, nil
+		poolMiss, headerDiff := e.observePoolAcquisition(pc.key, headers, used)
+		return &webSocketLease{conn: pc.conn, owner: e, pooled: pc, reused: used, poolMiss: poolMiss, headerDiff: headerDiff, generation: pc.generation}, nil
 	}
 }
 
@@ -836,6 +968,7 @@ func (e *WebSocketExecutor) dialPooled(ctx context.Context, request *httpclient.
 	e.pool[key] = pc
 	pc.generation = webSocketGeneration.Add(1)
 	pc.budget = e.retainedBudget
+	pc.shadowBudget = e.shadowBudget
 	e.scheduleCleanupLocked(now)
 	e.mu.Unlock()
 
@@ -993,7 +1126,72 @@ func (e *WebSocketExecutor) poolKey(ctx context.Context, request *httpclient.Req
 	return key, ""
 }
 
+var (
+	// Kept even though blockedHeaders strips these during MergeHTTPHeaders so we
+	// still attribute explicit channel overrides or direct header pass-through.
+	webSocketPortDiffHeaders = canonicalHeaderSet(
+		"X-Real-Port",
+		"X-Remote-Port",
+		"X-Client-Port",
+		"X-Forwarded-Port",
+	)
+	webSocketWindowDiffHeaders = canonicalHeaderSet(
+		"X-Codex-Window-Id",
+	)
+)
+
+func sessionTrackKeyFor(key webSocketPoolKey) webSocketSessionTrackKey {
+	h := sha256.New()
+	_, _ = h.Write([]byte(key.Scope))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(key.SessionID))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strconv.Itoa(key.ChannelID)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(key.Model))
+	var out webSocketSessionTrackKey
+	h.Sum(out[:0])
+	return out
+}
+
+func poolKeyDigests(key webSocketPoolKey) (fullDigest, nonHeaderDigest [32]byte) {
+	writeNonHeader := func(h io.Writer) {
+		for _, s := range []string{
+			strconv.Itoa(key.ChannelID),
+			key.Model, key.URL, key.SessionID, key.Scope, key.Auth,
+			key.AccountID, key.Originator, key.UserAgent, key.Org, key.Project, key.BetaHeader,
+		} {
+			_, _ = h.Write([]byte(s))
+			_, _ = h.Write([]byte{0})
+		}
+	}
+	nh := sha256.New()
+	writeNonHeader(nh)
+	nh.Sum(nonHeaderDigest[:0])
+
+	fh := sha256.New()
+	_, _ = fh.Write(nonHeaderDigest[:])
+	_, _ = fh.Write([]byte(strconv.Itoa(key.Slot)))
+	_, _ = fh.Write([]byte{0})
+	_, _ = fh.Write([]byte(key.Headers))
+	fh.Sum(fullDigest[:0])
+	return fullDigest, nonHeaderDigest
+}
+
+func headersContainAny(headers http.Header, names map[string]struct{}) bool {
+	for key := range headers {
+		if _, ok := names[http.CanonicalHeaderKey(key)]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func headerPoolIdentity(headers http.Header) string {
+	return headerPoolIdentityExcluding(headers, nil)
+}
+
+func headerPoolIdentityExcluding(headers http.Header, extraExcluded map[string]struct{}) string {
 	if len(headers) == 0 {
 		return ""
 	}
@@ -1001,6 +1199,9 @@ func headerPoolIdentity(headers http.Header) string {
 	for key := range headers {
 		canonical := http.CanonicalHeaderKey(key)
 		if _, excluded := webSocketPoolIdentityExcludedHeaders[canonical]; excluded {
+			continue
+		}
+		if _, excluded := extraExcluded[canonical]; excluded {
 			continue
 		}
 		keys = append(keys, canonical)
@@ -1024,6 +1225,128 @@ func headerPoolIdentity(headers http.Header) string {
 	}
 
 	return hashSecret(builder.String())
+}
+
+func mapCloseReasonToPoolMiss(closeReason string) string {
+	switch closeReason {
+	case "expired":
+		return "expired"
+	case "read_error", "heartbeat_timeout", "heartbeat_write_error":
+		return "peer_closed"
+	case "shutdown":
+		return "config_refresh"
+	case "reconnect_required":
+		return "reconnect_required"
+	case "evicted", "capacity", "replaced", "lease_ended":
+		return "evicted"
+	default:
+		return ""
+	}
+}
+
+func (e *WebSocketExecutor) touchSessionHistory(key webSocketPoolKey) {
+	if key.Slot != 0 {
+		return
+	}
+	trackKey := sessionTrackKeyFor(key)
+	e.mu.Lock()
+	if entry := e.sessionHistory[trackKey]; entry != nil {
+		entry.updatedAt = time.Now()
+	}
+	e.mu.Unlock()
+}
+
+func (e *WebSocketExecutor) observePoolAcquisition(key webSocketPoolKey, headers http.Header, reused bool) (poolMiss, headerDiff string) {
+	if key.Slot > 0 {
+		e.counters.concurrentBranch.Add(1)
+		if reused {
+			return "", ""
+		}
+		return "concurrent_branch", ""
+	}
+	if reused {
+		e.touchSessionHistory(key)
+		return "", ""
+	}
+	noPort := key.Headers
+	if headersContainAny(headers, webSocketPortDiffHeaders) {
+		noPort = headerPoolIdentityExcluding(headers, webSocketPortDiffHeaders)
+	}
+	noWindow := key.Headers
+	if headersContainAny(headers, webSocketWindowDiffHeaders) {
+		noWindow = headerPoolIdentityExcluding(headers, webSocketWindowDiffHeaders)
+	}
+	trackKey := sessionTrackKeyFor(key)
+	keyDigest, nonHeaderDigest := poolKeyDigests(key)
+	now := time.Now()
+	e.mu.Lock()
+	if e.sessionHistory == nil {
+		e.sessionHistory = make(map[webSocketSessionTrackKey]*webSocketSessionTrack)
+	}
+	prev := e.sessionHistory[trackKey]
+	switch {
+	case prev == nil:
+		poolMiss = "first_use"
+		e.counters.firstUse.Add(1)
+	case prev.keyDigest == keyDigest:
+		poolMiss = mapCloseReasonToPoolMiss(prev.lastCloseReason)
+		switch poolMiss {
+		case "expired":
+			e.counters.expired.Add(1)
+		case "peer_closed":
+			e.counters.peerClosed.Add(1)
+		case "config_refresh":
+			e.counters.configRefresh.Add(1)
+		case "evicted":
+			e.counters.evicted.Add(1)
+		case "reconnect_required":
+			// Originated from an internal prefix-mismatch/shadow reconnect, not an
+			// external pool eviction.
+			poolMiss = ""
+		default:
+			poolMiss = "first_use"
+			e.counters.firstUse.Add(1)
+		}
+	case prev.nonHeaderDigest == nonHeaderDigest && prev.headersDigest != key.Headers:
+		poolMiss = "header_diff"
+		switch {
+		case noPort == prev.noPortDigest:
+			headerDiff = "port_only"
+			e.counters.headerDiffPortOnly.Add(1)
+		case noWindow == prev.noWindowDigest:
+			headerDiff = "window_id"
+			e.counters.headerDiffWindowID.Add(1)
+		default:
+			headerDiff = "other"
+			e.counters.headerDiffOther.Add(1)
+		}
+	default:
+		poolMiss = "pool_key_changed"
+		e.counters.poolKeyChanged.Add(1)
+	}
+	// Cap sessionHistory to 2x maxPoolSize (floor 256) so recently retired sessions stay
+	// attributable across reconnect bursts without unbounded map growth.
+	maxHistory := max(256, e.maxPoolSize*2)
+	if prev == nil && len(e.sessionHistory) >= maxHistory {
+		var oldestKey webSocketSessionTrackKey
+		var oldestAt time.Time
+		for k, entry := range e.sessionHistory {
+			if oldestAt.IsZero() || entry.updatedAt.Before(oldestAt) {
+				oldestKey, oldestAt = k, entry.updatedAt
+			}
+		}
+		delete(e.sessionHistory, oldestKey)
+	}
+	e.sessionHistory[trackKey] = &webSocketSessionTrack{
+		keyDigest:       keyDigest,
+		nonHeaderDigest: nonHeaderDigest,
+		headersDigest:   key.Headers,
+		noPortDigest:    noPort,
+		noWindowDigest:  noWindow,
+		updatedAt:       now,
+	}
+	e.mu.Unlock()
+	return poolMiss, headerDiff
 }
 
 var webSocketPoolIdentityExcludedHeaders = canonicalHeaderSet(
@@ -1272,25 +1595,52 @@ func (e *WebSocketExecutor) markRetiredLocked(pc *pooledWebSocketConn, reason st
 	if pc.lane != nil {
 		pc.lane.ForgetLease(pc.origin)
 	}
-	if pc.budget != nil {
-		pc.budget.Replace(pc.retainedBytes, 0)
-	}
-	pc.retainedBytes = 0
+	pc.releaseRetainedBudgetsLocked()
 	pc.lastInput = nil
+	pc.lastInputCount = 0
+	pc.lastEvidence = nil
 	pc.lastResponseID = ""
+	pc.historyLostReason = ""
+	if pc.key.Slot == 0 && e.sessionHistory != nil {
+		trackKey := sessionTrackKeyFor(pc.key)
+		keyDigest, _ := poolKeyDigests(pc.key)
+		if entry := e.sessionHistory[trackKey]; entry != nil && entry.keyDigest == keyDigest {
+			entry.lastCloseReason = pc.closeReason
+			entry.updatedAt = time.Now()
+		}
+	}
 	return true
 }
 
 func (pc *pooledWebSocketConn) previousTurn() ([]json.RawMessage, string) {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
-	// rememberTurn publishes an immutable set; replacing or evicting the
-	// pooled turn never mutates the JSON or its slice.
 	return pc.lastInput, pc.lastResponseID
+}
+
+func (pc *pooledWebSocketConn) previousTurnState() ([]json.RawMessage, int, *webSocketHistoryEvidence, string, string) {
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+	// rememberTurn / rememberEvidence publish immutable snapshots; replacing or
+	// evicting the pooled turn never mutates retained JSON or evidence slices.
+	return pc.lastInput, pc.lastInputCount, pc.lastEvidence, pc.lastResponseID, pc.historyLostReason
 }
 
 func (l *webSocketLease) release(evict bool) {
 	l.returnSlot(evict, true)
+}
+
+func (l *webSocketLease) releaseWithReason(reason string) {
+	if l == nil {
+		return
+	}
+	l.once.Do(func() {
+		if l.pooled == nil {
+			closeWebSocket(l.conn, l.trace, reason)
+			return
+		}
+		l.owner.releasePooledWithReason(l.pooled, true, false, reason)
+	})
 }
 
 func (l *webSocketLease) returnSlot(evict, used bool) {
@@ -1307,12 +1657,16 @@ func (l *webSocketLease) returnSlot(evict, used bool) {
 }
 
 func (e *WebSocketExecutor) releasePooled(pc *pooledWebSocketConn, evict, used bool) {
+	e.releasePooledWithReason(pc, evict, used, "lease_ended")
+}
+
+func (e *WebSocketExecutor) releasePooledWithReason(pc *pooledWebSocketConn, evict, used bool, evictReason string) {
 	e.mu.Lock()
 	pc.mu.Lock()
 	retire := false
 	switch {
 	case evict || pc.unusable || pc.closed:
-		retire = e.markRetiredLocked(pc, "lease_ended")
+		retire = e.markRetiredLocked(pc, evictReason)
 	case e.closed:
 		retire = e.markRetiredLocked(pc, "shutdown")
 	default:
@@ -1374,7 +1728,26 @@ func (lease *webSocketLease) independentRequest(reason string) (string, error) {
 	return reason, nil
 }
 
+func recordTimingPrefix(timing *httpclient.WebSocketTimings, mode, outcome, mismatchAt string, mismatchIdx int, savedBytes int) {
+	if timing == nil || timing.PrefixOutcome != "" {
+		return
+	}
+	timing.PrefixMode = mode
+	timing.PrefixOutcome = outcome
+	timing.MismatchAt = mismatchAt
+	if mismatchIdx >= 0 {
+		timing.MismatchIndex = new(mismatchIdx)
+	}
+	if savedBytes > 0 {
+		timing.ShadowSavedBytes = savedBytes
+	}
+}
+
 func prepareWebSocketPayloadForLease(payload webSocketCreatePayload, lease *webSocketLease, skipPrefixMatch bool) (string, error) {
+	return prepareWebSocketPayloadForLeaseWithTiming(payload, lease, skipPrefixMatch, nil, nil)
+}
+
+func prepareWebSocketPayloadForLeaseWithTiming(payload webSocketCreatePayload, lease *webSocketLease, skipPrefixMatch bool, timing *httpclient.WebSocketTimings, carriedEvidence *webSocketHistoryEvidence) (string, error) {
 	if explicitID := explicitPreviousResponseID(payload); explicitID != "" {
 		if lease.pooled == nil || !lease.reused {
 			return "continuation_unavailable", shared.ResponsesRecoveryError()
@@ -1400,6 +1773,7 @@ func prepareWebSocketPayloadForLease(payload webSocketCreatePayload, lease *webS
 	}
 	if lease.pooled.key.Slot != 0 {
 		// 并发分支可能属于不同任务，不用旧分支的前缀推断续接编号。
+		// Explicitly leave nextEvidence nil so parallel slots never retain evidence.
 		return lease.independentRequest("parallel_full_input")
 	}
 
@@ -1411,38 +1785,171 @@ func prepareWebSocketPayloadForLease(payload webSocketCreatePayload, lease *webS
 	var fullInput []json.RawMessage
 	input := payload["input"]
 	if len(input) == 0 || input[0] != '[' || json.Unmarshal(input, &fullInput) != nil {
+		recordTimingPrefix(timing, "", "mismatch", "non_array_input", -1, 0)
 		return lease.independentRequest("non_array_input")
 	}
-	if lease.owner == nil || rawMessagesSize(fullInput) <= lease.owner.maxRetainedInput {
+	maxRetained := 0
+	if lease.owner != nil {
+		maxRetained = lease.owner.maxRetainedInput
+	}
+	fullInputSize := rawMessagesSize(fullInput)
+	exceedsRetained := maxRetained > 0 && fullInputSize > maxRetained
+	if !exceedsRetained {
 		lease.nextFullInput = fullInput
 	}
+	hybridEnabled := largeHistoryEnabled(lease.largeHistoryMode)
+	shadow := lease.largeHistoryMode == httpclient.ResponsesWSLargeHistoryShadow
+	if carriedEvidence != nil && hybridEnabled && carriedEvidence.shadow == shadow {
+		lease.nextEvidence = carriedEvidence
+	}
+	if exceedsRetained && !hybridEnabled {
+		lease.historyLostReason = "history_exceeded_limit"
+	}
+	ensureNextEvidence := func() {
+		if exceedsRetained && hybridEnabled && lease.nextEvidence == nil {
+			ev, lost := buildHistoryEvidence(fullInput, maxRetained, shadow)
+			lease.nextEvidence = ev
+			if ev == nil && lost != "" {
+				lease.historyLostReason = lost
+			}
+		}
+	}
 	if !lease.reused {
+		ensureNextEvidence()
 		return "first_use", nil
 	}
-	previousInput, previousResponseID := lease.pooled.previousTurn()
-	if len(previousInput) == 0 || previousResponseID == "" {
-		return lease.independentRequest("history_unavailable")
+
+	previousInput, previousInputCount, previousEvidence, previousResponseID, historyLostReason := lease.pooled.previousTurnState()
+	if previousResponseID == "" || (len(previousInput) == 0 && previousEvidence == nil) {
+		ensureNextEvidence()
+		if lease.owner != nil {
+			lease.owner.counters.historyUnavailable.Add(1)
+		}
+		unavailableReason := "history_unavailable"
+		if historyLostReason != "" {
+			unavailableReason = historyLostReason
+		}
+		recordTimingPrefix(timing, "", unavailableReason, "", -1, 0)
+		return lease.independentRequest(unavailableReason)
 	}
 
-	reason := "restored_history"
-	if !skipPrefixMatch {
-		suffix, matched := inputSuffix(previousInput, fullInput)
+	if skipPrefixMatch {
+		// Forced recovery sends full history on this turn, but still records fresh
+		// prefix evidence on completion so the following turn can resume deltas.
+		ensureNextEvidence()
+		return lease.independentRequest("restored_history")
+	}
+
+	// Path 1: Previous turn kept raw items (<= 16 MiB).
+	if len(previousInput) > 0 {
+		suffix, matched, mismatchAt, mismatchIdx := matchRawInputPrefix(previousInput, fullInput, previousInputCount)
 		switch {
 		case !matched:
-			reason = "history_changed"
+			ensureNextEvidence()
+			if lease.owner != nil {
+				lease.owner.counters.prefixMismatch.Add(1)
+			}
+			recordTimingPrefix(timing, "raw", "mismatch", mismatchAt, mismatchIdx, 0)
+			return lease.independentRequest("history_changed")
 		case suffixStartsWithResponseOutput(suffix):
-			reason = "suffix_starts_with_output"
+			ensureNextEvidence()
+			if lease.owner != nil {
+				lease.owner.counters.prefixMismatch.Add(1)
+			}
+			recordTimingPrefix(timing, "raw", "mismatch", "suffix_starts_with_output", len(previousInput), 0)
+			return lease.independentRequest("suffix_starts_with_output")
 		default:
-			input, err := MarshalWireJSON(suffix)
+			encoded, err := MarshalWireJSON(suffix)
 			if err != nil {
 				return "", err
 			}
+			if exceedsRetained && hybridEnabled && lease.nextEvidence == nil {
+				// Transition from <= 16 MiB to > 16 MiB: build lightweight evidence
+				// outside pool locks so the stream does not pin the large slice.
+				base, lost := buildHistoryEvidence(previousInput, maxRetained, shadow)
+				if base != nil {
+					lease.nextEvidence, lost = appendHistoryEvidence(base, suffix, len(fullInput), maxRetained, shadow)
+				}
+				if lease.nextEvidence == nil && lost != "" {
+					lease.historyLostReason = lost
+				}
+			}
 			id, _ := json.Marshal(previousResponseID) // A Go string is always JSON encodable.
-			payload["input"], payload["previous_response_id"] = input, id
+			payload["input"], payload["previous_response_id"] = encoded, id
+			if lease.owner != nil {
+				lease.owner.counters.prefixMatched.Add(1)
+			}
+			recordTimingPrefix(timing, "raw", "matched", "", -1, 0)
 			return "matched_prefix", nil
 		}
 	}
-	return lease.independentRequest(reason)
+
+	// Path 2: Previous turn kept hybrid per-item evidence (> 16 MiB).
+	if !hybridEnabled {
+		if lease.owner != nil {
+			lease.owner.counters.historyUnavailable.Add(1)
+		}
+		recordTimingPrefix(timing, "", "history_unavailable", "", -1, 0)
+		return lease.independentRequest("history_unavailable")
+	}
+	modeLabel := "hybrid"
+	if shadow {
+		modeLabel = "hybrid_shadow"
+	}
+	suffix, matched, mismatchAt, mismatchIdx := matchHistoryEvidence(previousEvidence, fullInput)
+	switch {
+	case !matched:
+		ensureNextEvidence()
+		if lease.owner != nil {
+			lease.owner.counters.prefixMismatch.Add(1)
+		}
+		recordTimingPrefix(timing, modeLabel, "mismatch", mismatchAt, mismatchIdx, 0)
+		return lease.independentRequest("history_changed")
+	case suffixStartsWithResponseOutput(suffix):
+		if lease.nextEvidence == nil {
+			var lost string
+			lease.nextEvidence, lost = appendHistoryEvidence(previousEvidence, suffix, len(fullInput), maxRetained, shadow)
+			if lease.nextEvidence == nil && lost != "" {
+				lease.historyLostReason = lost
+			}
+		}
+		if lease.owner != nil {
+			lease.owner.counters.prefixMismatch.Add(1)
+		}
+		recordTimingPrefix(timing, modeLabel, "mismatch", "suffix_starts_with_output", len(previousEvidence.items), 0)
+		return lease.independentRequest("suffix_starts_with_output")
+	default:
+		encoded, err := MarshalWireJSON(suffix)
+		if err != nil {
+			return "", err
+		}
+		// Incrementally extend the verified prefix evidence without re-hashing
+		// the large history or pinning the multi-megabyte request body.
+		if lease.nextEvidence == nil {
+			var lost string
+			lease.nextEvidence, lost = appendHistoryEvidence(previousEvidence, suffix, len(fullInput), maxRetained, shadow)
+			if lease.nextEvidence == nil && lost != "" {
+				lease.historyLostReason = lost
+			}
+		}
+		lease.nextFullInput = nil
+		if shadow {
+			// Logical pre-optimization prefix bytes (does not subtract wire PNG recompression).
+			saved := max(0, len(input)-len(encoded))
+			if lease.owner != nil {
+				lease.owner.counters.prefixShadowMatched.Add(1)
+			}
+			recordTimingPrefix(timing, modeLabel, "shadow_matched", "", -1, saved)
+			return lease.independentRequest("shadow_matched")
+		}
+		id, _ := json.Marshal(previousResponseID) // A Go string is always JSON encodable.
+		payload["input"], payload["previous_response_id"] = encoded, id
+		if lease.owner != nil {
+			lease.owner.counters.prefixMatched.Add(1)
+		}
+		recordTimingPrefix(timing, modeLabel, "matched", "", -1, 0)
+		return "matched_prefix", nil
+	}
 }
 
 func explicitPreviousResponseID(payload webSocketCreatePayload) string {
@@ -1471,19 +1978,6 @@ func suffixStartsWithResponseOutput(suffix []json.RawMessage) bool {
 		return true
 	}
 	return item.Role == "assistant"
-}
-
-func inputSuffix(previous, current []json.RawMessage) ([]json.RawMessage, bool) {
-	if len(previous) >= len(current) {
-		return nil, false
-	}
-	for i := range previous {
-		if !jsonRawEqual(previous[i], current[i]) {
-			return nil, false
-		}
-	}
-
-	return current[len(previous):], true
 }
 
 func jsonRawEqual(a, b json.RawMessage) bool {
@@ -1674,7 +2168,7 @@ func (s *webSocketStream) Next() bool {
 			heartbeatScopes.businessFrame(lease.heartbeatScope, at)
 		}
 	}
-	if !s.lease.native && len(s.lease.nextFullInput) > 0 {
+	if !s.lease.native && (len(s.lease.nextFullInput) > 0 || s.lease.nextEvidence != nil) {
 		s.historyOutput.Observe(typ, msg, nil)
 	}
 	var frame webSocketErrorFrame
@@ -1705,6 +2199,9 @@ func (s *webSocketStream) Next() bool {
 		}
 		if frame.history || frame.status.code == http.StatusConflict {
 			if reason == "continuation_rejected" {
+				if s.lease != nil && s.lease.owner != nil {
+					s.lease.owner.counters.upstreamRejected.Add(1)
+				}
 				s.setErr(errors.Join(ErrWebSocketErrorFrame, shared.RejectedContinuation(frame.status.code)))
 			} else {
 				cause := topLevelWebSocketError(msg, frame)
@@ -1950,17 +2447,7 @@ func responseIDFromWebSocketEvent(raw []byte) string {
 	if status := payload.Response.Status; status != nil && *status != "completed" {
 		return ""
 	}
-	return payload.Response.ID
-}
-
-func responseOutputFromWebSocketEvent(raw []byte) []json.RawMessage {
-	var payload struct {
-		Response struct {
-			Output []json.RawMessage `json:"output"`
-		} `json:"response"`
-	}
-	_ = json.Unmarshal(raw, &payload)
-	return payload.Response.Output
+	return strings.TrimSpace(payload.Response.ID)
 }
 
 func streamEventType(raw []byte) string {

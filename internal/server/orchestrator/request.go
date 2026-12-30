@@ -44,15 +44,20 @@ func (m *persistRequestMiddleware) Name() string {
 
 func (m *persistRequestMiddleware) OnInboundLlmRequest(ctx context.Context, llmRequest *llm.Request) (*llm.Request, error) {
 	if m.inbound.state.Request != nil {
-		return llmRequest, m.inbound.state.RequestService.FinalizeRequestMetadata(ctx, m.inbound.state.Request, llmRequest)
+		persistStart := time.Now()
+		err := m.inbound.state.RequestService.FinalizeRequestMetadata(ctx, m.inbound.state.Request, llmRequest)
+		m.inbound.state.PhaseTiming.addPersistRequest(time.Since(persistStart))
+		return llmRequest, err
 	}
 
+	persistStart := time.Now()
 	request, err := m.inbound.state.RequestService.CreateRequest(
 		ctx,
 		llmRequest,
 		m.inbound.state.RawRequest,
 		persistedRequestAPIFormat(ctx, llmRequest.APIFormat),
 	)
+	m.inbound.state.PhaseTiming.addPersistRequest(time.Since(persistStart))
 	if err != nil {
 		return nil, err
 	}

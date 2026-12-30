@@ -50,6 +50,68 @@ func TestCacheSampleIsolationAndUnsupportedInput(t *testing.T) {
 	require.Nil(t, CacheSampleFromRequest([]byte(`{broken`), "openai/chat_completions", 1, 42, "model"))
 }
 
+func TestCacheSampleResponsesStreamingMatchesGenericPath(t *testing.T) {
+	body := []byte(`{
+		"instructions": "You are helpful.",
+		"tools": [{"type":"function","name":"lookup","description":"find","parameters":{"type":"object","properties":{"q":{"type":"string"}}}}],
+		"input": [
+			{"type":"message","role":"user","content":[
+				{"type":"input_text","text":"Check this\nimage \u003c1\u003e"},
+				{"type":"input_image","image_url":"data:image/png;base64,` + strings.Repeat("QUFB", 4096) + `","detail":"high"}
+			]},
+			{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":"{\"q\":\"abc\"}"},
+			{"type":"function_call_output","call_id":"call_1","output":[{"type":"input_text","text":"ok"}]},
+			{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"plan"}]},
+			{"type":"custom_item","id":"drop_me","call_id":"drop_call","z":1.0,"a":[true,null,42]}
+		]
+	}`)
+	streaming := CacheSampleFromRequest(body, "openai/responses", 7, 9, "gpt-6.3-astra")
+	require.NotNil(t, streaming)
+
+	var generic map[string]any
+	require.NoError(t, json.Unmarshal(body, &generic))
+	sys, msgs, ok := normalizeConversation(generic, "openai/responses")
+	require.True(t, ok)
+	fp, sz := digest(sys), len(sys)
+	for _, m := range msgs {
+		if m != "" {
+			fp = digest(fp + m)
+			sz += len(m)
+		}
+	}
+	scope := digest("7|9|openai/responses|gpt-6.3-astra")[:16]
+	require.Equal(t, scope+":"+fp, streaming.CompatibilityKey)
+	require.Equal(t, int64(sz/4), streaming.TheoreticalTokens)
+	require.Equal(t, "5m", streaming.TTLBucket)
+
+	// Escaped cache_control key still detects 1h TTL on both Responses and generic paths.
+	escapedTTL := []byte(`{"input":"hi","cache\u005fcontrol":{"ttl":"1h"}}`)
+	s1 := CacheSampleFromRequest(escapedTTL, "openai/responses", 7, 9, "gpt-6.3-astra")
+	require.NotNil(t, s1)
+	require.Equal(t, "1h", s1.TTLBucket)
+
+	escapedGeneric := []byte(`{"messages":[{"role":"user","content":"hi"}],"cache\u005fcontrol":{"ttl":"1h"}}`)
+	s2 := CacheSampleFromRequest(escapedGeneric, "anthropic/messages", 7, 9, "claude")
+	require.NotNil(t, s2)
+	require.Equal(t, "1h", s2.TTLBucket)
+
+	// Literal "cache_control" text in message content stays 5m without triggering full unmarshal.
+	literalText := []byte(`{"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"mentioning \"cache_control\" in code"}]}]}`)
+	s3 := CacheSampleFromRequest(literalText, "openai/responses", 7, 9, "gpt-6.3-astra")
+	require.NotNil(t, s3)
+	require.Equal(t, "5m", s3.TTLBucket)
+
+	// Duplicate cache_control keys follow encoding/json last-key-wins semantics (5m overrides earlier 1h).
+	dupOverride := []byte(`{"input":"hi","cache_control":{"ttl":"1h"},"cache_control":{"ttl":"5m"}}`)
+	sDup := CacheSampleFromRequest(dupOverride, "openai/responses", 7, 9, "gpt-6.3-astra")
+	require.NotNil(t, sDup)
+	require.Equal(t, "5m", sDup.TTLBucket)
+
+	// Trailing garbage and float64-overflow numbers fail identically to encoding/json.
+	require.Nil(t, CacheSampleFromRequest([]byte(`{"input":"hi"} trailing`), "openai/responses", 7, 9, "gpt-6.3-astra"))
+	require.Nil(t, CacheSampleFromRequest([]byte(`{"input":"hi","temperature":1e400}`), "openai/responses", 7, 9, "gpt-6.3-astra"))
+}
+
 func TestCacheCoefficientCCHIntegerThresholds(t *testing.T) {
 	for _, test := range []struct {
 		name                                     string
@@ -66,5 +128,19 @@ func TestCacheCoefficientCCHIntegerThresholds(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			require.Equal(t, test.want, CacheCoefficient(test.samples, test.eligible, test.theoretical, test.observed))
 		})
+	}
+}
+
+func BenchmarkCacheSampleResponses21MB(b *testing.B) {
+	// 21 MB synthetic inline-image Responses payload matching production scale.
+	img := strings.Repeat("QUFB", 5<<20) // ~20 MiB base64 image
+	body := []byte(`{"model":"gpt-6.3-astra","instructions":"sys","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"inspect"},{"type":"input_image","image_url":"data:image/png;base64,` + img + `"}]}]}`)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		sample := CacheSampleFromRequest(body, "openai/responses", 1, 2, "gpt-6.3-astra")
+		if sample == nil {
+			b.Fatal("nil sample")
+		}
 	}
 }

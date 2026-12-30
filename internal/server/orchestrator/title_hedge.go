@@ -111,6 +111,7 @@ func (processor *ChatCompletionOrchestrator) raceTitle(
 	tracker *healthGateAttemptTracker, policy *biz.RetryPolicy, delay time.Duration,
 ) titleAttemptResult {
 	seed := *state
+	seed.PhaseTiming = state.PhaseTiming.clone()
 	var forkErr error
 	if state.PluginHooks.ForkForHedge != nil {
 		seed.PluginHooks, forkErr = state.PluginHooks.ForkForHedge()

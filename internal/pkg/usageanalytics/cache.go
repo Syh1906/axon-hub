@@ -7,13 +7,21 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"hash"
+	"io"
 	"math/big"
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/go-json-experiment/json/jsontext"
 )
 
 const separator = "\x1f"
+
+var volatileCacheKeys = []string{"id", "call_id", "tool_use_id", "tool_call_id", "cache_control"}
 
 type CacheSample struct {
 	CompatibilityKey  string
@@ -24,6 +32,9 @@ type CacheSample struct {
 // CacheSampleFromRequest follows CCH's normalized prefix bytes / 4 estimate.
 // It does not inspect or change routing, and never stores prompt content.
 func CacheSampleFromRequest(body []byte, format string, projectID, keyID int, model string) *CacheSample {
+	if format == "openai/responses" || format == "openai/responses-ws" || format == "openai/responses_compact" {
+		return cacheSampleFromResponsesRequest(body, format, projectID, keyID, model)
+	}
 	var request map[string]any
 	if json.Unmarshal(body, &request) != nil {
 		return nil
@@ -47,6 +58,388 @@ func CacheSampleFromRequest(body []byte, format string, projectID, keyID int, mo
 	scope := digest(fmt.Sprintf("%d|%d|%s|%s", projectID, keyID, format, model))[:16]
 	return &CacheSample{CompatibilityKey: scope + ":" + fingerprint, TheoreticalTokens: int64(size / 4), TTLBucket: ttl}
 }
+
+// decodeRawObjectZeroCopy slices each member value directly out of raw using
+// jsontext's InputOffset rather than retaining jsontext's ephemeral ReadValue slice.
+func decodeRawObjectZeroCopy(raw []byte, requireEOF bool) (map[string]json.RawMessage, bool) {
+	dec := jsontext.NewDecoder(bytes.NewBuffer(raw), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	tok, err := dec.ReadToken()
+	if err != nil || tok.Kind() != '{' {
+		return nil, false
+	}
+	obj := make(map[string]json.RawMessage)
+	for dec.PeekKind() != '}' {
+		keyTok, err := dec.ReadToken()
+		if err != nil || keyTok.Kind() != '"' {
+			return nil, false
+		}
+		key := keyTok.String()
+		val, err := dec.ReadValue()
+		if err != nil {
+			return nil, false
+		}
+		end := dec.InputOffset()
+		start := end - int64(len(val))
+		if start < 0 || end > int64(len(raw)) {
+			return nil, false
+		}
+		obj[key] = json.RawMessage(raw[start:end])
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return nil, false
+	}
+	if requireEOF {
+		if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
+			return nil, false
+		}
+	}
+	return obj, true
+}
+
+func decodeRawArrayZeroCopy(raw []byte) ([]json.RawMessage, bool) {
+	dec := jsontext.NewDecoder(bytes.NewBuffer(raw), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	tok, err := dec.ReadToken()
+	if err != nil || tok.Kind() != '[' {
+		return nil, false
+	}
+	var arr []json.RawMessage
+	for dec.PeekKind() != ']' {
+		val, err := dec.ReadValue()
+		if err != nil {
+			return nil, false
+		}
+		end := dec.InputOffset()
+		start := end - int64(len(val))
+		if start < 0 || end > int64(len(raw)) {
+			return nil, false
+		}
+		arr = append(arr, json.RawMessage(raw[start:end]))
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return nil, false
+	}
+	return arr, true
+}
+
+// cacheSampleFromResponsesRequest streams Responses input items directly into
+// SHA-256 without unmarshaling multi-megabyte inline image payloads into map[string]any.
+// Its CompatibilityKey, TheoreticalTokens, and TTLBucket match the generic path.
+func cacheSampleFromResponsesRequest(body []byte, format string, projectID, keyID int, model string) *CacheSample {
+	root, ok := decodeRawObjectZeroCopy(body, true)
+	if !ok || root == nil {
+		return nil
+	}
+	system := separator + rawStringValue(root["instructions"])
+	if len(root["tools"]) > 0 {
+		var tools any
+		if json.Unmarshal(root["tools"], &tools) != nil {
+			return nil
+		}
+		system += normalizedTools(tools, "responses")
+	}
+	inputRaw := bytes.TrimSpace(root["input"])
+	if len(inputRaw) == 0 {
+		return nil
+	}
+	fingerprint, size := digest(system), len(system)
+
+	hashMessage := func(write func(w *countingHashWriter)) {
+		hw := countingHashWriter{h: sha256.New()}
+		_, _ = hw.h.Write([]byte(fingerprint))
+		write(&hw)
+		if hw.n == 0 {
+			return
+		}
+		var sum [sha256.Size]byte
+		fingerprint = hex.EncodeToString(hw.h.Sum(sum[:0])[:16])
+		size += hw.n
+	}
+
+	switch inputRaw[0] {
+	case '"':
+		var text string
+		if json.Unmarshal(inputRaw, &text) != nil {
+			return nil
+		}
+		hashMessage(func(w *countingHashWriter) {
+			w.writeString(separator)
+			w.writeString("user")
+			w.writeString(separator)
+			w.writeString("text:")
+			w.writeString(text)
+		})
+	case '[':
+		items, ok := decodeRawArrayZeroCopy(inputRaw)
+		if !ok {
+			return nil
+		}
+		for _, rawItem := range items {
+			trimmed := bytes.TrimSpace(rawItem)
+			if len(trimmed) == 0 || trimmed[0] != '{' {
+				continue
+			}
+			fields, ok := decodeRawObjectZeroCopy(trimmed, false)
+			if !ok || fields == nil {
+				continue
+			}
+			kind := rawStringValue(fields["type"])
+			if kind == "" {
+				kind = "message"
+			}
+			hashMessage(func(w *countingHashWriter) {
+				w.writeString(separator)
+				switch kind {
+				case "message":
+					w.writeString(rawStringValue(fields["role"]))
+					w.writeString(separator)
+					w.writeString("content:")
+					writeRawContentString(w, fields["content"])
+				case "function_call":
+					w.writeString(kind)
+					w.writeString(separator)
+					w.writeString(rawStringValue(fields["name"]))
+					w.writeString(":")
+					w.writeString(rawStringValue(fields["arguments"]))
+				case "function_call_output":
+					w.writeString(kind)
+					w.writeString(separator)
+					writeRawContentString(w, fields["output"])
+				case "reasoning":
+					content := fields["summary"]
+					if len(bytes.TrimSpace(content)) == 0 || bytes.Equal(bytes.TrimSpace(content), []byte("null")) {
+						content = fields["content"]
+					}
+					w.writeString(kind)
+					w.writeString(separator)
+					writeRawContentString(w, content)
+				default:
+					w.writeString(kind)
+					w.writeString(separator)
+					writeCanonicalRawObject(w, fields, true)
+				}
+			})
+		}
+	default:
+		return nil
+	}
+
+	numbersValid, hourTTL := scanResponsesNumbersAndCacheControl(body)
+	if !numbersValid {
+		return nil
+	}
+	ttl := "5m"
+	if hourTTL {
+		ttl = "1h"
+	}
+	scope := digest(fmt.Sprintf("%d|%d|%s|%s", projectID, keyID, format, model))[:16]
+	return &CacheSample{CompatibilityKey: scope + ":" + fingerprint, TheoreticalTokens: int64(size / 4), TTLBucket: ttl}
+}
+
+type countingHashWriter struct {
+	h hash.Hash
+	n int
+}
+
+func (w *countingHashWriter) Write(p []byte) (int, error) {
+	n, err := w.h.Write(p)
+	w.n += n
+	return n, err
+}
+
+func (w *countingHashWriter) writeString(s string) {
+	if s == "" {
+		return
+	}
+	n, _ := w.h.Write([]byte(s))
+	w.n += n
+}
+
+func (w *countingHashWriter) writeByte(b byte) {
+	var buf [1]byte
+	buf[0] = b
+	n, _ := w.h.Write(buf[:])
+	w.n += n
+}
+
+func rawStringValue(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) < 2 || trimmed[0] != '"' {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) != nil {
+		return ""
+	}
+	return s
+}
+
+func writeRawContentString(w *countingHashWriter, raw json.RawMessage) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return
+	}
+	if trimmed[0] == '"' {
+		w.writeString(rawStringValue(trimmed))
+		return
+	}
+	writeCanonicalRawValue(w, trimmed)
+}
+
+// scanResponsesNumbersAndCacheControl performs a single zero-copy streaming pass
+// over body to verify no JSON numbers overflow float64 (matching encoding/json)
+// and detect any cache_control object with ttl=="1h" (including escaped key names).
+func scanResponsesNumbersAndCacheControl(body []byte) (numbersValid bool, hourTTL bool) {
+	dec := jsontext.NewDecoder(bytes.NewBuffer(body), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	valid, hour := scanValueNumbersAndCacheControl(dec)
+	return valid, hour
+}
+
+func scanValueNumbersAndCacheControl(dec *jsontext.Decoder) (bool, bool) {
+	switch dec.PeekKind() {
+	case '{':
+		if _, err := dec.ReadToken(); err != nil {
+			return false, false
+		}
+		// Track per-key results so duplicate object keys follow encoding/json's
+		// last-key-wins semantics (e.g. a later cache_control:"5m" overrides "1h").
+		keyHour := make(map[string]bool)
+		for dec.PeekKind() != '}' {
+			keyTok, err := dec.ReadToken()
+			if err != nil || keyTok.Kind() != '"' {
+				return false, false
+			}
+			key := keyTok.String()
+			if key == "cache_control" && dec.PeekKind() == '{' {
+				val, err := dec.ReadValue()
+				if err != nil {
+					return false, false
+				}
+				var ctrl map[string]any
+				if json.Unmarshal(val, &ctrl) != nil {
+					return false, false
+				}
+				keyHour[key] = stringValue(ctrl, "ttl") == "1h" || hasHourCacheControl(ctrl)
+				continue
+			}
+			ok, childHour := scanValueNumbersAndCacheControl(dec)
+			if !ok {
+				return false, false
+			}
+			keyHour[key] = childHour
+		}
+		if _, err := dec.ReadToken(); err != nil {
+			return false, false
+		}
+		for _, h := range keyHour {
+			if h {
+				return true, true
+			}
+		}
+		return true, false
+	case '[':
+		if _, err := dec.ReadToken(); err != nil {
+			return false, false
+		}
+		hourTTL := false
+		for dec.PeekKind() != ']' {
+			ok, childHour := scanValueNumbersAndCacheControl(dec)
+			if !ok {
+				return false, false
+			}
+			hourTTL = hourTTL || childHour
+		}
+		if _, err := dec.ReadToken(); err != nil {
+			return false, false
+		}
+		return true, hourTTL
+	case '0':
+		tok, err := dec.ReadToken()
+		if err != nil {
+			return false, false
+		}
+		var f float64
+		if json.Unmarshal([]byte(tok.String()), &f) != nil {
+			return false, false
+		}
+		return true, false
+	default:
+		if err := dec.SkipValue(); err != nil {
+			return false, false
+		}
+		return true, false
+	}
+}
+
+func writeCanonicalRawValue(w *countingHashWriter, raw json.RawMessage) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return
+	}
+	switch trimmed[0] {
+	case '"':
+		// Fast path: valid UTF-8 JSON strings with no backslash escapes (such as
+		// multi-megabyte base64 data URLs) are already in canonical JSON form.
+		if !bytes.ContainsAny(trimmed, `\`) && utf8.Valid(trimmed) {
+			_, _ = w.Write(trimmed)
+			return
+		}
+		var s string
+		if json.Unmarshal(trimmed, &s) == nil {
+			w.writeString(canonicalJSON(s))
+			return
+		}
+		_, _ = w.Write(trimmed)
+	case '{':
+		if obj, ok := decodeRawObjectZeroCopy(trimmed, false); ok {
+			writeCanonicalRawObject(w, obj, false)
+			return
+		}
+		_, _ = w.Write(trimmed)
+	case '[':
+		if arr, ok := decodeRawArrayZeroCopy(trimmed); ok {
+			w.writeByte('[')
+			for i, elem := range arr {
+				if i > 0 {
+					w.writeByte(',')
+				}
+				writeCanonicalRawValue(w, elem)
+			}
+			w.writeByte(']')
+			return
+		}
+		_, _ = w.Write(trimmed)
+	default:
+		// Numbers, booleans, and null match encoding/json's float64/scalar formatting.
+		var v any
+		if json.Unmarshal(trimmed, &v) == nil {
+			w.writeString(canonicalJSON(v))
+			return
+		}
+		_, _ = w.Write(trimmed)
+	}
+}
+
+func writeCanonicalRawObject(w *countingHashWriter, obj map[string]json.RawMessage, strip bool) {
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		if strip && slices.Contains(volatileCacheKeys, k) {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	w.writeByte('{')
+	for i, k := range keys {
+		if i > 0 {
+			w.writeByte(',')
+		}
+		w.writeString(canonicalJSON(k))
+		w.writeByte(':')
+		writeCanonicalRawValue(w, obj[k])
+	}
+	w.writeByte('}')
+}
+
 
 // CacheCoefficient uses CCH's integer arithmetic after summing all model/TTL windows.
 // Averaging window scores would incorrectly apply the sample thresholds.
@@ -147,6 +540,8 @@ func normalizeConversation(body map[string]any, format string) (string, []string
 			}
 			messages = append(messages, normalized)
 		}
+	// Retained as the reference oracle for TestCacheSampleResponsesStreamingMatchesGenericPath;
+	// production Responses traffic is handled directly by cacheSampleFromResponsesRequest.
 	case "openai/responses", "openai/responses-ws", "openai/responses_compact":
 		system += stringValue(body, "instructions") + normalizedTools(body["tools"], "responses")
 		switch input := body["input"].(type) {
@@ -379,7 +774,7 @@ func contentString(value any) string {
 func stripVolatile(value map[string]any) map[string]any {
 	result := make(map[string]any, len(value))
 	for key, child := range value {
-		if !slices.Contains([]string{"id", "call_id", "tool_use_id", "tool_call_id", "cache_control"}, key) {
+		if !slices.Contains(volatileCacheKeys, key) {
 			result[key] = child
 		}
 	}

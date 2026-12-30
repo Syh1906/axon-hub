@@ -65,12 +65,18 @@ func wholeResponsesContent(kind string, data []byte) bool {
 		return hasStreamText(gjson.GetBytes(data, "arguments"))
 	case "response.custom_tool_call_input.done":
 		return hasStreamText(gjson.GetBytes(data, "input"))
-	case "response.output_item.added", "response.output_item.done":
-		return itemHasResponsesContent(gjson.GetBytes(data, "item"))
+	case "response.output_item.added":
+		return itemHasResponsesContent(gjson.GetBytes(data, "item"), false)
+	case "response.output_item.done":
+		return itemHasResponsesContent(gjson.GetBytes(data, "item"), true)
 	case "response.completed", "response.done", "response.incomplete":
+		switch gjson.GetBytes(data, "response.status").String() {
+		case "failed", "cancelled", "canceled":
+			return false
+		}
 		found := false
 		gjson.GetBytes(data, "response.output").ForEach(func(_, item gjson.Result) bool {
-			found = itemHasResponsesContent(item)
+			found = itemHasResponsesContent(item, true)
 			return !found
 		})
 		return found
@@ -78,12 +84,60 @@ func wholeResponsesContent(kind string, data []byte) bool {
 	return false
 }
 
-func itemHasResponsesContent(item gjson.Result) bool {
-	switch item.Get("type").String() {
+func isResponsesBuiltinToolCallType(itemType string) bool {
+	switch itemType {
+	case "web_search_call", "file_search_call", "computer_call", "code_interpreter_call", "image_generation_call",
+		"tool_search_call", "mcp_call", "local_shell_call", "shell_call", "apply_patch_call",
+		"video_read_call", "video_metadata_call":
+		return true
+	default:
+		return false
+	}
+}
+
+func isResponsesProgressItemType(itemType string) bool {
+	switch itemType {
+	case "reasoning", "message", "function_call", "custom_tool_call":
+		return true
+	default:
+		return isResponsesBuiltinToolCallType(itemType)
+	}
+}
+
+func itemStatusAllowsCompletionFallback(item gjson.Result) bool {
+	switch item.Get("status").String() {
+	case "failed", "cancelled", "canceled", "in_progress", "incomplete":
+		return false
+	default:
+		return true
+	}
+}
+
+func isResponsesItemFailedOrCanceled(item gjson.Result) bool {
+	switch item.Get("status").String() {
+	case "failed", "cancelled", "canceled":
+		return true
+	default:
+		return false
+	}
+}
+
+func itemHasResponsesContent(item gjson.Result, completed bool) bool {
+	if isResponsesItemFailedOrCanceled(item) {
+		return false
+	}
+	itemType := item.Get("type").String()
+	switch itemType {
 	case "function_call":
-		return hasStreamText(item.Get("arguments"))
+		if hasStreamText(item.Get("arguments")) {
+			return true
+		}
+		return completed && itemStatusAllowsCompletionFallback(item) && (hasStreamText(item.Get("name")) || hasStreamText(item.Get("call_id")))
 	case "custom_tool_call":
-		return hasStreamText(item.Get("input"))
+		if hasStreamText(item.Get("input")) {
+			return true
+		}
+		return completed && itemStatusAllowsCompletionFallback(item) && (hasStreamText(item.Get("name")) || hasStreamText(item.Get("call_id")))
 	case "message", "reasoning":
 		if item.Get("type").Str == "reasoning" && hasStreamText(item.Get("encrypted_content")) {
 			return true
@@ -97,6 +151,14 @@ func itemHasResponsesContent(item gjson.Result) bool {
 			if found {
 				return true
 			}
+		}
+	default:
+		if isResponsesBuiltinToolCallType(itemType) {
+			if completed && itemStatusAllowsCompletionFallback(item) {
+				return true
+			}
+			action := item.Get("action")
+			return (action.Exists() && action.Type != gjson.Null) || hasStreamText(item.Get("name")) || hasStreamText(item.Get("command")) || hasStreamText(item.Get("result"))
 		}
 	}
 	return false

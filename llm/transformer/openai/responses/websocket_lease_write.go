@@ -110,6 +110,7 @@ type webSocketMessageWriter struct {
 	lease    *webSocketLease
 	previous string
 	onWrite  func()
+	optimize func(context.Context, []byte) []byte
 	timing   *httpclient.WebSocketTimings
 	deadline time.Time
 }
@@ -119,7 +120,7 @@ func (l *webSocketLease) write(ctx context.Context, payload webSocketCreatePaylo
 	if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
 		deadline = end
 	}
-	w := webSocketMessageWriter{ctx: ctx, lease: l, previous: explicitPreviousResponseID(payload), onWrite: onWrite, timing: timing, deadline: deadline}
+	w := webSocketMessageWriter{ctx: ctx, lease: l, previous: explicitPreviousResponseID(payload), onWrite: onWrite, optimize: l.optimizeBeforeWrite, timing: timing, deadline: deadline}
 	encoder := json.NewEncoder(&w)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(payload); err != nil {
@@ -131,6 +132,22 @@ func (l *webSocketLease) write(ctx context.Context, payload webSocketCreatePaylo
 // encoding/json.Encoder calls Write once with the complete value and trailing
 // newline. Check that actual encoding without allocating a second copy.
 func (w *webSocketMessageWriter) Write(p []byte) (int, error) {
+	// Save the unoptimized slice length: json.Encoder requires Write to return
+	// len(input), otherwise shrinking p via OptimizeBeforeWrite triggers io.ErrShortWrite.
+	origLen := len(p)
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if w.optimize != nil {
+		// Optimize only the actual outgoing frame (delta suffix or confirmed full
+		// payload) after prefix matching, without mutating retained history evidence.
+		if optimized := w.optimize(w.ctx, p); len(optimized) > 0 {
+			p = optimized
+		}
+	}
 	l, timing := w.lease, w.timing
 	measure := &httpclient.WebSocketWriteTiming{Submitted: len(p)}
 	timing.Write = measure
@@ -226,7 +243,8 @@ func (w *webSocketMessageWriter) Write(p []byte) (int, error) {
 	recordFlush(measure, start)
 	measure.DurationUs = measure.LastFlushUs
 	uploaded = time.Now()
-	return len(p), nil
+	// Return origLen to satisfy json.Encoder's io.Writer contract when p was compressed.
+	return origLen, nil
 }
 
 func (l *webSocketLease) writeError(err error) error {

@@ -69,10 +69,12 @@ func (a *AttemptClock) ObserveOutputProgress(format llm.APIFormat, e *httpclient
 	case llm.APIFormatOpenAIResponse, llm.APIFormatOpenAIResponseWebSocket:
 		event, delta := responsesEventKind(e)
 		if event == "response.output_item.added" {
-			switch item := gjson.GetBytes(e.Data, "item.type").String(); item {
-			case "reasoning", "message", "function_call", "custom_tool_call", "web_search_call", "file_search_call", "computer_call", "code_interpreter_call", "image_generation_call":
-				kind = event + "." + item
-				emptyTextStart = (item == "message" || item == "reasoning") && !wholeResponsesContent(event, e.Data)
+			itemObj := gjson.GetBytes(e.Data, "item")
+			if !isResponsesItemFailedOrCanceled(itemObj) {
+				if item := itemObj.Get("type").String(); isResponsesProgressItemType(item) {
+					kind = event + "." + item
+					emptyTextStart = (item == "message" || item == "reasoning") && !wholeResponsesContent(event, e.Data)
+				}
 			}
 		}
 		if kind == "" && (delta || wholeResponsesContent(event, e.Data)) {

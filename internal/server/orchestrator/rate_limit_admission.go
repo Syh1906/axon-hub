@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"time"
 
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/llm/httpclient"
@@ -47,7 +48,12 @@ func (m *rateLimitAdmissionMiddleware) OnOutboundRawRequest(ctx context.Context,
 		limit = *channel.Settings.RateLimit.RPM
 	}
 
-	if !m.tracker.TryAcquireRequest(channel.ID, limit) {
+	rateStart := time.Now()
+	allowed := m.tracker.TryAcquireRequest(channel.ID, limit)
+	if m.outbound != nil && m.outbound.state != nil {
+		m.outbound.state.PhaseTiming.addRateLimitCheck(time.Since(rateStart))
+	}
+	if !allowed {
 		log.Debug(ctx, "channel local RPM admission rejected",
 			log.Int("channel_id", channel.ID),
 			log.String("channel_name", channel.Name),

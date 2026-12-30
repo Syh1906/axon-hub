@@ -76,6 +76,7 @@ func (e *WebSocketExecutor) acquireContinuation(ctx context.Context, request *ht
 			e.releasePooled(pc, evict, false)
 			return nil, shared.ResponsesRecoveryError()
 		}
+		e.touchSessionHistory(pc.key)
 		return &webSocketLease{conn: pc.conn, owner: e, pooled: pc, reused: true, generation: pc.generation}, nil
 	case <-pc.readerDone:
 		return nil, shared.ResponsesRecoveryError()

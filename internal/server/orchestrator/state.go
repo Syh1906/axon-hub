@@ -87,6 +87,7 @@ type PersistenceState struct {
 	ResponseTerminalError error
 	ExecutionHeaders      *executionHeaderObserver
 	ExecutionTransport    *executionTransport
+	PhaseTiming           *requestPhaseTiming
 	attemptClock          *contexts.AttemptClock
 
 	// ChannelModelsCandidates is the primary state for channel selection

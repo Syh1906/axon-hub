@@ -307,6 +307,13 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 		CurrentCandidateIndex: 0,
 		EventBus:              processor.EventBus,
 	}
+	if request != nil {
+		bodyReadAt := request.BodyReadAt
+		if clock := contexts.GetRequestClock(ctx); clock != nil {
+			bodyReadAt = clock.Snapshot().BodyRead
+		}
+		state.PhaseTiming = newRequestPhaseTiming(bodyReadAt)
+	}
 	if processor.geminiHistory != nil && contexts.StreamFormat(ctx) == llm.APIFormatGeminiContents && currentWSProbe(ctx) == nil {
 		if turn := processor.geminiHistory.begin(ctx, request); turn != nil {
 			ctx = context.WithValue(ctx, geminiTurnKey{}, turn)
@@ -337,7 +344,9 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 			ReasoningEffort: responses.EffectiveReasoningEffort(request.Body),
 		}
 		var err error
+		persistReqStart := time.Now()
 		state.Request, err = processor.RequestService.CreateRequest(ctx, metadata, request, persistedRequestAPIFormat(ctx, llm.APIFormatOpenAIResponse))
+		state.PhaseTiming.addPersistRequest(time.Since(persistReqStart))
 		if err != nil {
 			lifecycleOwner.Close()
 			return ChatCompletionResult{}, err
@@ -375,9 +384,11 @@ func (processor *ChatCompletionOrchestrator) processWithTitleHedgeDelay(ctx cont
 		if processor.responsesSessions != nil && !shared.IsResponsesWebSocket(ctx) {
 			var sessionID string
 			var restoreErr error
+			prepEnvStart := time.Now()
 			preparedResponsesBody, sessionID, historyItems, restoreErr = processor.responsesSessions.prepareEnvelope(ctx, request.Body, func(origin shared.ResponsesOrigin) bool {
 				return processor.canInspectHTTPDelta(ctx, state, request.Body, origin)
 			})
+			state.PhaseTiming.addPrepareEnvelope(time.Since(prepEnvStart))
 			if restoreErr != nil {
 				if shared.IsResponsesRecoveryError(restoreErr) {
 					return ChatCompletionResult{}, restoreErr

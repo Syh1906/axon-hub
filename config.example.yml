@@ -22,6 +22,8 @@ request_payload:
   disable_zstd_learning: false        # Only explicitly enabled endpoints may then use zstd.
   first_content_trial_percent: 0      # 0 observes only. 1-99 enrolls a stable share of eligible new sessions.
   first_content_gain_ms: 1000         # Minimum improvement required for a learned preference.
+  responses_ws_large_history_mode: off # off | shadow | trial. Hybrid >16 MiB HTTP-to-WS prefix continuation.
+  responses_ws_large_history_trial_percent: 0 # 1-100 when mode is trial; must be 0 when mode is off or shadow.
 
 # Server configuration
 server:

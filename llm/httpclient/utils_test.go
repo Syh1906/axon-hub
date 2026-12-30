@@ -422,6 +422,23 @@ func TestMergeHTTPHeaders_BillingTransactionStaysLocal(t *testing.T) {
 	}
 }
 
+func TestMergeHTTPHeaders_BlocksProxySourcePortHeaders(t *testing.T) {
+	for _, header := range []string{
+		"X-Real-Port", "x-real-port", "X-REAL-PORT",
+		"X-Remote-Port", "x-remote-port",
+		"X-Client-Port", "x-client-port",
+	} {
+		dest := http.Header{"X-Existing": {"keep"}}
+		src := http.Header{header: {"54321"}, "X-Custom": {"ok"}}
+		merged := MergeHTTPHeaders(dest, src)
+		require.Empty(t, merged.Get(header))
+		require.Equal(t, "keep", merged.Get("X-Existing"))
+		require.Equal(t, "ok", merged.Get("X-Custom"))
+		// Original inbound header map stays intact for plugins and explicit override templates.
+		require.Equal(t, []string{"54321"}, src[header])
+	}
+}
+
 func TestMergeHTTPHeaders_AcceptNotOverridden(t *testing.T) {
 	// The transformer-owned Accept (e.g. */* for TTS binary audio) must not be
 	// overridden by the inbound client's Accept.

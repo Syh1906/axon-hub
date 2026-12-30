@@ -206,6 +206,20 @@ func unmarshal(v *viper.Viper) (Config, error) {
 	if n := config.RequestPayload.FirstContentGainMs; n <= 0 || n > 3600000 {
 		return Config{}, fmt.Errorf("request_payload.first_content_gain_ms must be between 1 and 3600000")
 	}
+	switch config.RequestPayload.ResponsesWSLargeHistoryMode {
+	case "", "off", "shadow", "trial":
+	default:
+		return Config{}, fmt.Errorf("request_payload.responses_ws_large_history_mode must be off, shadow or trial")
+	}
+	if p := config.RequestPayload.ResponsesWSLargeHistoryTrialPercent; p < 0 || p > 100 {
+		return Config{}, fmt.Errorf("request_payload.responses_ws_large_history_trial_percent must be between 0 and 100")
+	}
+	if config.RequestPayload.ResponsesWSLargeHistoryMode == "trial" && config.RequestPayload.ResponsesWSLargeHistoryTrialPercent <= 0 {
+		return Config{}, fmt.Errorf("request_payload.responses_ws_large_history_trial_percent must be between 1 and 100 when responses_ws_large_history_mode is trial")
+	}
+	if config.RequestPayload.ResponsesWSLargeHistoryMode != "trial" && config.RequestPayload.ResponsesWSLargeHistoryTrialPercent != 0 {
+		return Config{}, fmt.Errorf("request_payload.responses_ws_large_history_trial_percent must be 0 unless responses_ws_large_history_mode is trial")
+	}
 	config.AllowNoAuth = config.APIServer.API.Auth.AllowNoAuth
 	config.APIKeyPrefix = config.APIServer.API.Auth.KeyPrefix
 
@@ -406,6 +420,8 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("request_payload.first_content_trial_percent", 0)
 	v.SetDefault("request_payload.compaction_cooldown_mode", "observe")
 	v.SetDefault("request_payload.first_content_gain_ms", 1000)
+	v.SetDefault("request_payload.responses_ws_large_history_mode", "off")
+	v.SetDefault("request_payload.responses_ws_large_history_trial_percent", 0)
 	v.SetDefault("cache.default_expiration", "5m")
 	v.SetDefault("cache.cleanup_interval", "10m")
 	v.SetDefault("cache.redis.addr", "")

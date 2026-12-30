@@ -8,6 +8,15 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// ResponsesWSLargeHistoryMode controls >16 MiB hybrid prefix retention for HTTP-to-WS turns.
+type ResponsesWSLargeHistoryMode string
+
+const (
+	ResponsesWSLargeHistoryOff     ResponsesWSLargeHistoryMode = "off"
+	ResponsesWSLargeHistoryShadow  ResponsesWSLargeHistoryMode = "shadow"
+	ResponsesWSLargeHistoryEnforce ResponsesWSLargeHistoryMode = "enforce"
+)
+
 // ResponsesWebSocketPolicy separates a deliberate model probe from live traffic.
 // HTTPURL is the saved HTTP endpoint after address selection.
 type ResponsesWebSocketPolicy struct {
@@ -19,6 +28,16 @@ type ResponsesWebSocketPolicy struct {
 	HeartbeatScope string
 	// SkipPrefixMatch keeps a recovered full input independent of any pooled turn.
 	SkipPrefixMatch bool
+	// LargeHistoryMode controls >16 MiB HTTP-to-WS prefix handling.
+	LargeHistoryMode ResponsesWSLargeHistoryMode
+	// OptimizeBeforeWrite optionally optimizes images on the actual outgoing WS
+	// frame (delta suffix or confirmed full payload) after prefix matching so
+	// image recompression never mutates the stable prefix evidence.
+	// Callers must NOT retain the passed slice (it aliases json.Encoder's pooled buffer).
+	OptimizeBeforeWrite func(context.Context, []byte) []byte
+	// OptimizeHTTPBody optionally optimizes images whenever this transport
+	// dispatches over HTTP (both direct HTTP routing and fallback after WS failure).
+	OptimizeHTTPBody func(context.Context, *Request) *Request
 	// VerifiedHTTP permits an HTTP generation to use a verified pooled WS.
 	VerifiedHTTP bool
 	NativeOnly   bool

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -68,10 +69,14 @@ func (p *PersistentOutboundTransformer) transformProviderRequest(ctx context.Con
 	native, ok := p.wrapped.(*responsestransformer.OutboundTransformer)
 	// Image tools change transformer metadata. Provider-specific translators,
 	// protected bodies and request plugins retain their regular conversion path.
-	if ok && req.APIFormat == llm.APIFormatOpenAIResponse && native.APIFormat() == req.APIFormat &&
+	// HTTP-to-WS Responses requests always pass through applyResponsesTransportRequestBody,
+	// so building the Responses payload here avoids marshaling multi-megabyte bodies only to discard them.
+	httpToWS := ok && req.APIFormat == llm.APIFormatOpenAIResponse && native.APIFormat() == llm.APIFormatOpenAIResponseWebSocket
+	sameFormat := ok && req.APIFormat == llm.APIFormatOpenAIResponse && native.APIFormat() == req.APIFormat && p.passThroughEnabledFor(string(req.APIFormat))
+	if (sameFormat || httpToWS) &&
 		(req.RequestType == llm.RequestTypeChat || req.RequestType == "") && req.RawRequest != nil &&
 		p.state.PluginHooks.Request == nil && p.state.PluginHooks.Attempt == nil && len(p.state.PromptProtectionMaskRules) == 0 &&
-		p.state.PromptProtectionBodyCheck == nil && p.passThroughEnabledFor(string(req.APIFormat)) && !hasImageGenerationTool(req) {
+		p.state.PromptProtectionBodyCheck == nil && !hasImageGenerationTool(req) {
 		raw := effectiveResponsesRequestBody(p.state)
 		if len(raw) > 0 {
 			body, err := mergePassThroughRequestBody(raw, req.APIFormat, p.state.LlmRequest.Model)
@@ -181,36 +186,56 @@ func applyResponsesTransportRequestBody(outbound *PersistentOutboundTransformer)
 		}
 		source := llmRequest.APIFormat
 		target := llm.APIFormat(request.APIFormat)
-		body, err := mergePassThroughRequestBodyWithPromptProtection(
-			effectiveResponsesRequestBody(outbound.state),
-			source,
-			llmRequest.Model,
-			outbound.state.PromptProtectionMaskRules,
-		)
-		if err != nil {
-			log.Warn(ctx, "failed to merge Responses transport body, keeping outbound body", log.Cause(err))
-			return request, nil
-		}
-		if outbound.state.PromptProtectionBodyCheck != nil {
-			if err := outbound.state.PromptProtectionBodyCheck.validate(ctx, body); err != nil {
-				log.Warn(ctx, "failed to validate Responses transport body, keeping outbound body", log.Cause(err))
-				return request, nil
-			}
-		}
-
 		wireFormat := target
 		if source == llm.APIFormatOpenAIResponse && target == llm.APIFormatOpenAIResponseWebSocket {
 			// The WS executor creates its own envelope. Keep the HTTP view
 			// legal if exact credential verification or the handshake falls back.
 			wireFormat = source
 		}
-		body, err = responsestransformer.AdaptRequestBody(body, source, wireFormat)
-		if err != nil {
-			return nil, err
-		}
-		body, err = mergePassThroughRequestBody(body, target, llmRequest.Model)
-		if err != nil {
-			return nil, err
+		var body []byte
+		var err error
+		adaptStart := time.Now()
+		defer func() { outbound.state.PhaseTiming.addPassThroughAdapt(time.Since(adaptStart)) }()
+		if outbound.preparedPassThrough && outbound.state.PassThroughApplied && source == llm.APIFormatOpenAIResponse && target == llm.APIFormatOpenAIResponseWebSocket {
+			// transformProviderRequest already merged and normalized this exact body
+			// with no prompt protection rules; validate/adapt directly without re-scanning.
+			body, err = responsestransformer.AdaptRequestBody(request.Body, source, wireFormat)
+			if err != nil {
+				return nil, err
+			}
+			// If AdaptRequestBody fell back from zero-copy (e.g. duplicate top-level keys
+			// or non-canonical case keys were disambiguated), re-apply the mapped model.
+			if len(body) > 0 && (len(request.Body) == 0 || &body[0] != &request.Body[0]) {
+				body, err = mergePassThroughRequestBody(body, target, llmRequest.Model)
+				if err != nil {
+					return nil, err
+				}
+			}
+		} else {
+			body, err = mergePassThroughRequestBodyWithPromptProtection(
+				effectiveResponsesRequestBody(outbound.state),
+				source,
+				llmRequest.Model,
+				outbound.state.PromptProtectionMaskRules,
+			)
+			if err != nil {
+				log.Warn(ctx, "failed to merge Responses transport body, keeping outbound body", log.Cause(err))
+				return request, nil
+			}
+			if outbound.state.PromptProtectionBodyCheck != nil {
+				if err := outbound.state.PromptProtectionBodyCheck.validate(ctx, body); err != nil {
+					log.Warn(ctx, "failed to validate Responses transport body, keeping outbound body", log.Cause(err))
+					return request, nil
+				}
+			}
+			body, err = responsestransformer.AdaptRequestBody(body, source, wireFormat)
+			if err != nil {
+				return nil, err
+			}
+			body, err = mergePassThroughRequestBody(body, target, llmRequest.Model)
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		cloned := *request
@@ -260,10 +285,12 @@ func applyPassThroughRequestBody(outbound *PersistentOutboundTransformer, hooks 
 		body := request.Body
 		var err error
 		if !outbound.preparedPassThrough {
+			adaptStart := time.Now()
 			body, err = mergePassThroughRequestBodyWithPromptProtection(effectiveResponsesRequestBody(outbound.state), llmReq.APIFormat, llmReq.Model, outbound.state.PromptProtectionMaskRules)
 			if err == nil && outbound.state.PromptProtectionBodyCheck != nil {
 				err = outbound.state.PromptProtectionBodyCheck.validate(ctx, body)
 			}
+			outbound.state.PhaseTiming.addPassThroughAdapt(time.Since(adaptStart))
 		}
 		if err != nil {
 			log.Warn(ctx, "failed to merge pass-through body, keeping outbound body",

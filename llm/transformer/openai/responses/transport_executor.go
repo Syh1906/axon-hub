@@ -95,6 +95,9 @@ func (e *transportExecutor) prepareHTTP(ctx context.Context, r *httpclient.Reque
 		return nil, err
 	}
 	dispatch := PrepareHTTPDispatchRequest(r, e.stripPrevious)
+	if policy := r.ResponsesWebSocket; policy != nil && policy.OptimizeHTTPBody != nil {
+		dispatch = policy.OptimizeHTTPBody(ctx, dispatch)
+	}
 	// The channel's proxy override creates a fresh transport per attempt.
 	// Never borrow evidence from the configured client behind that override.
 	client, ok := e.http.(interface {

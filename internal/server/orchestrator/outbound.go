@@ -982,7 +982,9 @@ func (p *PersistentOutboundTransformer) TransformRequest(ctx context.Context, ll
 		}
 		ctx = biz.WithFixedChannelAPIKey(ctx, key)
 	}
+	transformStart := time.Now()
 	httpRequest, err := p.transformProviderRequest(ctx, llmRequest)
+	p.state.PhaseTiming.addOutboundTransform(time.Since(transformStart))
 	if err != nil {
 		return nil, err
 	}

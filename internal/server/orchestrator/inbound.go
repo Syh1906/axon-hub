@@ -556,7 +556,11 @@ func (p *PersistentInboundTransformer) TransformError(ctx context.Context, rawEr
 }
 
 func (p *PersistentInboundTransformer) TransformRequest(ctx context.Context, request *httpclient.Request) (*llm.Request, error) {
+	start := time.Now()
 	llmRequest, err := p.wrapped.TransformRequest(ctx, request)
+	if p.state != nil {
+		p.state.PhaseTiming.addInboundTransform(time.Since(start))
+	}
 	if err != nil {
 		return nil, err
 	}

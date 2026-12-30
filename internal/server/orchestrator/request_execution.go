@@ -156,7 +156,9 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawRequest(ctx context.Con
 	entry := candidate.Models[state.CurrentModelIndex]
 
 	if !m.sampled && state.RawRequest != nil && state.Request != nil {
+		sampleStart := time.Now()
 		m.cacheSample = usageanalytics.CacheSampleFromRequest(state.RawRequest.Body, state.Request.Format, state.Request.ProjectID, state.Request.APIKeyID, state.Request.ModelID)
+		state.PhaseTiming.addCacheSample(time.Since(sampleStart))
 		m.sampled = true
 	}
 	selection := executionSelection(ctx, state)
@@ -179,6 +181,7 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawRequest(ctx context.Con
 	if state.video != nil {
 		recorded.JSONBody = fmt.Appendf(nil, `{"type":"video_read","bytes":%d,"redacted":true}`, len(request.Body))
 	}
+	persistExecStart := time.Now()
 	requestExec, err := state.RequestService.CreateRequestExecution(
 		ctx,
 		channel,
@@ -192,6 +195,7 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawRequest(ctx context.Con
 		candidate.ModelCard,
 		requestServiceTier(state, request, format),
 	)
+	state.PhaseTiming.addPersistExecution(time.Since(persistExecStart))
 	if err != nil {
 		return nil, err
 	}
@@ -216,6 +220,9 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawRequest(ctx context.Con
 		requestExec.Selection.Transfer != nil && requestExec.Selection.Transfer.History == "" {
 		c.capture.observeHistory = requestExec.Selection.ObserveResponsesHistory()
 	}
+	// Attach execution transport before configureWebSocket so WS image optimization
+	// callbacks bind directly to this execution's transport record.
+	attachExecutionTransport(state, request)
 	if err := m.outbound.configureWebSocket(ctx, request, requestExec); err != nil {
 		return nil, err
 	}
@@ -229,7 +236,6 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawRequest(ctx context.Con
 		}
 		probe.release = release
 	}
-	attachExecutionTransport(state, request)
 	clock := contexts.GetRequestClock(ctx)
 	state.attemptClock = clock.AddAttempt(requestExec.ID, requestExec.ChannelID, request.TransportTrace)
 	if owner := streamLifecycleFromContext(ctx); owner != nil && state.Perf != nil && state.Perf.Stream {

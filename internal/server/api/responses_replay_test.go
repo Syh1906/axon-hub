@@ -777,6 +777,164 @@ func TestResponsesHTTPMatchedPrefixRecovery(t *testing.T) {
 	}
 }
 
+func TestResponsesHTTPMatchedPrefixRecoveryContinuesDeltaNextTurn(t *testing.T) {
+	const answer1 = `{"id":"msg_r1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok1"}]}`
+	const answer1Echo = `{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok1"}],"id":"msg_r1"}`
+	const answer3 = `{"id":"msg_r3","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok3"}]}`
+	const answer3Echo = `{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok3"}],"id":"msg_r3"}`
+
+	for _, tc := range []struct {
+		name         string
+		largeHistory bool
+	}{
+		{"raw_below_16MiB", false},
+		{"hybrid_above_16MiB", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls, connections, posts atomic.Int32
+			frames := make(chan []byte, 8)
+			generations := make(chan int32, 8)
+			supplier := responsesIntegrationServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !websocket.IsWebSocketUpgrade(r) {
+					posts.Add(1)
+					http.Error(w, "unexpected HTTP fallback", http.StatusBadGateway)
+					return
+				}
+				conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+					t.Error(err)
+					return
+				}
+				generation := connections.Add(1)
+				for {
+					_, frame, err := conn.ReadMessage()
+					if err != nil {
+						return
+					}
+					frames <- frame
+					generations <- generation
+					n := calls.Add(1)
+					var event string
+					switch n {
+					case 1:
+						event = fmt.Sprintf(`{"type":"response.completed","response":{"id":"r1","object":"response","model":"synthetic-model","status":"completed","output":[%s]}}`, answer1)
+					case 2:
+						event = `{"type":"error","error":{"code":"previous_response_not_found","message":"unknown ID"}}`
+					case 3:
+						event = fmt.Sprintf(`{"type":"response.completed","response":{"id":"r3","object":"response","model":"synthetic-model","status":"completed","output":[%s]}}`, answer3)
+					default:
+						event = fmt.Sprintf(`{"type":"response.completed","response":{"id":"r%d","object":"response","model":"synthetic-model","status":"completed","output":[]}}`, n)
+					}
+					if conn.WriteMessage(websocket.TextMessage, []byte(event)) != nil {
+						return
+					}
+					if n == 2 || n >= 4 {
+						return
+					}
+				}
+			}))
+
+			db, h, project := newResponsesIntegrationFixture(t, supplier.URL, responsesReplayWSChannel)
+			ctx := authz.WithTestBypass(ent.NewContext(t.Context(), db))
+			responsesReplayBudget(t, db, h, project, false)
+			policy := h.SystemService.RetryPolicyOrDefault(ctx)
+			policy.Enabled, policy.MaxChannelRetries, policy.MaxSingleChannelRetries = false, 0, 0
+			require.NoError(t, h.SystemService.SetRetryPolicy(ctx, policy))
+			rs := h.ResponseCompletionHandlers.ChatCompletionOrchestrator.RequestService
+			if tc.largeHistory {
+				rs.PayloadService = biz.NewRequestPayloadService(biz.RequestPayloadConfig{
+					MaxInflightBodyMiB:                  64,
+					ResponsesWSLargeHistoryMode:         "trial",
+					ResponsesWSLargeHistoryTrialPercent: 100,
+				})
+			}
+			router := responsesFixtureRouter(db, project)
+			router.Use(middleware.WithInferenceBody(rs.PayloadService), middleware.WithTrace(tracing.Config{CodexTraceEnabled: true}, biz.NewTraceService(biz.TraceServiceParams{Ent: db, RequestService: rs})))
+			router.POST("/v1/responses", h.CreateResponse)
+			gateway := responsesIntegrationServer(t, router)
+
+			post := func(input string) []byte {
+				t.Helper()
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, gateway.URL+"/v1/responses", strings.NewReader(fmt.Sprintf(`{"model":"synthetic-model","stream":true,"input":%s}`, input)))
+				require.NoError(t, err)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Session_id", "prefix-recovery-continue-"+tc.name)
+				response, err := gateway.Client().Do(req)
+				require.NoError(t, err)
+				body, err := io.ReadAll(response.Body)
+				require.NoError(t, response.Body.Close())
+				require.NoError(t, err)
+				require.Equal(t, http.StatusOK, response.StatusCode, string(body))
+				require.NotContains(t, string(body), "previous_response_not_found")
+				return body
+			}
+
+			first := `{"type":"message","role":"user","content":[{"type":"input_text","text":"root"}]}`
+			if tc.largeHistory {
+				// >16 MiB item triggers hybrid evidence mode on default 16 MiB executor limit.
+				big := strings.Repeat("A", 17<<20)
+				first = `{"type":"message","role":"user","content":[{"type":"input_text","text":"` + big + `"}]}`
+			}
+			const next2 = `{"type":"message","role":"user","content":[{"type":"input_text","text":"turn2"}]}`
+			const next3 = `{"type":"message","role":"user","content":[{"type":"input_text","text":"turn3"}]}`
+
+			// Turn 1: full history establishes r1.
+			require.Contains(t, string(post("["+first+"]")), `"r1"`)
+			<-frames
+			gen1 := <-generations
+
+			// Turn 2: delta referencing r1 is rejected, then recovered with full history -> r3 on a fresh connection.
+			turn2Input := "[" + first + "," + answer1Echo + "," + next2 + "]"
+			require.Contains(t, string(post(turn2Input)), `"r3"`)
+			delta2, full2 := <-frames, <-frames
+			require.Equal(t, gen1, <-generations)
+			gen2 := <-generations
+			require.NotEqual(t, gen1, gen2)
+			require.Equal(t, "r1", gjson.GetBytes(delta2, "previous_response_id").Str)
+			require.JSONEq(t, "["+next2+"]", gjson.GetBytes(delta2, "input").Raw)
+			require.False(t, gjson.GetBytes(full2, "previous_response_id").Exists())
+			full2Inputs := gjson.GetBytes(full2, "input").Array()
+			require.Len(t, full2Inputs, 3)
+			require.JSONEq(t, first, full2Inputs[0].Raw)
+			require.JSONEq(t, answer1Echo, full2Inputs[1].Raw)
+			require.JSONEq(t, next2, full2Inputs[2].Raw)
+			if tc.largeHistory {
+				require.Greater(t, len(full2), 16<<20)
+			} else {
+				require.JSONEq(t, turn2Input, gjson.GetBytes(full2, "input").Raw)
+			}
+
+			// Turn 3: MUST reuse the recovered connection (gen2) and continue as a tiny delta referencing r3!
+			turn3Input := "[" + first + "," + answer1Echo + "," + next2 + "," + answer3Echo + "," + next3 + "]"
+			require.Contains(t, string(post(turn3Input)), `"r4"`)
+			delta3 := <-frames
+			gen3 := <-generations
+			require.Equal(t, gen2, gen3, "Turn 3 must reuse the recovered WebSocket connection")
+			require.Equal(t, "r3", gjson.GetBytes(delta3, "previous_response_id").Str)
+			require.JSONEq(t, "["+next3+"]", gjson.GetBytes(delta3, "input").Raw)
+			require.Less(t, len(delta3), 2048)
+
+			require.EqualValues(t, 4, calls.Load())
+			require.EqualValues(t, 2, connections.Load())
+			require.Zero(t, posts.Load())
+
+			executions := db.RequestExecution.Query().Order(ent.Asc("id")).AllX(ctx)
+			require.Len(t, executions, 4)
+			rejected, recovered, continued := executions[1], executions[2], executions[3]
+			responsesReplayAssertRejected(t, rejected)
+			responsesReplayAssertCharge(t, db, rejected.ID, budgetcharge.StatusReleased)
+			require.Equal(t, "full", recovered.Selection.Transfer.UpstreamMode)
+			require.Equal(t, "restored", recovered.Selection.Transfer.History)
+			require.Equal(t, "delta", continued.Selection.Transfer.UpstreamMode)
+		})
+	}
+}
+
 func responsesReplayAddBackup(t *testing.T, db *ent.Client, handlers *OpenAIHandlers, upstreamURL string) {
 	t.Helper()
 	ctx := authz.WithTestBypass(ent.NewContext(t.Context(), db))

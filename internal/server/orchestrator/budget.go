@@ -38,6 +38,7 @@ func (m *budgetAdmission) OnOutboundRawRequest(ctx context.Context, raw *httpcli
 	if s.Request == nil || s.RequestExec == nil {
 		return nil, &biz.BudgetDenied{Reason: "accounting_unavailable"}
 	}
+	budgetStart := time.Now()
 	service := s.UsageLogService.BudgetService
 	held, err := s.reservePricedAttempt(ctx, raw)
 	if errors.Is(err, biz.ErrBillingGroupChanged) {
@@ -47,6 +48,7 @@ func (m *budgetAdmission) OnOutboundRawRequest(ctx context.Context, raw *httpcli
 			held, err = s.reservePricedAttempt(ctx, raw)
 		}
 	}
+	s.PhaseTiming.addBudgetWait(time.Since(budgetStart))
 
 	if err == nil {
 		s.budgetUnreserved = !held

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"sync"
 	"time"
 
@@ -15,10 +16,190 @@ import (
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/pkg/requestpayload"
+	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
+	"github.com/looplj/axonhub/llm/transformer/shared"
 )
+
+// requestPhaseTiming records per-request preparation and admission durations
+// so each request reports an exact read-to-written total alongside its sub-phases.
+type timingPhase uint8
+
+const (
+	phasePersistRequest timingPhase = iota
+	phasePrepareEnvelope
+	phaseInboundTransform
+	phaseOutboundTransform
+	phasePassThroughAdapt
+	phaseImageOptimize
+	phaseCacheSample
+	phasePersistExecution
+	phaseQueueWait
+	phaseBudgetWait
+	phaseRateLimitCheck
+	phaseCount
+)
+
+type requestPhaseTiming struct {
+	mu         sync.Mutex
+	bodyReadAt time.Time
+	durations  [phaseCount]time.Duration
+	recorded   [phaseCount]bool
+}
+
+type requestPhaseTimingSnapshot struct {
+	ReadToWrittenMs     *int64 `json:"read_to_written_ms,omitempty"`
+	PersistRequestMs    *int64 `json:"persist_request_ms,omitempty"`
+	PrepareEnvelopeMs   *int64 `json:"prepare_envelope_ms,omitempty"`
+	InboundTransformMs  *int64 `json:"inbound_transform_ms,omitempty"`
+	OutboundTransformMs *int64 `json:"outbound_transform_ms,omitempty"`
+	PassThroughAdaptMs  *int64 `json:"pass_through_adapt_ms,omitempty"`
+	ImageOptimizeMs     *int64 `json:"image_optimize_ms,omitempty"`
+	CacheSampleMs       *int64 `json:"cache_sample_ms,omitempty"`
+	PersistExecutionMs  *int64 `json:"persist_execution_ms,omitempty"`
+	QueueWaitMs         *int64 `json:"queue_wait_ms,omitempty"`
+	BudgetWaitMs        *int64 `json:"budget_wait_ms,omitempty"`
+	RateLimitCheckMs    *int64 `json:"rate_limit_check_ms,omitempty"`
+}
+
+func newRequestPhaseTiming(bodyReadAt time.Time) *requestPhaseTiming {
+	return &requestPhaseTiming{bodyReadAt: bodyReadAt}
+}
+
+func (p *requestPhaseTiming) clone() *requestPhaseTiming {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return &requestPhaseTiming{
+		bodyReadAt: p.bodyReadAt,
+		durations:  p.durations,
+		recorded:   p.recorded,
+	}
+}
+
+func (p *requestPhaseTiming) add(phase timingPhase, d time.Duration) {
+	if p == nil || phase >= phaseCount {
+		return
+	}
+	if d < 0 {
+		d = 0
+	}
+	p.mu.Lock()
+	p.durations[phase] += d
+	p.recorded[phase] = true
+	p.mu.Unlock()
+}
+
+func (p *requestPhaseTiming) addPersistRequest(d time.Duration)   { p.add(phasePersistRequest, d) }
+func (p *requestPhaseTiming) addPrepareEnvelope(d time.Duration)  { p.add(phasePrepareEnvelope, d) }
+func (p *requestPhaseTiming) addInboundTransform(d time.Duration) { p.add(phaseInboundTransform, d) }
+func (p *requestPhaseTiming) addOutboundTransform(d time.Duration) {
+	p.add(phaseOutboundTransform, d)
+}
+func (p *requestPhaseTiming) addPassThroughAdapt(d time.Duration) { p.add(phasePassThroughAdapt, d) }
+func (p *requestPhaseTiming) addImageOptimize(d time.Duration)    { p.add(phaseImageOptimize, d) }
+func (p *requestPhaseTiming) addCacheSample(d time.Duration)      { p.add(phaseCacheSample, d) }
+func (p *requestPhaseTiming) addPersistExecution(d time.Duration) { p.add(phasePersistExecution, d) }
+func (p *requestPhaseTiming) addQueueWait(d time.Duration)        { p.add(phaseQueueWait, d) }
+func (p *requestPhaseTiming) addBudgetWait(d time.Duration)       { p.add(phaseBudgetWait, d) }
+func (p *requestPhaseTiming) addRateLimitCheck(d time.Duration)   { p.add(phaseRateLimitCheck, d) }
+
+func (p *requestPhaseTiming) snapshot(uploadedAt *time.Time) *requestPhaseTimingSnapshot {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	msPtr := func(phase timingPhase) *int64 {
+		if !p.recorded[phase] {
+			return nil
+		}
+		v := p.durations[phase].Milliseconds()
+		return &v
+	}
+	snap := &requestPhaseTimingSnapshot{
+		PersistRequestMs:    msPtr(phasePersistRequest),
+		PrepareEnvelopeMs:   msPtr(phasePrepareEnvelope),
+		InboundTransformMs:  msPtr(phaseInboundTransform),
+		OutboundTransformMs: msPtr(phaseOutboundTransform),
+		PassThroughAdaptMs:  msPtr(phasePassThroughAdapt),
+		ImageOptimizeMs:     msPtr(phaseImageOptimize),
+		CacheSampleMs:       msPtr(phaseCacheSample),
+		PersistExecutionMs:  msPtr(phasePersistExecution),
+		QueueWaitMs:         msPtr(phaseQueueWait),
+		BudgetWaitMs:        msPtr(phaseBudgetWait),
+		RateLimitCheckMs:    msPtr(phaseRateLimitCheck),
+	}
+	if uploadedAt != nil && !p.bodyReadAt.IsZero() && !uploadedAt.Before(p.bodyReadAt) {
+		ms := uploadedAt.Sub(p.bodyReadAt).Milliseconds()
+		snap.ReadToWrittenMs = &ms
+	}
+	return snap
+}
+
+// shouldDeferWSImageOptimization is the single source of truth shared by
+// optimizeRequestTransport and configureWebSocket. Image deferral is gated on
+// HTTP-to-WS Responses requests enrolled in enforce mode so off/shadow modes
+// preserve exact baseline behavior and non-Responses inbound formats keep normal
+// HTTP image optimization.
+func shouldDeferWSImageOptimization(ctx context.Context, state *PersistenceState, mediaFeature, apiFormat string, outboundHeaders http.Header) bool {
+	return mediaFeature == "" &&
+		shared.IsResponsesAPI(ctx) &&
+		!shared.IsResponsesWebSocket(ctx) &&
+		apiFormat == string(llm.APIFormatOpenAIResponseWebSocket) &&
+		resolveResponsesWSLargeHistoryMode(ctx, state, outboundHeaders) == httpclient.ResponsesWSLargeHistoryEnforce
+}
+
+func applyHTTPImageOptimization(
+	ctx context.Context,
+	reqService *biz.RequestService,
+	projectID, channelID int,
+	allowUploadEstimate bool,
+	httpClient *httpclient.HttpClient,
+	req *httpclient.Request,
+	recordFn func(requestpayload.Optimization, time.Duration),
+) (*httpclient.Request, requestpayload.Optimization) {
+	if req == nil || reqService == nil {
+		return req, requestpayload.Optimization{}
+	}
+	optStart := time.Now()
+	out, stats := reqService.OptimizeRequestImages(ctx, projectID, channelID, req.Body, func() httpclient.UploadEstimate {
+		if !allowUploadEstimate || httpClient == nil {
+			return httpclient.UploadEstimate{}
+		}
+		req.MeasurePlainUpload = true
+		// Clear ResponsesWebSocket on the probe copy so EstimateUpload does not
+		// bail out during HTTP-to-WS direct HTTP or fallback dispatch.
+		estReq := *req
+		estReq.ResponsesWebSocket = nil
+		return httpClient.EstimateUpload(&estReq)
+	})
+	if recordFn != nil {
+		recordFn(stats, time.Since(optStart))
+	}
+	if stats.OutputBytes < stats.InputBytes {
+		updated := *req
+		if stats.ColdEncodes > 0 {
+			// A cold PNG pass already paid to shrink this request. Use the new
+			// plain-body measurement; a later cache hit can use learned zstd.
+			updated.LearnZstd = false
+		}
+		if bytes.Equal(updated.JSONBody, updated.Body) {
+			updated.JSONBody = out
+		}
+		updated.Body = out
+		if updated.Headers != nil {
+			updated.Headers = updated.Headers.Clone()
+			updated.Headers.Del("Content-Length")
+		}
+		return &updated, stats
+	}
+	return req, stats
+}
 
 const optimizationMetadataKey = "axon_payload_optimization_v1"
 
@@ -57,31 +238,28 @@ func optimizeRequestTransport(outbound *PersistentOutboundTransformer) pipeline.
 			// The HTTP transport applies this only if the executor actually sends an HTTPS POST.
 			request.HTTP1Endpoints = payload.ResponsesHTTP1Endpoints()
 		}
-		body := request.Body
 		var stats requestpayload.Optimization
-		if outbound.media.Feature() == "" {
-			body, stats = state.RequestService.OptimizeRequestImages(ctx, state.Request.ProjectID, channel.ID, request.Body, func() httpclient.UploadEstimate {
-				if state.Proxy != nil || request.APIFormat == string(llm.APIFormatOpenAIResponseWebSocket) {
-					return httpclient.UploadEstimate{}
+		deferWSImages := shouldDeferWSImageOptimization(ctx, state, outbound.media.Feature(), request.APIFormat, request.Headers)
+		if outbound.media.Feature() == "" && !deferWSImages {
+			origReq := request
+			allowUploadEstimate := state.Proxy == nil && request.APIFormat != string(llm.APIFormatOpenAIResponseWebSocket)
+			var updated *httpclient.Request
+			updated, stats = applyHTTPImageOptimization(
+				ctx, state.RequestService, state.Request.ProjectID, channel.ID,
+				allowUploadEstimate, channel.HTTPClient, request,
+				func(_ requestpayload.Optimization, elapsed time.Duration) {
+					state.PhaseTiming.addImageOptimize(elapsed)
+				},
+			)
+			if updated != origReq {
+				request = updated
+				if state.RawProviderRequest == origReq {
+					state.RawProviderRequest = request
 				}
-				request.MeasurePlainUpload = true
-				return channel.HTTPClient.EstimateUpload(request)
-			})
-		}
-		if stats.ColdEncodes > 0 && stats.OutputBytes < stats.InputBytes {
-			// A cold PNG pass already paid to shrink this request. Use the new
-			// plain-body measurement; a later cache hit can use learned zstd.
-			request.LearnZstd = false
-		}
-		if stats.OutputBytes < stats.InputBytes {
-			if bytes.Equal(request.JSONBody, request.Body) {
-				request.JSONBody = body
-			}
-			request.Body = body
-			request.Headers.Del("Content-Length")
-			// 图片优化后的正文可能已包含渠道专用的 Page 文本，不能覆盖原始通知。
-			if continuation := state.ResponsesContinuation; continuation != nil && !continuation.pageAdapted {
-				continuation.captureAttemptBody(body)
+				// 图片优化后的正文可能已包含渠道专用的 Page 文本，不能覆盖原始通知。
+				if continuation := state.ResponsesContinuation; continuation != nil && !continuation.pageAdapted {
+					continuation.captureAttemptBody(request.Body)
+				}
 			}
 		}
 		// Use the actual outgoing size after image optimization, and the backup's
@@ -101,11 +279,13 @@ func optimizeRequestTransport(outbound *PersistentOutboundTransformer) pipeline.
 				return nil, pipeline.ErrBackupStartBudget
 			}
 		}
-		if request.Metadata == nil {
-			request.Metadata = make(map[string]string)
+		if !deferWSImages {
+			if request.Metadata == nil {
+				request.Metadata = make(map[string]string)
+			}
+			metadata, _ := json.Marshal(stats)
+			request.Metadata[optimizationMetadataKey] = string(metadata)
 		}
-		metadata, _ := json.Marshal(stats)
-		request.Metadata[optimizationMetadataKey] = string(metadata)
 		return request, nil
 	})
 }
@@ -152,10 +332,23 @@ type executionTransport struct {
 	mu                                sync.Mutex
 	recorded, recordedInfo            bool
 	trace                             *httpclient.TransportTrace
+	phaseTiming                       *requestPhaseTiming
 	requestID, executionID, channelID int
 	bytes                             int
 	optimization                      *requestpayload.Optimization
 	history                           string
+}
+
+func (t *executionTransport) recordImageOptimization(stats requestpayload.Optimization, elapsed time.Duration) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	copyStats := stats
+	t.optimization = &copyStats
+	timing := t.phaseTiming
+	t.mu.Unlock()
+	timing.addImageOptimize(elapsed)
 }
 
 func (t *executionTransport) record(ctx context.Context, response *httpclient.Response, cause error) {
@@ -193,6 +386,13 @@ func (t *executionTransport) record(ctx context.Context, response *httpclient.Re
 	}
 	t.recorded, t.recordedInfo = true, info
 	fields := []log.Field{log.Int("axon_request_id", t.requestID), log.Int("execution_id", t.executionID), log.Int("channel_id", t.channelID), log.Int("request_bytes", t.bytes), log.Any("transport", timings)}
+	var uploadedAt *time.Time
+	if t.trace.UploadedBody() || (ws != nil && ws.Write != nil && ws.Write.Flushed > 0) {
+		uploadedAt, _ = t.trace.ResponseTimes()
+	}
+	if phase := t.phaseTiming.snapshot(uploadedAt); phase != nil {
+		fields = append(fields, log.Any("phase_timing", phase))
+	}
 	if t.optimization != nil {
 		fields = append(fields, log.Any("image_optimization", t.optimization))
 	}
@@ -225,8 +425,9 @@ func attachExecutionTransport(state *PersistenceState, request *httpclient.Reque
 	if d := state.compactionAttempt; d != nil {
 		d.trace = request.TransportTrace
 	}
-	record := &executionTransport{trace: request.TransportTrace, requestID: state.Request.ID, executionID: state.RequestExec.ID, channelID: state.RequestExec.ChannelID, bytes: len(request.Body)}
+	record := &executionTransport{trace: request.TransportTrace, phaseTiming: state.PhaseTiming, requestID: state.Request.ID, executionID: state.RequestExec.ID, channelID: state.RequestExec.ChannelID, bytes: len(request.Body)}
 	if c := state.ResponsesContinuation; c != nil {
+		c.capture.trace = request.TransportTrace
 		switch {
 		case c.recoveryOrigin != nil:
 			record.history = "rejection_recovery"

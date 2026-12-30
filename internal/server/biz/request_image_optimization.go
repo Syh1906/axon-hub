@@ -11,6 +11,17 @@ import (
 	"github.com/looplj/axonhub/llm/httpclient"
 )
 
+// OptimizeEphemeralRequestImages optimizes inline PNGs on a borrowed/ephemeral
+// buffer (such as json.Encoder's pooled write buffer in WS OptimizeBeforeWrite)
+// without retaining the slice in the request-scoped bodyInspection cache.
+func (s *RequestService) OptimizeEphemeralRequestImages(ctx context.Context, projectID, channelID int, body []byte) ([]byte, requestpayload.Optimization) {
+	cachedOnly := s.PayloadService != nil && slices.Contains(s.PayloadService.config.CachedImagesOnlyChannels, channelID)
+	if cachedOnly {
+		return s.imageOptimizer.OptimizeCached(ctx, projectID, body)
+	}
+	return s.imageOptimizer.Optimize(ctx, projectID, body)
+}
+
 // OptimizeRequestImages shares bounded project-isolated work across protocol handlers.
 // The caller supplies the project from the authorized persisted request.
 func (s *RequestService) OptimizeRequestImages(ctx context.Context, projectID, channelID int, body []byte, upload func() httpclient.UploadEstimate) ([]byte, requestpayload.Optimization) {

@@ -79,7 +79,12 @@ func (m *channelLimiterMiddleware) OnOutboundRawRequest(ctx context.Context, req
 	// Time every acquire; fast-path (slot immediately free) acquires record ~0.
 	acquireStart := time.Now()
 
-	if err := lim.Acquire(ctx); err != nil {
+	err := lim.Acquire(ctx)
+	queueWait := time.Since(acquireStart)
+	if m.outbound != nil && m.outbound.state != nil {
+		m.outbound.state.PhaseTiming.addQueueWait(queueWait)
+	}
+	if err != nil {
 		if queueErr := asChannelQueueError(channel, err); queueErr != nil {
 			switch queueErr.Reason {
 			case channelQueueReasonFull:
@@ -100,7 +105,7 @@ func (m *channelLimiterMiddleware) OnOutboundRawRequest(ctx context.Context, req
 		return nil, err
 	}
 
-	m.metrics.ObserveQueueWait(ctx, channel, time.Since(acquireStart))
+	m.metrics.ObserveQueueWait(ctx, channel, queueWait)
 
 	m.manager.startRequest(channel.ID)
 	m.current.Store(&limiterSlot{lim: lim, channelID: channel.ID})

@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/cespare/xxhash/v2"
 	"github.com/tidwall/gjson"
 
 	"github.com/looplj/axonhub/internal/authz"
@@ -20,6 +22,8 @@ import (
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/objects"
+	"github.com/looplj/axonhub/internal/pkg/clientsession"
+	"github.com/looplj/axonhub/internal/pkg/requestpayload"
 	"github.com/looplj/axonhub/internal/pkg/xerrors"
 	"github.com/looplj/axonhub/internal/scopes"
 	"github.com/looplj/axonhub/internal/server/biz"
@@ -231,6 +235,41 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 	credential := biz.SafeWebSocketCredential(sel.KeyRemark, sel.KeyHint)
 	service := p.state.ChannelService
 	policy := &httpclient.ResponsesWebSocketPolicy{Probe: probe != nil}
+	if httpClient && probe == nil {
+		policy.LargeHistoryMode = resolveResponsesWSLargeHistoryMode(ctx, p.state, raw.Headers)
+		if shouldDeferWSImageOptimization(ctx, p.state, p.media.Feature(), raw.APIFormat, raw.Headers) && p.state.Request != nil && p.state.RequestService != nil {
+			projectID, channelID := p.state.Request.ProjectID, ch.ID
+			reqService := p.state.RequestService
+			execTransport := p.state.ExecutionTransport
+			phaseTiming := p.state.PhaseTiming
+			hasProxy := p.state.Proxy != nil
+			httpClientForChannel := ch.HTTPClient
+			recordOpt := func(stats requestpayload.Optimization, elapsed time.Duration) {
+				if execTransport != nil {
+					execTransport.recordImageOptimization(stats, elapsed)
+				} else {
+					phaseTiming.addImageOptimize(elapsed)
+				}
+			}
+			policy.OptimizeBeforeWrite = func(optCtx context.Context, frame []byte) []byte {
+				optStart := time.Now()
+				// Use ephemeral optimization so json.Encoder's pooled buffer is never
+				// retained inside the request-scoped bodyInspection cache.
+				out, stats := reqService.OptimizeEphemeralRequestImages(optCtx, projectID, channelID, frame)
+				recordOpt(stats, time.Since(optStart))
+				return out
+			}
+			policy.OptimizeHTTPBody = func(optCtx context.Context, httpReq *httpclient.Request) *httpclient.Request {
+				// OptimizeHTTPBody only runs on actual HTTP dispatch (direct HTTP or WS fallback),
+				// so upload estimation applies whenever no per-request proxy override is active.
+				updated, _ := applyHTTPImageOptimization(
+					optCtx, reqService, projectID, channelID,
+					!hasProxy, httpClientForChannel, httpReq, recordOpt,
+				)
+				return updated
+			}
+		}
+	}
 	turn, _ := contexts.GetResponsesWebSocketTurn(ctx)
 	policy.NamedStream = turn.StreamIDHash != ""
 	legacyHandshake := ch.Settings != nil && ch.Settings.ResponsesHandshakeLegacy != nil && *ch.Settings.ResponsesHandshakeLegacy
@@ -383,6 +422,59 @@ func (p *PersistentOutboundTransformer) configureWebSocket(ctx context.Context, 
 		policy.HTTPReason, policy.HandshakeTimeout = service.WebSocketTrafficDecision(key, legacyHandshake)
 	}
 	return nil
+}
+
+func resolveResponsesWSLargeHistoryMode(ctx context.Context, state *PersistenceState, outboundHeaders http.Header) httpclient.ResponsesWSLargeHistoryMode {
+	if state == nil || state.RequestService == nil || state.RequestService.PayloadService == nil {
+		return httpclient.ResponsesWSLargeHistoryOff
+	}
+	mode, percent := state.RequestService.PayloadService.ResponsesWSLargeHistory()
+	switch mode {
+	case "shadow":
+		return httpclient.ResponsesWSLargeHistoryShadow
+	case "trial":
+		if percent <= 0 {
+			return httpclient.ResponsesWSLargeHistoryOff
+		}
+		// Match WS connection pooling's final outbound Session_id header priority
+		// (including channel header overrides) so the same physical WS connection
+		// never diverges between image-deferral and prefix rollout buckets; fall back
+		// to inbound Session_id, client session header, or trace thread/trace ID,
+		// and never use gateway-generated per-turn shared.GetSessionID ("responses-<uuid>").
+		var sessionKey string
+		if outboundHeaders != nil {
+			sessionKey = strings.TrimSpace(outboundHeaders.Get("Session_id"))
+		}
+		if sessionKey == "" && state.RawRequest != nil && state.RawRequest.Headers != nil {
+			sessionKey = strings.TrimSpace(state.RawRequest.Headers.Get("Session_id"))
+		}
+		if sessionKey == "" {
+			sessionKey = strings.TrimSpace(clientsession.FromContext(ctx))
+		}
+		if sessionKey == "" {
+			if trace, ok := contexts.GetTrace(ctx); ok && trace != nil {
+				if trace.ThreadID != 0 {
+					sessionKey = "thread/" + strconv.Itoa(trace.ThreadID)
+				} else {
+					sessionKey = strings.TrimSpace(trace.TraceID)
+				}
+			}
+		}
+		if sessionKey == "" {
+			return httpclient.ResponsesWSLargeHistoryOff
+		}
+		if percent >= 100 {
+			return httpclient.ResponsesWSLargeHistoryEnforce
+		}
+		scope, _ := shared.GetSessionScope(ctx)
+		bucket := xxhash.Sum64String(scope + "\x00" + sessionKey) % 100
+		if bucket < uint64(percent) {
+			return httpclient.ResponsesWSLargeHistoryEnforce
+		}
+		return httpclient.ResponsesWSLargeHistoryOff
+	default:
+		return httpclient.ResponsesWSLargeHistoryOff
+	}
 }
 
 func configureResponsesHTTPHeaders(ch *biz.Channel, policy *httpclient.ResponsesWebSocketPolicy) {

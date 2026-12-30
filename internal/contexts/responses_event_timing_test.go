@@ -211,3 +211,69 @@ func TestAnswerDeliveryCountsOnlyNewTextAndMatchedTokenBatches(t *testing.T) {
 		require.Nil(t, c.Snapshot().AnswerTokensPerSecond)
 	}
 }
+
+func TestResponsesToolCallsAndTerminalOnlyTimingCoverage(t *testing.T) {
+	toolFrames := []struct {
+		name  string
+		event string
+	}{
+		{"tool_search_call done", `{"type":"response.output_item.done","item":{"type":"tool_search_call","id":"ts_1","execution":"client"}}`},
+		{"mcp_call completed", `{"type":"response.completed","response":{"output":[{"type":"mcp_call","id":"mcp_1","name":"search"}]}}`},
+		{"shell_call completed", `{"type":"response.completed","response":{"output":[{"type":"shell_call","id":"sh_1","call_id":"c1"}]}}`},
+		{"local_shell_call done", `{"type":"response.output_item.done","item":{"type":"local_shell_call","id":"ls_1"}}`},
+		{"apply_patch_call completed", `{"type":"response.completed","response":{"output":[{"type":"apply_patch_call","id":"ap_1"}]}}`},
+		{"no-arg function_call completed", `{"type":"response.completed","response":{"output":[{"type":"function_call","name":"get_time","call_id":"fc_1","arguments":""}]}}`},
+		{"no-arg custom_tool_call completed", `{"type":"response.completed","response":{"output":[{"type":"custom_tool_call","name":"ping","call_id":"ct_1","input":""}]}}`},
+		{"web_search_call done", `{"type":"response.output_item.done","item":{"type":"web_search_call","id":"ws_1","status":"completed"}}`},
+		{"video_read_call completed", `{"type":"response.completed","response":{"output":[{"type":"video_read_call","id":"vr_1","status":"completed"}]}}`},
+		{"video_metadata_call done", `{"type":"response.output_item.done","item":{"type":"video_metadata_call","id":"vm_1","status":"completed"}}`},
+	}
+	for _, tc := range toolFrames {
+		t.Run(tc.name, func(t *testing.T) {
+			_, clock := WithRequestClock(t.Context(), time.Now())
+			attempt := clock.AddAttempt(1, 2, nil)
+			ev := &httpclient.StreamEvent{Data: []byte(tc.event)}
+			attempt.ObserveOutputProgress(llm.APIFormatOpenAIResponseWebSocket, ev)
+			clock.WroteResponsesEvent(ev)
+			snap := clock.Snapshot()
+			require.NotNil(t, snap.Attempts[0].Semantic)
+			require.NotNil(t, snap.FirstWriteContent)
+		})
+	}
+
+	t.Run("progress added for new tool types without forcing client write clock", func(t *testing.T) {
+		for _, typ := range []string{"tool_search_call", "mcp_call", "local_shell_call", "shell_call", "apply_patch_call"} {
+			_, clock := WithRequestClock(t.Context(), time.Now())
+			attempt := clock.AddAttempt(1, 2, nil)
+			ev := &httpclient.StreamEvent{Data: []byte(`{"type":"response.output_item.added","item":{"type":"` + typ + `","id":"id_1"}}`)}
+			attempt.ObserveOutputProgress(llm.APIFormatOpenAIResponseWebSocket, ev)
+			// Simulate disconnect before writing downstream content.
+			snap := clock.Snapshot()
+			require.NotNil(t, snap.Attempts[0].Semantic)
+			require.Equal(t, "response.output_item.added."+typ, snap.Attempts[0].Semantic.Type)
+			require.Nil(t, snap.FirstWriteContent)
+		}
+	})
+
+	t.Run("empty terminal and failed frames keep both clocks nil", func(t *testing.T) {
+		_, clock := WithRequestClock(t.Context(), time.Now())
+		attempt := clock.AddAttempt(1, 2, nil)
+		for _, frame := range []string{
+			`{"type":"response.created"}`,
+			`{"type":"response.completed","response":{"output":[]}}`,
+			`{"type":"response.failed","response":{"status":"failed"}}`,
+			`{"type":"response.done","response":{"status":"failed","output":[{"type":"mcp_call","status":"failed"}]}}`,
+			`{"type":"response.done","response":{"status":"canceled","output":[{"type":"shell_call"}]}}`,
+			`{"type":"response.output_item.added","item":{"type":"mcp_call","status":"failed","name":"lookup"}}`,
+			`{"type":"response.output_item.done","item":{"type":"mcp_call","status":"failed","name":"lookup"}}`,
+			`{"type":"response.incomplete","response":{"status":"incomplete","output":[{"type":"shell_call","status":"in_progress","action":null}]}}`,
+		} {
+			ev := &httpclient.StreamEvent{Data: []byte(frame)}
+			attempt.ObserveOutputProgress(llm.APIFormatOpenAIResponseWebSocket, ev)
+			clock.WroteResponsesEvent(ev)
+		}
+		snap := clock.Snapshot()
+		require.Nil(t, snap.Attempts[0].Semantic)
+		require.Nil(t, snap.FirstWriteContent)
+	})
+}

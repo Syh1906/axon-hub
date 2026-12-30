@@ -39,8 +39,10 @@ type RequestPayloadConfig struct {
 	DisabledZstdEndpoints    []string `conf:"disabled_zstd_endpoints" yaml:"disabled_zstd_endpoints" json:"disabled_zstd_endpoints"`
 	DisableZstdAdvertisement bool     `conf:"disable_zstd_advertisement" yaml:"disable_zstd_advertisement" json:"disable_zstd_advertisement"`
 	DisableZstdLearning      bool     `conf:"disable_zstd_learning" yaml:"disable_zstd_learning" json:"disable_zstd_learning"`
-	FirstContentTrialPercent int      `conf:"first_content_trial_percent" yaml:"first_content_trial_percent" json:"first_content_trial_percent"`
-	FirstContentGainMs       int      `conf:"first_content_gain_ms" yaml:"first_content_gain_ms" json:"first_content_gain_ms"`
+	FirstContentTrialPercent            int    `conf:"first_content_trial_percent" yaml:"first_content_trial_percent" json:"first_content_trial_percent"`
+	FirstContentGainMs                  int    `conf:"first_content_gain_ms" yaml:"first_content_gain_ms" json:"first_content_gain_ms"`
+	ResponsesWSLargeHistoryMode         string `conf:"responses_ws_large_history_mode" yaml:"responses_ws_large_history_mode" json:"responses_ws_large_history_mode"`
+	ResponsesWSLargeHistoryTrialPercent int    `conf:"responses_ws_large_history_trial_percent" yaml:"responses_ws_large_history_trial_percent" json:"responses_ws_large_history_trial_percent"`
 }
 
 // CompactionCooldownMode selects observation or enforcement for duplicate summary attempts.
@@ -149,6 +151,15 @@ func (s *RequestPayloadService) FirstContentTrial() (int, time.Duration) {
 		gain = time.Second
 	}
 	return s.config.FirstContentTrialPercent, gain
+}
+
+// ResponsesWSLargeHistory returns the configured >16 MiB HTTP-to-WS prefix mode
+// ("off", "shadow", or "trial") and the stable session rollout percentage.
+func (s *RequestPayloadService) ResponsesWSLargeHistory() (string, int) {
+	if s == nil || s.config.ResponsesWSLargeHistoryMode == "" {
+		return "off", 0
+	}
+	return s.config.ResponsesWSLargeHistoryMode, s.config.ResponsesWSLargeHistoryTrialPercent
 }
 
 type requestPayloadReference struct {

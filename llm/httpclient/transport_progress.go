@@ -99,6 +99,13 @@ type WebSocketTimings struct {
 	IdleMs           int64                 `json:"idle_ms,omitempty"`
 	PeerMessageLimit int64                 `json:"peer_message_limit,omitempty"`
 	LastPongAt       *time.Time            `json:"last_pong_at,omitempty"`
+	PoolMiss         string                `json:"pool_miss,omitempty"`
+	HeaderDiff       string                `json:"header_diff,omitempty"`
+	PrefixMode       string                `json:"prefix_mode,omitempty"`
+	PrefixOutcome    string                `json:"prefix_outcome,omitempty"`
+	MismatchAt       string                `json:"mismatch_at,omitempty"`
+	MismatchIndex    *int                  `json:"mismatch_index,omitempty"`
+	ShadowSavedBytes int                   `json:"shadow_saved_bytes,omitempty"`
 	Dial             *WebSocketDialTiming  `json:"dial,omitempty"`
 	Write            *WebSocketWriteTiming `json:"write,omitempty"`
 	Close            *WebSocketCloseTiming `json:"close,omitempty"`

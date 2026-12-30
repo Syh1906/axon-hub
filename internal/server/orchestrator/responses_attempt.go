@@ -9,6 +9,7 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
+	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
@@ -43,6 +44,12 @@ type responsesContinuation struct {
 	adaptiveFull         bool
 	owner                *shared.ResponsesRecord
 	capture              *responsesCompletion
+	refusedIdleMs        *int64
+	refusedAgeMs         *int64
+	refusedConnection    string
+	refusedConnectionID  string
+	refusedGeneration    uint64
+	interrupted          bool
 }
 
 func newResponsesContinuation(store *responsesSessionStore, body []byte) *responsesContinuation {
@@ -210,20 +217,68 @@ func (p *PersistentOutboundTransformer) PrepareContinuationRecovery(ctx context.
 	if c == nil || c.recoveryOrigin != nil || currentWSProbe(ctx) != nil {
 		return false, nil
 	}
+	if c.capture != nil && c.capture.trace != nil {
+		if ws := c.capture.trace.Snapshot().WebSocket; ws != nil {
+			c.refusedIdleMs = new(ws.IdleMs)
+			c.refusedAgeMs = new(ws.AgeMs)
+			c.refusedConnection = ws.Connection
+			c.refusedConnectionID = ws.ConnectionID
+			c.refusedGeneration = ws.Generation
+		}
+	}
+	var channelID int
+	var hasOrigin bool
+	var origin shared.ResponsesOrigin
+	if attempt := shared.GetResponsesAttempt(ctx); attempt != nil {
+		origin = attempt.Origin()
+		hasOrigin = true
+		channelID = origin.ChannelID
+	} else if s.CurrentCandidate != nil && s.CurrentCandidate.Channel != nil {
+		channelID = s.CurrentCandidate.Channel.ID
+	}
+	logRefused := func(recoverable bool, reason string) {
+		fields := []log.Field{
+			log.Int("channel_id", channelID),
+			log.Bool("recoverable", recoverable),
+		}
+		if reason != "" {
+			fields = append(fields, log.String("reason", reason))
+		}
+		if c.refusedIdleMs != nil {
+			fields = append(fields, log.Int64("refused_idle_ms", *c.refusedIdleMs))
+		}
+		if c.refusedAgeMs != nil {
+			fields = append(fields, log.Int64("refused_age_ms", *c.refusedAgeMs))
+		}
+		if c.refusedConnection != "" {
+			fields = append(fields, log.String("refused_connection", c.refusedConnection))
+		}
+		if c.refusedConnectionID != "" {
+			fields = append(fields, log.String("refused_connection_id", c.refusedConnectionID))
+		}
+		if c.refusedGeneration != 0 {
+			fields = append(fields, log.Uint64("refused_generation", c.refusedGeneration))
+		}
+		log.Info(ctx, "Responses WS continuation rejected", fields...)
+	}
 	if s.BudgetStop != nil {
+		logRefused(false, "budget_stopped")
 		return false, s.BudgetStop
 	}
 	if !c.complete {
 		if c.owner == nil || c.owner.ID != c.previous {
+			logRefused(false, "owner_mismatch")
 			return false, nil
 		}
 		if c.lane != nil {
 			record := c.lane.Record()
 			if record.Snapshot == nil || record != *c.owner {
+				logRefused(false, "snapshot_unavailable")
 				return false, nil
 			}
 		} else if c.owner.Snapshot == nil {
 			if err := c.loadHTTPSnapshot(ctx); err != nil {
+				logRefused(false, "snapshot_unavailable")
 				if errors.Is(err, shared.ErrResponsesContinuationUnavailable) {
 					return false, nil
 				}
@@ -239,12 +294,18 @@ func (p *PersistentOutboundTransformer) PrepareContinuationRecovery(ctx context.
 	// If the original route left service, preserve the first refusal.
 	replace, err := p.checkRetryChannel(ctx)
 	if errors.Is(err, errChannelUnavailableForRetry) || replace {
+		logRefused(false, "channel_unavailable")
 		return false, nil
 	}
 	if err != nil {
+		logRefused(false, "channel_check_error")
 		return false, err
 	}
-	origin := shared.GetResponsesAttempt(ctx).Origin()
+	if !hasOrigin {
+		logRefused(false, "missing_origin")
+		return false, nil
+	}
+	logRefused(true, "")
 	c.recoveryOrigin = &origin
 	p.recordRetryDecision(ctx, "continuation_recovery")
 	p.resetPassThroughStreamState()
@@ -646,6 +707,9 @@ func (p *PersistentOutboundTransformer) restoreNativeContinuation(ctx context.Co
 	raw.Body, raw.JSONBody = body, body
 	c.complete, c.parent = true, record.Snapshot
 	c.captureAttemptBody(neutral)
+	if c.capture != nil {
+		c.capture.restoredBytes = restoredBytes
+	}
 	s.CurrentCandidate.continuationStrict = p.media.Feature() != ""
 	s.ExecutionTransport.mu.Lock()
 	s.ExecutionTransport.bytes = len(body)
