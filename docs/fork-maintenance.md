@@ -2109,6 +2109,8 @@ fork 改动，由用户决定。
 
 ### GitHub 独立发布与两层上游追溯
 
+- [部署后主机治理](zh/development/release.md#验收后回收本机旧镜像)由 `scripts/maintenance/compose_disk.py` 和 `scripts/maintenance/compose/` 执行。合并时核对部署目录锁、验收收据、固定镜像标签与摘要、运行和停止容器保护以及快照隔离。发布流程测试包含 `scripts/maintenance/test_compose_disk.py`。主机任务与应用定时清理独立，无数据库迁移。
+
 - 最新正式版和产物核验结果见[台账顶部](#fork-维护台账)。各环境的部署进度以运维记录为准。以下保留历史版本信息，包括 [beta12-fork.4 发布与更新记录](#beta12-fork4-正式发布与双机更新2026-11-09)。
 
 - 第三版发布（2026-11-08）：[`v1.0.0-beta12-fork.3`](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-beta12-fork.3)，源码 `8f984fe5a53861a4a8a2c15133112955fff8a7f3`；沿用 looplj beta12 与 ChouUn 继承来源，`prerelease=false`、`publishBinaries=false`，新加坡时间 19:17:28 正式发布并设为最新版本。[本版更新日志](../.github/release-notes.md)说明新增字段、索引、幂等回填与回退限制。

@@ -1,0 +1,13 @@
+[Unit]
+Description=Check AxonHub Nginx logs for early rotation
+After=logrotate.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/logrotate --wait-for-state-lock /etc/logrotate.d/00-axonhub
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=10min
+PrivateTmp=true
+ProtectSystem=full
+NoNewPrivileges=true

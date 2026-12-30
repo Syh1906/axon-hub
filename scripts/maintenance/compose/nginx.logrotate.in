@@ -1,0 +1,22 @@
+@LOG@ @ERROR_LOG@ {
+    ignoreduplicates
+    su www www
+    daily
+    maxsize 100M
+    rotate 14
+    compress
+    nodateext
+    missingok
+    notifempty
+    create 0700 www www
+    sharedscripts
+    prerotate
+        pid=$(cat @PID@) || exit 1
+        test "$(readlink -f /proc/"$pid"/exe)" = '@NGINX@' || exit 1
+    endscript
+    postrotate
+        pid=$(cat @PID@) || exit 1
+        test "$(readlink -f /proc/"$pid"/exe)" = '@NGINX@' || exit 1
+        kill -USR1 "$pid"
+    endscript
+}

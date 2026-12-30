@@ -1,0 +1,9 @@
+[Unit]
+Description=Reconcile local AxonHub images after deployment verification
+
+[Path]
+PathChanged=/etc/axonhub-disk/site/deployment.json
+Unit=axonhub-disk@images.service
+
+[Install]
+WantedBy=multi-user.target

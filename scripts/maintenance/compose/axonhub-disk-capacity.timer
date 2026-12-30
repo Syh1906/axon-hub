@@ -1,0 +1,10 @@
+[Unit]
+Description=Monitor AxonHub filesystem headroom
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+Unit=axonhub-disk@capacity.service
+
+[Install]
+WantedBy=timers.target

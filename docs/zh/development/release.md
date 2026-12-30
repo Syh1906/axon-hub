@@ -311,6 +311,16 @@ upstream、originalUpstream、inheritedFork、image、platforms 和 runURL。ima
 
 异常退出可能留下 `processing` 记录。新槽提升时不会按年龄取消另一进程的请求。确认没有活动请求后，在独占维护窗口重启唯一的活动槽，启动清理只处理超过一小时且没有预算占用的记录。未结算的预算另按恢复任务核查。
 
+### 验收后回收本机旧镜像
+
+生产部署与镜像清理共用 Compose 目录本身的排他 `flock`。从预拉取前持锁到收据写完。每台完成本机和公网验收后，原子替换 `release.json`、`deployment.json` 与升级收据。`deployment.json` 中的 `image` 和 `previousImage` 必须分别指向当前和上一次验收通过的固定摘要。删除临时配置副本并将收据标记为 `configurationBackup: removed` 后再释放锁。
+
+1. [主机上的路径监听器](../../../scripts/maintenance/compose/axonhub-disk-images.path)在 `deployment.json` 变化后启动清理，等待部署释放目录锁。每日定时器补查遗留镜像。GitHub 发布成功本身不触发生产清理。
+2. [清理程序](../../../scripts/maintenance/compose_disk.py)核对清单、收据、Compose、运行容器、回退镜像和内外健康。只按摘要删除本仓库早于当前构建、未被任何容器引用且无其他标签或共享引用的正式旧镜像。保留一个回退版。快照、其他仓库、数据卷和远端产物不参与。清单或引用变化时中止。
+3. 进入部署目录，运行 `python3 /usr/local/lib/axonhub-disk/compose_disk.py images --config /etc/axonhub-disk/config.json` 可只读预览。释放部署锁后检查 `systemctl status axonhub-disk@images.service`，核对 `/var/lib/axonhub-disk/` 下与本次升级收据同名、另加 `.images.json` 的补充收据。确认 `completed`、当前与回退摘要、已删除清单及清理前后可用字节，再推进下一台。空间差值包含同期写入，不是镜像标称大小。
+4. 失败时保留现场，按 `images.json` 和 `journalctl -u axonhub-disk@images.service` 检查实际进度。排除故障后重新预览，再启动该服务。不要全局清理未使用镜像，回退版通常没有容器引用。
+
+`/etc/axonhub-disk/site` 指向受保护的 Compose 目录。主机配置、站点日志路径与凭据不入库。容量任务每 15 分钟更新 `capacity.json`，使用率达 70% 警告、85% 严重，两级都会写分级 journal 并使本次服务失败。每天的 `daily.json` 保留最近 90 个采样日的数据库、主要表、WAL 和文件系统用量。站点日志按天轮转，每小时另查 100 MiB 上限，压缩保留 14 份。数据库保留策略见[存储维护](../guides/storage-maintenance.md)。
 
 ## 按需快照镜像
 

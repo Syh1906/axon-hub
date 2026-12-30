@@ -1,0 +1,10 @@
+[Unit]
+Description=Check AxonHub Nginx logs hourly
+
+[Timer]
+OnCalendar=*-*-* *:12:00
+Persistent=true
+Unit=axonhub-disk-logs.service
+
+[Install]
+WantedBy=timers.target

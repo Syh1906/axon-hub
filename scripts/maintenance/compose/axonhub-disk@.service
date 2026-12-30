@@ -1,0 +1,19 @@
+[Unit]
+Description=AxonHub Compose disk maintenance (%i)
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/etc/axonhub-disk/site
+ExecStart=/usr/bin/python3 -B /usr/local/lib/axonhub-disk/compose_disk.py %i --config /etc/axonhub-disk/config.json --apply
+StateDirectory=axonhub-disk
+StateDirectoryMode=0700
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=256M
+TimeoutStartSec=5min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+SyslogLevelPrefix=true

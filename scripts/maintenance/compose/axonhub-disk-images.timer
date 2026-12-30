@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for obsolete local AxonHub releases
+
+[Timer]
+OnCalendar=*-*-* 19:35:00 UTC
+RandomizedDelaySec=5min
+Persistent=true
+Unit=axonhub-disk@images.service
+
+[Install]
+WantedBy=timers.target
