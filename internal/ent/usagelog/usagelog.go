@@ -55,6 +55,8 @@ const (
 	FieldPromptAudioTokens = "prompt_audio_tokens"
 	// FieldPromptCachedTokens holds the string denoting the prompt_cached_tokens field in the database.
 	FieldPromptCachedTokens = "prompt_cached_tokens"
+	// FieldPromptCachedTokensReported holds the string denoting the prompt_cached_tokens_reported field in the database.
+	FieldPromptCachedTokensReported = "prompt_cached_tokens_reported"
 	// FieldPromptWriteCachedTokens holds the string denoting the prompt_write_cached_tokens field in the database.
 	FieldPromptWriteCachedTokens = "prompt_write_cached_tokens"
 	// FieldPromptWriteCachedTokens5m holds the string denoting the prompt_write_cached_tokens_5m field in the database.
@@ -147,6 +149,7 @@ var Columns = []string{
 	FieldPromptImageCachedTokens,
 	FieldPromptAudioTokens,
 	FieldPromptCachedTokens,
+	FieldPromptCachedTokensReported,
 	FieldPromptWriteCachedTokens,
 	FieldPromptWriteCachedTokens5m,
 	FieldPromptWriteCachedTokens1h,
@@ -356,6 +359,11 @@ func ByPromptAudioTokens(opts ...sql.OrderTermOption) OrderOption {
 // ByPromptCachedTokens orders the results by the prompt_cached_tokens field.
 func ByPromptCachedTokens(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldPromptCachedTokens, opts...).ToFunc()
+}
+
+// ByPromptCachedTokensReported orders the results by the prompt_cached_tokens_reported field.
+func ByPromptCachedTokensReported(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldPromptCachedTokensReported, opts...).ToFunc()
 }
 
 // ByPromptWriteCachedTokens orders the results by the prompt_write_cached_tokens field.

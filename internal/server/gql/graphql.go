@@ -84,6 +84,7 @@ type Dependencies struct {
 	CatalogService                 *biz.CatalogService
 	ChannelTestTimeout             orchestrator.ChannelTestTimeout
 	ConsumptionService             *biz.ConsumptionService
+	ChannelCacheRetentionService   *biz.ChannelCacheRetentionService
 	PluginManager                  *plugin.Manager
 }
 
@@ -199,6 +200,7 @@ func newSchemaFromDeps(deps Dependencies) graphql.ExecutableSchema {
 		deps.CatalogService,
 		deps.ChannelTestTimeout,
 		deps.ConsumptionService,
+		deps.ChannelCacheRetentionService,
 		deps.PluginManager,
 	)
 }

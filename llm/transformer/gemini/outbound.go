@@ -287,7 +287,12 @@ func (t *OutboundTransformer) TransformResponse(ctx context.Context, httpResp *h
 	}
 
 	// Convert to unified response (non-streaming)
-	return convertGeminiToLLMResponse(&geminiResp, false), nil
+	llmResp := convertGeminiToLLMResponse(&geminiResp, false)
+	if llmResp != nil && llmResp.Usage != nil {
+		llmResp.Usage.CachedTokensReported = DetectCachedTokensReported(httpResp.Body, "usageMetadata")
+	}
+
+	return llmResp, nil
 }
 
 // TransformError transforms HTTP error response to unified error response for Gemini.

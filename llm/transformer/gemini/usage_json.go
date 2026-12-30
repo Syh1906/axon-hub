@@ -97,10 +97,25 @@ func (t *StreamUsageTracker) Observe(event *httpclient.StreamEvent) (*llm.Usage,
 		return nil, false
 	}
 	usage := convertToLLMUsage(&u)
+	usage.CachedTokensReported = detectCachedTokensReported(raw)
 	if usage.TotalTokens == 0 {
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	}
 	return usage, true
+}
+
+// DetectCachedTokensReported reports whether the raw Gemini usageMetadata JSON at
+// usagePath explicitly includes a non-negative cachedContentTokenCount value.
+func DetectCachedTokensReported(raw []byte, usagePath string) bool {
+	return detectCachedTokensReported(gjson.GetBytes(raw, usagePath))
+}
+
+func detectCachedTokensReported(u gjson.Result) bool {
+	if !u.IsObject() {
+		return false
+	}
+	v := u.Get("cachedContentTokenCount")
+	return v.Type == gjson.Number && v.Num >= 0
 }
 
 func (u *UsageMetadata) validFinalCounts(hasTotal bool) bool {

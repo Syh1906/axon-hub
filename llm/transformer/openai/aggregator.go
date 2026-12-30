@@ -129,6 +129,7 @@ type ChatStreamAggregation struct {
 	created                      int64
 	hasChoices                   bool
 	usage                        *Usage
+	cachedTokensReported         bool
 	usageEvidence                llm.AccountingEvidence
 	seenChoices, finishedChoices map[int]struct{}
 	zeroChoiceUsages             int
@@ -336,6 +337,7 @@ func (a *ChatStreamAggregation) Add(ctx context.Context, raw *httpclient.StreamE
 		}
 	case chunk.Usage != nil:
 		a.usage = chunk.Usage
+		a.cachedTokensReported = DetectCachedTokensReported(data, "usage")
 		if !isZeroUsage(chunk.Usage) {
 			a.sawNonZeroUsage = true
 		}
@@ -517,6 +519,9 @@ func (a *ChatStreamAggregation) Result() ([]byte, llm.ResponseMeta, error) {
 	var responseUsage *llm.Usage
 	if a.usage != nil {
 		responseUsage = a.usage.ToLLMUsage()
+		if responseUsage != nil {
+			responseUsage.CachedTokensReported = a.cachedTokensReported
+		}
 	}
 	// Some providers (and proxies in front of them) do not follow OpenAI's
 	// include_usage shape: they send the usage block in a chunk that still

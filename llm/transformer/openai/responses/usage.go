@@ -1,8 +1,17 @@
 package responses
 
 import (
+	"github.com/tidwall/gjson"
+
 	"github.com/looplj/axonhub/llm"
 )
+
+// DetectCachedTokensReported reports whether the raw Responses usage JSON at
+// usagePath explicitly includes a non-negative input_tokens_details.cached_tokens value.
+func DetectCachedTokensReported(raw []byte, usagePath string) bool {
+	v := gjson.GetBytes(raw, usagePath+".input_tokens_details.cached_tokens")
+	return v.Type == gjson.Number && v.Num >= 0
+}
 
 type Usage struct {
 	InputTokens       int64 `json:"input_tokens"`

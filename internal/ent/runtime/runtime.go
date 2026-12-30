@@ -370,7 +370,7 @@ func init() {
 	// budgetcharge.DefaultFixedEligible holds the default value on creation for the fixed_eligible field.
 	budgetcharge.DefaultFixedEligible = budgetchargeDescFixedEligible.Default.(bool)
 	// budgetchargeDescOwnerToken is the schema descriptor for owner_token field.
-	budgetchargeDescOwnerToken := budgetchargeFields[20].Descriptor()
+	budgetchargeDescOwnerToken := budgetchargeFields[21].Descriptor()
 	// budgetcharge.OwnerTokenValidator is a validator for the "owner_token" field. It is called by the builders before save.
 	budgetcharge.OwnerTokenValidator = budgetchargeDescOwnerToken.Validators[0].(func(string) error)
 	budgetposting.Policy = privacy.NewPolicies(schema.BudgetPosting{})
@@ -1786,51 +1786,51 @@ func init() {
 	// usagelog.DefaultPromptCachedTokens holds the default value on creation for the prompt_cached_tokens field.
 	usagelog.DefaultPromptCachedTokens = usagelogDescPromptCachedTokens.Default.(int64)
 	// usagelogDescPromptWriteCachedTokens is the schema descriptor for prompt_write_cached_tokens field.
-	usagelogDescPromptWriteCachedTokens := usagelogFields[16].Descriptor()
+	usagelogDescPromptWriteCachedTokens := usagelogFields[17].Descriptor()
 	// usagelog.DefaultPromptWriteCachedTokens holds the default value on creation for the prompt_write_cached_tokens field.
 	usagelog.DefaultPromptWriteCachedTokens = usagelogDescPromptWriteCachedTokens.Default.(int64)
 	// usagelogDescPromptWriteCachedTokens5m is the schema descriptor for prompt_write_cached_tokens_5m field.
-	usagelogDescPromptWriteCachedTokens5m := usagelogFields[17].Descriptor()
+	usagelogDescPromptWriteCachedTokens5m := usagelogFields[18].Descriptor()
 	// usagelog.DefaultPromptWriteCachedTokens5m holds the default value on creation for the prompt_write_cached_tokens_5m field.
 	usagelog.DefaultPromptWriteCachedTokens5m = usagelogDescPromptWriteCachedTokens5m.Default.(int64)
 	// usagelogDescPromptWriteCachedTokens1h is the schema descriptor for prompt_write_cached_tokens_1h field.
-	usagelogDescPromptWriteCachedTokens1h := usagelogFields[18].Descriptor()
+	usagelogDescPromptWriteCachedTokens1h := usagelogFields[19].Descriptor()
 	// usagelog.DefaultPromptWriteCachedTokens1h holds the default value on creation for the prompt_write_cached_tokens_1h field.
 	usagelog.DefaultPromptWriteCachedTokens1h = usagelogDescPromptWriteCachedTokens1h.Default.(int64)
 	// usagelogDescCompletionAudioTokens is the schema descriptor for completion_audio_tokens field.
-	usagelogDescCompletionAudioTokens := usagelogFields[19].Descriptor()
+	usagelogDescCompletionAudioTokens := usagelogFields[20].Descriptor()
 	// usagelog.DefaultCompletionAudioTokens holds the default value on creation for the completion_audio_tokens field.
 	usagelog.DefaultCompletionAudioTokens = usagelogDescCompletionAudioTokens.Default.(int64)
 	// usagelogDescCompletionReasoningTokens is the schema descriptor for completion_reasoning_tokens field.
-	usagelogDescCompletionReasoningTokens := usagelogFields[20].Descriptor()
+	usagelogDescCompletionReasoningTokens := usagelogFields[21].Descriptor()
 	// usagelog.DefaultCompletionReasoningTokens holds the default value on creation for the completion_reasoning_tokens field.
 	usagelog.DefaultCompletionReasoningTokens = usagelogDescCompletionReasoningTokens.Default.(int64)
 	// usagelogDescCompletionAcceptedPredictionTokens is the schema descriptor for completion_accepted_prediction_tokens field.
-	usagelogDescCompletionAcceptedPredictionTokens := usagelogFields[21].Descriptor()
+	usagelogDescCompletionAcceptedPredictionTokens := usagelogFields[22].Descriptor()
 	// usagelog.DefaultCompletionAcceptedPredictionTokens holds the default value on creation for the completion_accepted_prediction_tokens field.
 	usagelog.DefaultCompletionAcceptedPredictionTokens = usagelogDescCompletionAcceptedPredictionTokens.Default.(int64)
 	// usagelogDescCompletionRejectedPredictionTokens is the schema descriptor for completion_rejected_prediction_tokens field.
-	usagelogDescCompletionRejectedPredictionTokens := usagelogFields[22].Descriptor()
+	usagelogDescCompletionRejectedPredictionTokens := usagelogFields[23].Descriptor()
 	// usagelog.DefaultCompletionRejectedPredictionTokens holds the default value on creation for the completion_rejected_prediction_tokens field.
 	usagelog.DefaultCompletionRejectedPredictionTokens = usagelogDescCompletionRejectedPredictionTokens.Default.(int64)
 	// usagelogDescFormat is the schema descriptor for format field.
-	usagelogDescFormat := usagelogFields[24].Descriptor()
+	usagelogDescFormat := usagelogFields[25].Descriptor()
 	// usagelog.DefaultFormat holds the default value on creation for the format field.
 	usagelog.DefaultFormat = usagelogDescFormat.Default.(string)
 	// usagelogDescStatisticsStandardReady is the schema descriptor for statistics_standard_ready field.
-	usagelogDescStatisticsStandardReady := usagelogFields[26].Descriptor()
+	usagelogDescStatisticsStandardReady := usagelogFields[27].Descriptor()
 	// usagelog.DefaultStatisticsStandardReady holds the default value on creation for the statistics_standard_ready field.
 	usagelog.DefaultStatisticsStandardReady = usagelogDescStatisticsStandardReady.Default.(bool)
 	// usagelogDescStatisticsVersion is the schema descriptor for statistics_version field.
-	usagelogDescStatisticsVersion := usagelogFields[27].Descriptor()
+	usagelogDescStatisticsVersion := usagelogFields[28].Descriptor()
 	// usagelog.DefaultStatisticsVersion holds the default value on creation for the statistics_version field.
 	usagelog.DefaultStatisticsVersion = usagelogDescStatisticsVersion.Default.(int64)
 	// usagelogDescBillingEstimated is the schema descriptor for billing_estimated field.
-	usagelogDescBillingEstimated := usagelogFields[31].Descriptor()
+	usagelogDescBillingEstimated := usagelogFields[32].Descriptor()
 	// usagelog.DefaultBillingEstimated holds the default value on creation for the billing_estimated field.
 	usagelog.DefaultBillingEstimated = usagelogDescBillingEstimated.Default.(bool)
 	// usagelogDescCostItems is the schema descriptor for cost_items field.
-	usagelogDescCostItems := usagelogFields[34].Descriptor()
+	usagelogDescCostItems := usagelogFields[35].Descriptor()
 	// usagelog.DefaultCostItems holds the default value on creation for the cost_items field.
 	usagelog.DefaultCostItems = usagelogDescCostItems.Default.([]objects.CostItem)
 	userMixin := schema.User{}.Mixin()

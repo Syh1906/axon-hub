@@ -3,9 +3,29 @@ package openai
 import (
 	"encoding/json"
 
+	"github.com/tidwall/gjson"
+
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/internal/pkg/xjson"
 )
+
+// DetectCachedTokensReported reports whether the raw OpenAI-compatible usage JSON at
+// usagePath explicitly includes a non-negative cached read token count.
+func DetectCachedTokensReported(raw []byte, usagePath string) bool {
+	u := gjson.GetBytes(raw, usagePath)
+	if !u.IsObject() {
+		return false
+	}
+	for _, key := range []string{
+		"prompt_tokens_details.cached_tokens",
+		"cached_tokens",
+	} {
+		if v := u.Get(key); v.Type == gjson.Number && v.Num >= 0 {
+			return true
+		}
+	}
+	return false
+}
 
 // PromptTokensDetails Breakdown of tokens used in the prompt.
 type PromptTokensDetails struct {

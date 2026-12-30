@@ -43,6 +43,8 @@ const (
 	FieldActual = "actual"
 	// FieldUsage holds the string denoting the usage field in the database.
 	FieldUsage = "usage"
+	// FieldUsageCachedTokensReported holds the string denoting the usage_cached_tokens_reported field in the database.
+	FieldUsageCachedTokensReported = "usage_cached_tokens_reported"
 	// FieldAsyncTask holds the string denoting the async_task field in the database.
 	FieldAsyncTask = "async_task"
 	// FieldCostSnapshot holds the string denoting the cost_snapshot field in the database.
@@ -85,6 +87,7 @@ var Columns = []string{
 	FieldFixedEligible,
 	FieldActual,
 	FieldUsage,
+	FieldUsageCachedTokensReported,
 	FieldAsyncTask,
 	FieldCostSnapshot,
 	FieldUsageLogID,
@@ -223,6 +226,11 @@ func ByFixedEligible(opts ...sql.OrderTermOption) OrderOption {
 // ByActual orders the results by the actual field.
 func ByActual(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldActual, opts...).ToFunc()
+}
+
+// ByUsageCachedTokensReported orders the results by the usage_cached_tokens_reported field.
+func ByUsageCachedTokensReported(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldUsageCachedTokensReported, opts...).ToFunc()
 }
 
 // ByUsageLogID orders the results by the usage_log_id field.

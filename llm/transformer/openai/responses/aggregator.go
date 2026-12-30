@@ -10,6 +10,7 @@ import (
 
 	"github.com/samber/lo"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
@@ -52,8 +53,10 @@ type StreamAggregation struct {
 	outputItemsByID map[string]*aggregatedItem
 
 	// Usage
-	usage         *Usage
-	terminalUsage *Usage
+	usage                       *Usage
+	usageCachedReported         bool
+	terminalUsage               *Usage
+	terminalUsageCachedReported bool
 
 	// Terminal response details
 	responseError     *Error
@@ -237,7 +240,7 @@ func (agg *StreamAggregation) Add(_ context.Context, chunk *httpclient.StreamEve
 	var ev StreamEvent
 	if json.Unmarshal(chunk.Data, &ev) == nil {
 		agg.observeSnapshot(&ev, chunk.Data)
-		agg.processEvent(&ev)
+		agg.processEventWithRaw(&ev, chunk.Data)
 		if agg.terminalSeen && agg.status == "failed" && agg.responseError != nil {
 			status := ErrorStatus(0, chunk.Data, gjson.GetBytes(chunk.Data, "response.error"))
 			if status != 0 {
@@ -259,19 +262,29 @@ func (agg *StreamAggregation) Result() ([]byte, llm.ResponseMeta, error) {
 		Status:             agg.status,
 	}
 
+	adoptedReported := false
 	if agg.usage != nil {
 		meta.Usage = agg.usage.ToUsage()
+		adoptedReported = agg.usageCachedReported
 	}
 	if agg.terminalSeen && agg.terminalUsage != nil {
 		meta.Usage = agg.terminalUsage.ToUsage()
 		meta.AccountingEvidence = llm.AccountingEvidenceExplicitFinal
+		adoptedReported = agg.terminalUsageCachedReported
+	}
+	if meta.Usage != nil {
+		meta.Usage.CachedTokensReported = adoptedReported
 	}
 
 	resp := agg.buildResponse()
+	bodyReported := agg.usageCachedReported
 	if agg.status == "failed" && agg.responseError != nil && agg.responseError.Code == "previous_response_not_found" {
 		// Intermediate counters remain diagnostic metadata, not a final receipt
 		// that non-streaming consumers may turn into an authoritative charge.
 		resp.Usage = agg.terminalUsage
+		bodyReported = agg.terminalUsageCachedReported
+	} else if agg.terminalSeen && agg.terminalUsage != nil {
+		bodyReported = agg.terminalUsageCachedReported
 	}
 	output, err := agg.resolveOutput(resp.Output)
 	if err != nil {
@@ -288,11 +301,22 @@ func (agg *StreamAggregation) Result() ([]byte, llm.ResponseMeta, error) {
 	}
 	resp.Output = output
 	body, err := MarshalWireJSON(resp)
+	// Avoid fabricating an explicit cached_tokens: 0 when upstream omitted it;
+	// non-streaming executors (Codex, WebSocket) re-parse this body via TransformResponse.
+	if err == nil && resp.Usage != nil && !bodyReported && resp.Usage.InputTokenDetails.CachedTokens == 0 {
+		if stripped, stripErr := sjson.DeleteBytes(body, "usage.input_tokens_details.cached_tokens"); stripErr == nil {
+			body = stripped
+		}
+	}
 	return body, meta, err
 }
 
-//nolint:gocognit,maintidx // Event processing is inherently complex.
 func (a *StreamAggregation) processEvent(ev *StreamEvent) {
+	a.processEventWithRaw(ev, nil)
+}
+
+//nolint:gocognit,maintidx // Event processing is inherently complex.
+func (a *StreamAggregation) processEventWithRaw(ev *StreamEvent, raw []byte) {
 	if ev.OutputIndex < 0 || ev.OutputIndex >= 1024 || ev.SummaryIndex != nil && !validAggregatedContentIndex(*ev.SummaryIndex) {
 		a.conflict = true
 		return
@@ -308,6 +332,7 @@ func (a *StreamAggregation) processEvent(ev *StreamEvent) {
 
 			if ev.Response.Usage != nil {
 				a.usage = ev.Response.Usage
+				a.usageCachedReported = DetectCachedTokensReported(raw, "response.usage")
 			}
 		}
 
@@ -557,7 +582,7 @@ func (a *StreamAggregation) processEvent(ev *StreamEvent) {
 				item = a.lastItemByOutputIndex(ev.OutputIndex)
 			}
 			if item == nil {
-				a.processEvent(&StreamEvent{Type: StreamEventTypeOutputItemAdded, OutputIndex: ev.OutputIndex, Item: ev.Item})
+				a.processEventWithRaw(&StreamEvent{Type: StreamEventTypeOutputItemAdded, OutputIndex: ev.OutputIndex, Item: ev.Item}, nil)
 				item = a.lastItemByOutputIndex(ev.OutputIndex)
 			}
 			if item != nil {
@@ -645,54 +670,42 @@ func (a *StreamAggregation) processEvent(ev *StreamEvent) {
 		}
 
 	case StreamEventTypeResponseCompleted, "response.done":
-		a.terminalSeen = true
-		a.terminalUsage = nil
-		if ev.Response != nil && ev.Response.Usage != nil {
-			a.terminalUsage = ev.Response.Usage
-		}
-		a.applyResponseSnapshot(ev.Response)
-		// The terminal event wins over a missing or stale in-progress status,
-		// while explicit failed, incomplete, and canceled outcomes are preserved.
-		if ev.Response == nil || ev.Response.Status == nil || a.status == "" || a.status == "in_progress" {
-			a.status = "completed"
-		}
+		a.applyTerminalEvent(ev.Response, raw, "completed")
 
 	case StreamEventTypeResponseFailed:
-		a.terminalSeen = true
-		a.terminalUsage = nil
-		if ev.Response != nil && ev.Response.Usage != nil {
-			a.terminalUsage = ev.Response.Usage
-		}
-		a.applyResponseSnapshot(ev.Response)
-		if ev.Response == nil || ev.Response.Status == nil {
-			a.status = "failed"
-		}
+		a.applyTerminalEvent(ev.Response, raw, "failed")
 
 	case StreamEventTypeResponseCancelled, "response.canceled":
-		a.terminalSeen = true
-		a.terminalUsage = nil
-		if ev.Response != nil && ev.Response.Usage != nil {
-			a.terminalUsage = ev.Response.Usage
-		}
-		a.applyResponseSnapshot(ev.Response)
-		if ev.Response == nil || ev.Response.Status == nil {
-			a.status = "canceled"
-		}
+		a.applyTerminalEvent(ev.Response, raw, "canceled")
 
 	case StreamEventTypeResponseIncomplete:
-		a.terminalSeen = true
-		a.terminalUsage = nil
-		if ev.Response != nil && ev.Response.Usage != nil {
-			a.terminalUsage = ev.Response.Usage
-		}
-		a.applyResponseSnapshot(ev.Response)
-		if ev.Response == nil || ev.Response.Status == nil {
-			a.status = "incomplete"
-		}
+		a.applyTerminalEvent(ev.Response, raw, "incomplete")
 	}
 }
 
-func (a *StreamAggregation) applyResponseSnapshot(response *Response) {
+func (a *StreamAggregation) applyTerminalEvent(response *Response, raw []byte, defaultStatus string) {
+	a.terminalSeen = true
+	a.terminalUsage = nil
+	a.terminalUsageCachedReported = false
+	a.applyResponseSnapshot(response, raw)
+	if response != nil && response.Usage != nil {
+		a.terminalUsage = response.Usage
+		a.terminalUsageCachedReported = a.usageCachedReported
+	}
+	if defaultStatus == "completed" {
+		// The terminal event wins over a missing or stale in-progress status,
+		// while explicit failed, incomplete, and canceled outcomes are preserved.
+		if response == nil || response.Status == nil || a.status == "" || a.status == "in_progress" {
+			a.status = "completed"
+		}
+		return
+	}
+	if response == nil || response.Status == nil {
+		a.status = defaultStatus
+	}
+}
+
+func (a *StreamAggregation) applyResponseSnapshot(response *Response, raw []byte) {
 	if response == nil {
 		return
 	}
@@ -718,6 +731,7 @@ func (a *StreamAggregation) applyResponseSnapshot(response *Response) {
 	}
 	if response.Usage != nil {
 		a.usage = response.Usage
+		a.usageCachedReported = DetectCachedTokensReported(raw, "response.usage")
 	}
 	if response.Error != nil {
 		a.responseError = response.Error

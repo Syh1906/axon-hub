@@ -111,7 +111,12 @@ func (t *OutboundTransformer) TransformResponse(
 		return nil, fmt.Errorf("failed to unmarshal chat completion response: %w", err)
 	}
 
-	return nanoResp.ToOpenAIResponse().ToLLMResponse(), nil
+	llmResp := nanoResp.ToOpenAIResponse().ToLLMResponse()
+	if llmResp != nil && llmResp.Usage != nil {
+		llmResp.Usage.CachedTokensReported = openai.DetectCachedTokensReported(httpResp.Body, "usage")
+	}
+
+	return llmResp, nil
 }
 
 // TransformStream transforms a stream of HTTP events to a stream of llm.Response.

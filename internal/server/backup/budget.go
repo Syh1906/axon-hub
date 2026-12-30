@@ -244,6 +244,7 @@ func (svc *BackupService) restoreBudgets(ctx context.Context, db *ent.Client, da
 		if source.Usage != nil {
 			create.SetUsage(source.Usage)
 		}
+		create.SetNillableUsageCachedTokensReported(source.UsageCachedTokensReported)
 		if source.CostSnapshot != nil {
 			create.SetCostSnapshot(source.CostSnapshot)
 		}

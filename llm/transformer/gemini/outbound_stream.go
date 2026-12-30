@@ -81,6 +81,9 @@ func (t *OutboundTransformer) transformStreamChunkWithState(
 
 	// Convert to unified response format (streaming) with tool call index tracking
 	llmResp := convertGeminiToLLMResponseWithState(&resp, true, state)
+	if llmResp != nil && llmResp.Usage != nil {
+		llmResp.Usage.CachedTokensReported = DetectCachedTokensReported(event.Data, "usageMetadata")
+	}
 
 	// Choices are built from resp.Candidates in order.
 	for i := range llmResp.Choices {

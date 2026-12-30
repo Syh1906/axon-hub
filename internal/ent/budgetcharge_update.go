@@ -76,6 +76,26 @@ func (_u *BudgetChargeUpdate) ClearUsage() *BudgetChargeUpdate {
 	return _u
 }
 
+// SetUsageCachedTokensReported sets the "usage_cached_tokens_reported" field.
+func (_u *BudgetChargeUpdate) SetUsageCachedTokensReported(v bool) *BudgetChargeUpdate {
+	_u.mutation.SetUsageCachedTokensReported(v)
+	return _u
+}
+
+// SetNillableUsageCachedTokensReported sets the "usage_cached_tokens_reported" field if the given value is not nil.
+func (_u *BudgetChargeUpdate) SetNillableUsageCachedTokensReported(v *bool) *BudgetChargeUpdate {
+	if v != nil {
+		_u.SetUsageCachedTokensReported(*v)
+	}
+	return _u
+}
+
+// ClearUsageCachedTokensReported clears the value of the "usage_cached_tokens_reported" field.
+func (_u *BudgetChargeUpdate) ClearUsageCachedTokensReported() *BudgetChargeUpdate {
+	_u.mutation.ClearUsageCachedTokensReported()
+	return _u
+}
+
 // SetAsyncTask sets the "async_task" field.
 func (_u *BudgetChargeUpdate) SetAsyncTask(v *objects.BudgetAsyncTask) *BudgetChargeUpdate {
 	_u.mutation.SetAsyncTask(v)
@@ -339,6 +359,12 @@ func (_u *BudgetChargeUpdate) sqlSave(ctx context.Context) (_node int, err error
 	if _u.mutation.UsageCleared() {
 		_spec.ClearField(budgetcharge.FieldUsage, field.TypeJSON)
 	}
+	if value, ok := _u.mutation.UsageCachedTokensReported(); ok {
+		_spec.SetField(budgetcharge.FieldUsageCachedTokensReported, field.TypeBool, value)
+	}
+	if _u.mutation.UsageCachedTokensReportedCleared() {
+		_spec.ClearField(budgetcharge.FieldUsageCachedTokensReported, field.TypeBool)
+	}
 	if value, ok := _u.mutation.AsyncTask(); ok {
 		_spec.SetField(budgetcharge.FieldAsyncTask, field.TypeJSON, value)
 	}
@@ -454,6 +480,26 @@ func (_u *BudgetChargeUpdateOne) SetUsage(v *llm.Usage) *BudgetChargeUpdateOne {
 // ClearUsage clears the value of the "usage" field.
 func (_u *BudgetChargeUpdateOne) ClearUsage() *BudgetChargeUpdateOne {
 	_u.mutation.ClearUsage()
+	return _u
+}
+
+// SetUsageCachedTokensReported sets the "usage_cached_tokens_reported" field.
+func (_u *BudgetChargeUpdateOne) SetUsageCachedTokensReported(v bool) *BudgetChargeUpdateOne {
+	_u.mutation.SetUsageCachedTokensReported(v)
+	return _u
+}
+
+// SetNillableUsageCachedTokensReported sets the "usage_cached_tokens_reported" field if the given value is not nil.
+func (_u *BudgetChargeUpdateOne) SetNillableUsageCachedTokensReported(v *bool) *BudgetChargeUpdateOne {
+	if v != nil {
+		_u.SetUsageCachedTokensReported(*v)
+	}
+	return _u
+}
+
+// ClearUsageCachedTokensReported clears the value of the "usage_cached_tokens_reported" field.
+func (_u *BudgetChargeUpdateOne) ClearUsageCachedTokensReported() *BudgetChargeUpdateOne {
+	_u.mutation.ClearUsageCachedTokensReported()
 	return _u
 }
 
@@ -749,6 +795,12 @@ func (_u *BudgetChargeUpdateOne) sqlSave(ctx context.Context) (_node *BudgetChar
 	}
 	if _u.mutation.UsageCleared() {
 		_spec.ClearField(budgetcharge.FieldUsage, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.UsageCachedTokensReported(); ok {
+		_spec.SetField(budgetcharge.FieldUsageCachedTokensReported, field.TypeBool, value)
+	}
+	if _u.mutation.UsageCachedTokensReportedCleared() {
+		_spec.ClearField(budgetcharge.FieldUsageCachedTokensReported, field.TypeBool)
 	}
 	if value, ok := _u.mutation.AsyncTask(); ok {
 		_spec.SetField(budgetcharge.FieldAsyncTask, field.TypeJSON, value)

@@ -50,10 +50,13 @@ func filterStreamEvent(event *httpclient.StreamEvent) bool {
 
 // streamState holds the state for a streaming session.
 type streamState struct {
-	streamID     string
-	streamModel  string
-	streamUsage  *llm.Usage
-	platformType PlatformType
+	streamID                  string
+	streamModel               string
+	streamUsage               *llm.Usage
+	streamAnthropicUsage      *Usage
+	cacheReadExplicitReported bool
+	cachedAliasReported       bool
+	platformType              PlatformType
 	// Tool call tracking
 	toolIndex int
 	toolCalls map[int]*llm.ToolCall // index -> tool call
@@ -148,7 +151,12 @@ func (s *outboundStream) transformStreamChunk(event *httpclient.StreamEvent) (*l
 			resp.Model = state.streamModel
 
 			if streamEvent.Message.Usage != nil {
-				state.streamUsage = convertToLlmUsage(streamEvent.Message.Usage, state.platformType)
+				copied := *streamEvent.Message.Usage
+				state.streamAnthropicUsage = &copied
+				state.cacheReadExplicitReported, state.cachedAliasReported = detectCachedTokensEvidence(event.Data, "message.usage")
+				converted := copied
+				state.streamUsage = convertToLlmUsage(&converted, state.platformType)
+				state.streamUsage.CachedTokensReported = state.cacheReadExplicitReported || (state.cachedAliasReported && copied.CacheCreationInputTokens == 0)
 				resp.ServiceTier = streamEvent.Message.Usage.ServiceTier
 				resp.Usage = state.streamUsage
 			}
@@ -317,19 +325,25 @@ func (s *outboundStream) transformStreamChunk(event *httpclient.StreamEvent) (*l
 	case "message_delta":
 		// Update stored usage if available (final usage information)
 		if streamEvent.Usage != nil {
-			usage := convertToLlmUsage(streamEvent.Usage, state.platformType)
-			if state.streamUsage != nil {
-				if usage.PromptTokens == 0 && state.streamUsage.PromptTokens > 0 {
-					usage.PromptTokens = state.streamUsage.PromptTokens
-				}
-
-				if usage.PromptTokensDetails == nil && state.streamUsage.PromptTokensDetails != nil {
-					usage.PromptTokensDetails = state.streamUsage.PromptTokensDetails
-				}
+			explicitRead, cachedAlias := detectCachedTokensEvidence(event.Data, "usage")
+			if explicitRead {
+				state.cacheReadExplicitReported = true
 			}
-			// Recalculate total tokens after merging prompt/completion usage.
-			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
-
+			if cachedAlias {
+				state.cachedAliasReported = true
+			}
+			// Merge protocol-level Usage fields before converting to llm.Usage so
+			// PromptTokens and TotalTokens always stay consistent with cache read/write counts.
+			if state.streamAnthropicUsage == nil {
+				copied := *streamEvent.Usage
+				state.streamAnthropicUsage = &copied
+			} else {
+				mergeStreamUsage(state.streamAnthropicUsage, streamEvent.Usage, explicitRead, cachedAlias)
+			}
+			converted := *state.streamAnthropicUsage
+			usage := convertToLlmUsage(&converted, state.platformType)
+			usage.CachedTokensReported = state.cacheReadExplicitReported ||
+				(state.cachedAliasReported && state.streamAnthropicUsage.CacheCreationInputTokens == 0)
 			state.streamUsage = usage
 		}
 

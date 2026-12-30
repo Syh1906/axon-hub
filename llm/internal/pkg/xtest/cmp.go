@@ -55,6 +55,9 @@ func Equal(a, b any, opts ...cmp.Option) bool {
 		NilPromptTokensDetails,
 		ToolCallsTransformer,
 		cmpopts.IgnoreFields(llm.Request{}, "TransformOptions"),
+		// CachedTokensReported is json:"-" so JSON-decoded fixture expectations never carry it;
+		// tests covering cache-read reporting must assert CachedTokensReported explicitly.
+		cmpopts.IgnoreFields(llm.Usage{}, "CachedTokensReported"),
 		cmp.Transformer("", nilString),
 		cmp.Transformer("", nilInt),
 		cmp.Comparer(jsonRawMessageComparer))

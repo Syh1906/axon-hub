@@ -1,5 +1,14 @@
 # Fork 维护台账
 
+## 未发布：渠道×模型缓存命中率与缓存有效时长只读查询（2026-12-31）
+
+未发布改动，新增 `usage_logs.prompt_cached_tokens_reported` 与 `budget_charges.usage_cached_tokens_reported` 可空布尔列（Ent 自动迁移，无需数据迁移）。原有路由、会话粘性与现有统计接口保持不变。
+
+### 同步上游时核对
+
+- 缓存读量显式上报标记：[统一用量模型](../llm/model.go)新增 `Usage.CachedTokensReported`（`json:"-"`），通过各协议共享检测函数覆盖 [OpenAI Chat/Images 与兼容适配器](../llm/transformer/openai/usage.go)（含 [aggregator](../llm/transformer/openai/aggregator.go)、OpenRouter、NanoGPT、Cline、Copilot）、[OpenAI Responses](../llm/transformer/openai/responses/usage.go)（含 [aggregator](../llm/transformer/openai/responses/aggregator.go)、Compact、流式转换与 [Sub2API 计量器](../internal/server/orchestrator/responses_meter.go)）、[Anthropic](../llm/transformer/anthropic/usage.go)（含流式转换与 [aggregator](../llm/transformer/anthropic/aggregator.go)）及 [Gemini](../llm/transformer/gemini/usage_json.go)（含图像、流式转换与 [aggregator](../llm/transformer/gemini/aggregator.go)）。经[用量日志服务](../internal/server/biz/usage_log.go)写入 [`usage_logs.prompt_cached_tokens_reported`](../internal/ent/schema/usage_log.go)（可空布尔，跳过 GraphQL 暴露，纳入[在线备份](../internal/server/backup/types.go)与[恢复](../internal/server/backup/restore_usage.go)），并在 [`budget_charges.usage_cached_tokens_reported`](../internal/ent/schema/budget_charge.go) 与[预算恢复](../internal/server/biz/budget_recovery.go)中保持显式零证据不丢失、迟到刷新不降级覆盖。核对各协议 `CachedTokensReported`、计量器与恢复单元测试。
+- 渠道×模型缓存命中率与续轮有效时长聚合：`/admin/graphql` 新增只读查询 `channelModelCacheRetentionStats`（[GraphQL Schema](../internal/server/gql/channel_model_cache_retention.graphql)、[gqlgen 配置](../internal/server/gql/gqlgen.yml)中的 `Int64` 标量映射、[聚合服务](../internal/server/biz/channel_cache_retention.go)、[查询与覆盖层](../internal/server/biz/channel_cache_retention_query.go)、[续轮配对与估算](../internal/server/biz/channel_cache_retention_pairing.go)及[Resolver](../internal/server/gql/channel_model_cache_retention.resolvers.go)）。服务账号需同时持有 `read_requests` 与 `read_channels` 且严格限定在所属 `project_id`（含聚合事实、硬删渠道快照回填、跨窗口前驱回溯与按项目隔离的缓存键），拒绝 `personal` 密钥与越权 `projectID`。全量命中率直接按 `usage_logs` 的 `(channel_id, model_id)` 分批汇总并排除非法 Token 计数；续轮配对统一以执行开始时间轴排序、按 `usage_logs.created_at` 锚定入窗归属，先在完整同模型跨渠道会话序列上确定相邻前驱（含下游取消但上游完成轮次、跨起点落库请求与按完成时刻界定的跨窗口回溯），区分序列占位与唯一可比赢家执行，再按 `selection.key_ref`/`upstream_ref`/`ws_endpoint` 三态身份与缓存读量上报证据划分为互斥五桶并计算参考推测时长，同时输出 `rawDataAvailableFrom` 与 `partialRawCoverage`。核对[聚合与边界测试](../internal/server/biz/channel_cache_retention_test.go)及[GraphQL HTTP 鉴权与大整数测试](../internal/server/gql/channel_model_cache_retention_test.go)。
+
 ## 未发布：Responses WebSocket 大历史混合前缀续聊、连接复用与传输观测（2026-12-30）
 
 未发布改动，无需数据库迁移。大历史混合前缀续聊与对应的 HTTP → WS 图片优化后置均默认关闭，原有重试、重放边界与原生 WS 退避策略不变。

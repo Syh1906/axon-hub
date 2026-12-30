@@ -505,6 +505,9 @@ func (t *OutboundTransformer) transformStandardResponse(
 	// Convert usage if present
 	if resp.Usage != nil {
 		llmResp.Usage = resp.Usage.ToUsage()
+		if llmResp.Usage != nil {
+			llmResp.Usage.CachedTokensReported = DetectCachedTokensReported(httpResp.Body, "usage")
+		}
 	}
 
 	if httpResp.Request != nil && httpResp.Request.TransformerMetadata != nil {

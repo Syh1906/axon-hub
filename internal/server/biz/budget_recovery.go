@@ -25,6 +25,7 @@ func (s *BudgetService) RecordUsage(ctx context.Context, executionID int, usage 
 		update := db.BudgetCharge.UpdateOneID(charge.ID).SetStatus(budgetcharge.StatusUnknown).SetCheckAfter(time.Now().UTC().Add(time.Minute))
 		if usage != nil {
 			update.SetUsage(usage)
+			update.SetUsageCachedTokensReported(usage.CachedTokensReported)
 		}
 		if snapshot != nil {
 			update.SetCostSnapshot(snapshot)
@@ -146,6 +147,9 @@ func (s *UsageLogService) RecoverBudgets(ctx context.Context, video *VideoServic
 				}
 				if req != nil && execution != nil {
 					execution.CostSnapshot = charge.CostSnapshot
+					if charge.Usage != nil && charge.UsageCachedTokensReported != nil {
+						charge.Usage.CachedTokensReported = *charge.UsageCachedTokensReported
+					}
 					if _, err := s.createUsageLogFromRequest(ctx, req, execution, charge.Usage, recordedCost, false); err != nil {
 						return false, err
 					}

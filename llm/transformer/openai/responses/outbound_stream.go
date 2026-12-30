@@ -475,6 +475,7 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 
 			if streamEvent.Response.Usage != nil {
 				s.state.usage = streamEvent.Response.Usage.ToUsage()
+				s.state.usage.CachedTokensReported = DetectCachedTokensReported(event.Data, "response.usage")
 				resp.Usage = s.state.usage
 			}
 		}
@@ -498,6 +499,7 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 
 			if streamEvent.Response.Usage != nil {
 				s.state.usage = streamEvent.Response.Usage.ToUsage()
+				s.state.usage.CachedTokensReported = DetectCachedTokensReported(event.Data, "response.usage")
 			}
 		}
 
@@ -845,7 +847,9 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 		}
 		if streamEvent.Type == StreamEventTypeResponseFailed && !s.contentCommitted && streamEvent.Response != nil && streamEvent.Response.Error != nil && streamEvent.Response.Error.Code != "" {
 			if streamEvent.Response.Usage != nil {
-				s.enqueue(&llm.Response{Object: "chat.completion.chunk", ID: s.state.responseID, Model: s.state.responseModel, Created: s.state.created, Choices: []llm.Choice{}, Usage: streamEvent.Response.Usage.ToUsage()})
+				u := streamEvent.Response.Usage.ToUsage()
+				u.CachedTokensReported = DetectCachedTokensReported(event.Data, "response.usage")
+				s.enqueue(&llm.Response{Object: "chat.completion.chunk", ID: s.state.responseID, Model: s.state.responseModel, Created: s.state.created, Choices: []llm.Choice{}, Usage: u})
 			}
 			failure := failedResponseError(streamEvent.Response, event.Data, gjson.GetBytes(event.Data, "response.error"))
 			failure.SuppressStatusText = true
@@ -1118,6 +1122,7 @@ func (s *responsesOutboundStream) transformStreamChunk(event *httpclient.StreamE
 	// Preserve usage on every terminal outcome, after its finish_reason chunk.
 	if s.responseCompleted && streamEvent.Response != nil && streamEvent.Response.Usage != nil {
 		s.state.usage = streamEvent.Response.Usage.ToUsage()
+		s.state.usage.CachedTokensReported = DetectCachedTokensReported(event.Data, "response.usage")
 		s.enqueue(&llm.Response{
 			Object:             "chat.completion.chunk",
 			ID:                 s.state.responseID,

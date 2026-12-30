@@ -47,6 +47,8 @@ type BudgetCharge struct {
 	Actual *int64 `json:"actual,omitempty"`
 	// Usage holds the value of the "usage" field.
 	Usage *llm.Usage `json:"usage,omitempty"`
+	// UsageCachedTokensReported holds the value of the "usage_cached_tokens_reported" field.
+	UsageCachedTokensReported *bool `json:"usage_cached_tokens_reported,omitempty"`
 	// AsyncTask holds the value of the "async_task" field.
 	AsyncTask *objects.BudgetAsyncTask `json:"async_task,omitempty"`
 	// CostSnapshot holds the value of the "cost_snapshot" field.
@@ -79,7 +81,7 @@ func (*BudgetCharge) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case budgetcharge.FieldUsage, budgetcharge.FieldAsyncTask, budgetcharge.FieldCostSnapshot, budgetcharge.FieldKeyVersions, budgetcharge.FieldGroupVersions:
 			values[i] = new([]byte)
-		case budgetcharge.FieldFixedEligible:
+		case budgetcharge.FieldFixedEligible, budgetcharge.FieldUsageCachedTokensReported:
 			values[i] = new(sql.NullBool)
 		case budgetcharge.FieldID, budgetcharge.FieldProjectID, budgetcharge.FieldExecutionID, budgetcharge.FieldRequestID, budgetcharge.FieldKeyID, budgetcharge.FieldGroupID, budgetcharge.FieldKeyAccountID, budgetcharge.FieldGroupAccountID, budgetcharge.FieldEstimate, budgetcharge.FieldActual, budgetcharge.FieldUsageLogID:
 			values[i] = new(sql.NullInt64)
@@ -190,6 +192,13 @@ func (_m *BudgetCharge) assignValues(columns []string, values []any) error {
 				if err := json.Unmarshal(*value, &_m.Usage); err != nil {
 					return fmt.Errorf("unmarshal field usage: %w", err)
 				}
+			}
+		case budgetcharge.FieldUsageCachedTokensReported:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field usage_cached_tokens_reported", values[i])
+			} else if value.Valid {
+				_m.UsageCachedTokensReported = new(bool)
+				*_m.UsageCachedTokensReported = value.Bool
 			}
 		case budgetcharge.FieldAsyncTask:
 			if value, ok := values[i].(*[]byte); !ok {
@@ -350,6 +359,11 @@ func (_m *BudgetCharge) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("usage=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Usage))
+	builder.WriteString(", ")
+	if v := _m.UsageCachedTokensReported; v != nil {
+		builder.WriteString("usage_cached_tokens_reported=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
 	builder.WriteString("async_task=")
 	builder.WriteString(fmt.Sprintf("%v", _m.AsyncTask))

@@ -236,30 +236,31 @@ var schemaGraph = func() *sqlgraph.Schema {
 		},
 		Type: "BudgetCharge",
 		Fields: map[string]*sqlgraph.FieldSpec{
-			budgetcharge.FieldCreatedAt:             {Type: field.TypeTime, Column: budgetcharge.FieldCreatedAt},
-			budgetcharge.FieldUpdatedAt:             {Type: field.TypeTime, Column: budgetcharge.FieldUpdatedAt},
-			budgetcharge.FieldProjectID:             {Type: field.TypeInt, Column: budgetcharge.FieldProjectID},
-			budgetcharge.FieldExecutionID:           {Type: field.TypeInt, Column: budgetcharge.FieldExecutionID},
-			budgetcharge.FieldRequestID:             {Type: field.TypeInt, Column: budgetcharge.FieldRequestID},
-			budgetcharge.FieldKeyID:                 {Type: field.TypeInt, Column: budgetcharge.FieldKeyID},
-			budgetcharge.FieldGroupID:               {Type: field.TypeInt, Column: budgetcharge.FieldGroupID},
-			budgetcharge.FieldKeyAccountID:          {Type: field.TypeInt, Column: budgetcharge.FieldKeyAccountID},
-			budgetcharge.FieldGroupAccountID:        {Type: field.TypeInt, Column: budgetcharge.FieldGroupAccountID},
-			budgetcharge.FieldEstimate:              {Type: field.TypeInt64, Column: budgetcharge.FieldEstimate},
-			budgetcharge.FieldFixedEligible:         {Type: field.TypeBool, Column: budgetcharge.FieldFixedEligible},
-			budgetcharge.FieldActual:                {Type: field.TypeInt64, Column: budgetcharge.FieldActual},
-			budgetcharge.FieldUsage:                 {Type: field.TypeJSON, Column: budgetcharge.FieldUsage},
-			budgetcharge.FieldAsyncTask:             {Type: field.TypeJSON, Column: budgetcharge.FieldAsyncTask},
-			budgetcharge.FieldCostSnapshot:          {Type: field.TypeJSON, Column: budgetcharge.FieldCostSnapshot},
-			budgetcharge.FieldUsageLogID:            {Type: field.TypeInt, Column: budgetcharge.FieldUsageLogID},
-			budgetcharge.FieldKeyVersions:           {Type: field.TypeJSON, Column: budgetcharge.FieldKeyVersions},
-			budgetcharge.FieldGroupVersions:         {Type: field.TypeJSON, Column: budgetcharge.FieldGroupVersions},
-			budgetcharge.FieldStatus:                {Type: field.TypeEnum, Column: budgetcharge.FieldStatus},
-			budgetcharge.FieldCheckAfter:            {Type: field.TypeTime, Column: budgetcharge.FieldCheckAfter},
-			budgetcharge.FieldSettledAt:             {Type: field.TypeTime, Column: budgetcharge.FieldSettledAt},
-			budgetcharge.FieldReservationReleasedAt: {Type: field.TypeTime, Column: budgetcharge.FieldReservationReleasedAt},
-			budgetcharge.FieldOwnerToken:            {Type: field.TypeString, Column: budgetcharge.FieldOwnerToken},
-			budgetcharge.FieldOwnerExpiresAt:        {Type: field.TypeTime, Column: budgetcharge.FieldOwnerExpiresAt},
+			budgetcharge.FieldCreatedAt:                 {Type: field.TypeTime, Column: budgetcharge.FieldCreatedAt},
+			budgetcharge.FieldUpdatedAt:                 {Type: field.TypeTime, Column: budgetcharge.FieldUpdatedAt},
+			budgetcharge.FieldProjectID:                 {Type: field.TypeInt, Column: budgetcharge.FieldProjectID},
+			budgetcharge.FieldExecutionID:               {Type: field.TypeInt, Column: budgetcharge.FieldExecutionID},
+			budgetcharge.FieldRequestID:                 {Type: field.TypeInt, Column: budgetcharge.FieldRequestID},
+			budgetcharge.FieldKeyID:                     {Type: field.TypeInt, Column: budgetcharge.FieldKeyID},
+			budgetcharge.FieldGroupID:                   {Type: field.TypeInt, Column: budgetcharge.FieldGroupID},
+			budgetcharge.FieldKeyAccountID:              {Type: field.TypeInt, Column: budgetcharge.FieldKeyAccountID},
+			budgetcharge.FieldGroupAccountID:            {Type: field.TypeInt, Column: budgetcharge.FieldGroupAccountID},
+			budgetcharge.FieldEstimate:                  {Type: field.TypeInt64, Column: budgetcharge.FieldEstimate},
+			budgetcharge.FieldFixedEligible:             {Type: field.TypeBool, Column: budgetcharge.FieldFixedEligible},
+			budgetcharge.FieldActual:                    {Type: field.TypeInt64, Column: budgetcharge.FieldActual},
+			budgetcharge.FieldUsage:                     {Type: field.TypeJSON, Column: budgetcharge.FieldUsage},
+			budgetcharge.FieldUsageCachedTokensReported: {Type: field.TypeBool, Column: budgetcharge.FieldUsageCachedTokensReported},
+			budgetcharge.FieldAsyncTask:                 {Type: field.TypeJSON, Column: budgetcharge.FieldAsyncTask},
+			budgetcharge.FieldCostSnapshot:              {Type: field.TypeJSON, Column: budgetcharge.FieldCostSnapshot},
+			budgetcharge.FieldUsageLogID:                {Type: field.TypeInt, Column: budgetcharge.FieldUsageLogID},
+			budgetcharge.FieldKeyVersions:               {Type: field.TypeJSON, Column: budgetcharge.FieldKeyVersions},
+			budgetcharge.FieldGroupVersions:             {Type: field.TypeJSON, Column: budgetcharge.FieldGroupVersions},
+			budgetcharge.FieldStatus:                    {Type: field.TypeEnum, Column: budgetcharge.FieldStatus},
+			budgetcharge.FieldCheckAfter:                {Type: field.TypeTime, Column: budgetcharge.FieldCheckAfter},
+			budgetcharge.FieldSettledAt:                 {Type: field.TypeTime, Column: budgetcharge.FieldSettledAt},
+			budgetcharge.FieldReservationReleasedAt:     {Type: field.TypeTime, Column: budgetcharge.FieldReservationReleasedAt},
+			budgetcharge.FieldOwnerToken:                {Type: field.TypeString, Column: budgetcharge.FieldOwnerToken},
+			budgetcharge.FieldOwnerExpiresAt:            {Type: field.TypeTime, Column: budgetcharge.FieldOwnerExpiresAt},
 		},
 	}
 	graph.Nodes[9] = &sqlgraph.Node{
@@ -1120,6 +1121,7 @@ var schemaGraph = func() *sqlgraph.Schema {
 			usagelog.FieldPromptImageCachedTokens:            {Type: field.TypeInt64, Column: usagelog.FieldPromptImageCachedTokens},
 			usagelog.FieldPromptAudioTokens:                  {Type: field.TypeInt64, Column: usagelog.FieldPromptAudioTokens},
 			usagelog.FieldPromptCachedTokens:                 {Type: field.TypeInt64, Column: usagelog.FieldPromptCachedTokens},
+			usagelog.FieldPromptCachedTokensReported:         {Type: field.TypeBool, Column: usagelog.FieldPromptCachedTokensReported},
 			usagelog.FieldPromptWriteCachedTokens:            {Type: field.TypeInt64, Column: usagelog.FieldPromptWriteCachedTokens},
 			usagelog.FieldPromptWriteCachedTokens5m:          {Type: field.TypeInt64, Column: usagelog.FieldPromptWriteCachedTokens5m},
 			usagelog.FieldPromptWriteCachedTokens1h:          {Type: field.TypeInt64, Column: usagelog.FieldPromptWriteCachedTokens1h},
@@ -3011,6 +3013,11 @@ func (f *BudgetChargeFilter) WhereActual(p entql.Int64P) {
 // WhereUsage applies the entql json.RawMessage predicate on the usage field.
 func (f *BudgetChargeFilter) WhereUsage(p entql.BytesP) {
 	f.Where(p.Field(budgetcharge.FieldUsage))
+}
+
+// WhereUsageCachedTokensReported applies the entql bool predicate on the usage_cached_tokens_reported field.
+func (f *BudgetChargeFilter) WhereUsageCachedTokensReported(p entql.BoolP) {
+	f.Where(p.Field(budgetcharge.FieldUsageCachedTokensReported))
 }
 
 // WhereAsyncTask applies the entql json.RawMessage predicate on the async_task field.
@@ -7255,6 +7262,11 @@ func (f *UsageLogFilter) WherePromptAudioTokens(p entql.Int64P) {
 // WherePromptCachedTokens applies the entql int64 predicate on the prompt_cached_tokens field.
 func (f *UsageLogFilter) WherePromptCachedTokens(p entql.Int64P) {
 	f.Where(p.Field(usagelog.FieldPromptCachedTokens))
+}
+
+// WherePromptCachedTokensReported applies the entql bool predicate on the prompt_cached_tokens_reported field.
+func (f *UsageLogFilter) WherePromptCachedTokensReported(p entql.BoolP) {
+	f.Where(p.Field(usagelog.FieldPromptCachedTokensReported))
 }
 
 // WherePromptWriteCachedTokens applies the entql int64 predicate on the prompt_write_cached_tokens field.

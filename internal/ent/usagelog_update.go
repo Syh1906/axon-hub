@@ -262,6 +262,26 @@ func (_u *UsageLogUpdate) ClearPromptCachedTokens() *UsageLogUpdate {
 	return _u
 }
 
+// SetPromptCachedTokensReported sets the "prompt_cached_tokens_reported" field.
+func (_u *UsageLogUpdate) SetPromptCachedTokensReported(v bool) *UsageLogUpdate {
+	_u.mutation.SetPromptCachedTokensReported(v)
+	return _u
+}
+
+// SetNillablePromptCachedTokensReported sets the "prompt_cached_tokens_reported" field if the given value is not nil.
+func (_u *UsageLogUpdate) SetNillablePromptCachedTokensReported(v *bool) *UsageLogUpdate {
+	if v != nil {
+		_u.SetPromptCachedTokensReported(*v)
+	}
+	return _u
+}
+
+// ClearPromptCachedTokensReported clears the value of the "prompt_cached_tokens_reported" field.
+func (_u *UsageLogUpdate) ClearPromptCachedTokensReported() *UsageLogUpdate {
+	_u.mutation.ClearPromptCachedTokensReported()
+	return _u
+}
+
 // SetPromptWriteCachedTokens sets the "prompt_write_cached_tokens" field.
 func (_u *UsageLogUpdate) SetPromptWriteCachedTokens(v int64) *UsageLogUpdate {
 	_u.mutation.ResetPromptWriteCachedTokens()
@@ -836,6 +856,12 @@ func (_u *UsageLogUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.PromptCachedTokensCleared() {
 		_spec.ClearField(usagelog.FieldPromptCachedTokens, field.TypeInt64)
 	}
+	if value, ok := _u.mutation.PromptCachedTokensReported(); ok {
+		_spec.SetField(usagelog.FieldPromptCachedTokensReported, field.TypeBool, value)
+	}
+	if _u.mutation.PromptCachedTokensReportedCleared() {
+		_spec.ClearField(usagelog.FieldPromptCachedTokensReported, field.TypeBool)
+	}
 	if value, ok := _u.mutation.PromptWriteCachedTokens(); ok {
 		_spec.SetField(usagelog.FieldPromptWriteCachedTokens, field.TypeInt64, value)
 	}
@@ -1231,6 +1257,26 @@ func (_u *UsageLogUpdateOne) AddPromptCachedTokens(v int64) *UsageLogUpdateOne {
 // ClearPromptCachedTokens clears the value of the "prompt_cached_tokens" field.
 func (_u *UsageLogUpdateOne) ClearPromptCachedTokens() *UsageLogUpdateOne {
 	_u.mutation.ClearPromptCachedTokens()
+	return _u
+}
+
+// SetPromptCachedTokensReported sets the "prompt_cached_tokens_reported" field.
+func (_u *UsageLogUpdateOne) SetPromptCachedTokensReported(v bool) *UsageLogUpdateOne {
+	_u.mutation.SetPromptCachedTokensReported(v)
+	return _u
+}
+
+// SetNillablePromptCachedTokensReported sets the "prompt_cached_tokens_reported" field if the given value is not nil.
+func (_u *UsageLogUpdateOne) SetNillablePromptCachedTokensReported(v *bool) *UsageLogUpdateOne {
+	if v != nil {
+		_u.SetPromptCachedTokensReported(*v)
+	}
+	return _u
+}
+
+// ClearPromptCachedTokensReported clears the value of the "prompt_cached_tokens_reported" field.
+func (_u *UsageLogUpdateOne) ClearPromptCachedTokensReported() *UsageLogUpdateOne {
+	_u.mutation.ClearPromptCachedTokensReported()
 	return _u
 }
 
@@ -1837,6 +1883,12 @@ func (_u *UsageLogUpdateOne) sqlSave(ctx context.Context) (_node *UsageLog, err 
 	}
 	if _u.mutation.PromptCachedTokensCleared() {
 		_spec.ClearField(usagelog.FieldPromptCachedTokens, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.PromptCachedTokensReported(); ok {
+		_spec.SetField(usagelog.FieldPromptCachedTokensReported, field.TypeBool, value)
+	}
+	if _u.mutation.PromptCachedTokensReportedCleared() {
+		_spec.ClearField(usagelog.FieldPromptCachedTokensReported, field.TypeBool)
 	}
 	if value, ok := _u.mutation.PromptWriteCachedTokens(); ok {
 		_spec.SetField(usagelog.FieldPromptWriteCachedTokens, field.TypeInt64, value)

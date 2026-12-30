@@ -103,3 +103,49 @@ func TestBackupUsageKeepsIdenticalBillsAcrossBatchesAndLateSettlement(t *testing
 	require.Equal(t, backupBatchSize+1, db.UsageLog.Query().CountX(ctx))
 	require.Equal(t, 0.5, *db.UsageLog.GetX(ctx, original.ID).TotalCost)
 }
+
+func TestBackupUsagePreservesPromptCachedTokensReportedTriState(t *testing.T) {
+	source, svc, ctx := setupBackupTest(t)
+	ch := createBackupTestChannel(t, source, ctx, "tri-state-ch", channel.TypeOpenai)
+	project := createBackupTestProject(t, source, ctx, "tri-state-project", "fixture")
+	key := createBackupTestAPIKey(t, source, ctx, source.User.Query().FirstX(ctx), project, "fixture", "tri-state-key")
+	req, base := createBackupTestUsage(t, source, ctx, project, ch, key)
+
+	// Row 1: nil (historical unknown)
+	// Row 2: explicit false
+	falseLog := source.UsageLog.Create().
+		SetRequestID(req.ID).SetProjectID(project.ID).SetAPIKeyID(key.ID).SetChannelID(ch.ID).
+		SetCreatedAt(base.CreatedAt.Add(time.Second)).SetModelID("gpt-4o").SetSource(usagelog.SourceAPI).SetFormat("openai/chat_completions").
+		SetPromptTokens(1000).SetCompletionTokens(50).SetTotalTokens(1050).
+		SetPromptCachedTokens(0).SetPromptCachedTokensReported(false).
+		SaveX(ctx)
+	// Row 3: explicit true
+	trueLog := source.UsageLog.Create().
+		SetRequestID(req.ID).SetProjectID(project.ID).SetAPIKeyID(key.ID).SetChannelID(ch.ID).
+		SetCreatedAt(base.CreatedAt.Add(2 * time.Second)).SetModelID("gpt-4o").SetSource(usagelog.SourceAPI).SetFormat("openai/chat_completions").
+		SetPromptTokens(2000).SetCompletionTokens(50).SetTotalTokens(2050).
+		SetPromptCachedTokens(0).SetPromptCachedTokensReported(true).
+		SaveX(ctx)
+	_ = falseLog
+	_ = trueLog
+
+	data, err := svc.Backup(ctx, BackupOptions{IncludeChannels: true, IncludeProjects: true, IncludeAPIKeys: true, IncludeUsageStats: true, IncludeRequestLogs: true})
+	require.NoError(t, err)
+	require.NoError(t, source.Close())
+
+	target, restore, targetCtx := setupBackupTest(t)
+	defer target.Close()
+	opts := RestoreOptions{
+		IncludeChannels: true, IncludeProjects: true, IncludeAPIKeys: true, IncludeUsageStats: true, IncludeRequestLogs: true,
+		ChannelConflictStrategy: ConflictStrategySkip, ProjectConflictStrategy: ConflictStrategySkip, APIKeyConflictStrategy: ConflictStrategySkip,
+	}
+	require.NoError(t, restore.Restore(targetCtx, bytes.NewReader(data), opts))
+
+	logs := target.UsageLog.Query().Order(usagelog.ByCreatedAt()).AllX(targetCtx)
+	require.Len(t, logs, 3)
+	require.Nil(t, logs[0].PromptCachedTokensReported)
+	require.NotNil(t, logs[1].PromptCachedTokensReported)
+	require.False(t, *logs[1].PromptCachedTokensReported)
+	require.NotNil(t, logs[2].PromptCachedTokensReported)
+	require.True(t, *logs[2].PromptCachedTokensReported)
+}

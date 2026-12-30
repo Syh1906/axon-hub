@@ -592,6 +592,9 @@ func transformImageGenerationResponse(httpResp *httpclient.Response) (*llm.Respo
 				ReasoningTokens: lo.FromPtr(imgResp.Usage.OutputTokensDetails.ReasoningTokens),
 			}
 		}
+		resp.Usage.CachedTokensReported = imgResp.Usage.InputTokensDetails != nil &&
+			imgResp.Usage.InputTokensDetails.CachedTokens != nil &&
+			*imgResp.Usage.InputTokensDetails.CachedTokens >= 0
 	}
 
 	// Convert each image to ImageData

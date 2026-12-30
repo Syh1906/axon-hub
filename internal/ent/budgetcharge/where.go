@@ -114,6 +114,11 @@ func Actual(v int64) predicate.BudgetCharge {
 	return predicate.BudgetCharge(sql.FieldEQ(FieldActual, v))
 }
 
+// UsageCachedTokensReported applies equality check predicate on the "usage_cached_tokens_reported" field. It's identical to UsageCachedTokensReportedEQ.
+func UsageCachedTokensReported(v bool) predicate.BudgetCharge {
+	return predicate.BudgetCharge(sql.FieldEQ(FieldUsageCachedTokensReported, v))
+}
+
 // UsageLogID applies equality check predicate on the "usage_log_id" field. It's identical to UsageLogIDEQ.
 func UsageLogID(v int) predicate.BudgetCharge {
 	return predicate.BudgetCharge(sql.FieldEQ(FieldUsageLogID, v))
@@ -632,6 +637,26 @@ func UsageIsNil() predicate.BudgetCharge {
 // UsageNotNil applies the NotNil predicate on the "usage" field.
 func UsageNotNil() predicate.BudgetCharge {
 	return predicate.BudgetCharge(sql.FieldNotNull(FieldUsage))
+}
+
+// UsageCachedTokensReportedEQ applies the EQ predicate on the "usage_cached_tokens_reported" field.
+func UsageCachedTokensReportedEQ(v bool) predicate.BudgetCharge {
+	return predicate.BudgetCharge(sql.FieldEQ(FieldUsageCachedTokensReported, v))
+}
+
+// UsageCachedTokensReportedNEQ applies the NEQ predicate on the "usage_cached_tokens_reported" field.
+func UsageCachedTokensReportedNEQ(v bool) predicate.BudgetCharge {
+	return predicate.BudgetCharge(sql.FieldNEQ(FieldUsageCachedTokensReported, v))
+}
+
+// UsageCachedTokensReportedIsNil applies the IsNil predicate on the "usage_cached_tokens_reported" field.
+func UsageCachedTokensReportedIsNil() predicate.BudgetCharge {
+	return predicate.BudgetCharge(sql.FieldIsNull(FieldUsageCachedTokensReported))
+}
+
+// UsageCachedTokensReportedNotNil applies the NotNil predicate on the "usage_cached_tokens_reported" field.
+func UsageCachedTokensReportedNotNil() predicate.BudgetCharge {
+	return predicate.BudgetCharge(sql.FieldNotNull(FieldUsageCachedTokensReported))
 }
 
 // AsyncTaskIsNil applies the IsNil predicate on the "async_task" field.

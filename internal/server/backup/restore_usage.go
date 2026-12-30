@@ -160,6 +160,7 @@ func (svc *BackupService) restoreUsageLogs(
 			SetTotalTokens(usageData.TotalTokens).
 			SetPromptAudioTokens(usageData.PromptAudioTokens).
 			SetPromptCachedTokens(usageData.PromptCachedTokens).
+			SetNillablePromptCachedTokensReported(usageData.PromptCachedTokensReported).
 			SetPromptWriteCachedTokens(usageData.PromptWriteCachedTokens).
 			SetPromptWriteCachedTokens5m(usageData.PromptWriteCachedTokens5m).
 			SetPromptWriteCachedTokens1h(usageData.PromptWriteCachedTokens1h).

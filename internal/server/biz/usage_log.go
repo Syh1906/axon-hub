@@ -185,6 +185,23 @@ func (s *UsageLogService) saveUsageLog(ctx context.Context, params CreateUsageLo
 		mut.SetCompletionTokens(params.Usage.CompletionTokens)
 		mut.SetTotalTokens(params.Usage.TotalTokens)
 	}
+	explicitCacheRead := providerUsage != nil && (providerUsage.CachedTokensReported ||
+		(providerUsage.PromptTokensDetails != nil && providerUsage.PromptTokensDetails.CachedTokens > 0))
+	if providerUsage != nil {
+		switch {
+		case explicitCacheRead:
+			mut.SetPromptCachedTokensReported(true)
+			var cached int64
+			if providerUsage.PromptTokensDetails != nil {
+				cached = providerUsage.PromptTokensDetails.CachedTokens
+			}
+			// Always pair explicit cache-read updates (including explicit 0 with nil details)
+			// with PromptCachedTokens so late refreshes stay consistent.
+			mut.SetPromptCachedTokens(cached)
+		case existing == nil || existing.PromptCachedTokensReported == nil:
+			mut.SetPromptCachedTokensReported(false)
+		}
+	}
 
 	if params.APIKeyID != nil {
 		mut.SetAPIKeyID(*params.APIKeyID)
@@ -210,7 +227,11 @@ func (s *UsageLogService) saveUsageLog(ctx context.Context, params CreateUsageLo
 			}
 		}
 		mut.SetPromptAudioTokens(params.Usage.PromptTokensDetails.AudioTokens)
-		mut.SetPromptCachedTokens(params.Usage.PromptTokensDetails.CachedTokens)
+		// Preserve earlier cache-read count when a late refresh omits cache-read evidence;
+		// explicitCacheRead already wrote PromptCachedTokens above.
+		if existing == nil && !explicitCacheRead {
+			mut.SetPromptCachedTokens(params.Usage.PromptTokensDetails.CachedTokens)
+		}
 		mut.SetPromptWriteCachedTokens(params.Usage.PromptTokensDetails.WriteCachedTokens)
 		mut.SetPromptWriteCachedTokens5m(params.Usage.PromptTokensDetails.WriteCached5MinTokens)
 		mut.SetPromptWriteCachedTokens1h(params.Usage.PromptTokensDetails.WriteCached1HourTokens)

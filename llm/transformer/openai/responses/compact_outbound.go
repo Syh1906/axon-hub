@@ -128,6 +128,9 @@ func (t *OutboundTransformer) transformCompactResponse(
 	}
 	if compactResp.Usage != nil {
 		llmResp.Usage = compactResp.Usage.ToUsage()
+		if llmResp.Usage != nil {
+			llmResp.Usage.CachedTokensReported = DetectCachedTokensReported(httpResp.Body, "usage")
+		}
 	}
 
 	return llmResp, nil

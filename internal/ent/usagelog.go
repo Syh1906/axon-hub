@@ -58,6 +58,8 @@ type UsageLog struct {
 	PromptAudioTokens int64 `json:"prompt_audio_tokens,omitempty"`
 	// Number of cached tokens in the prompt
 	PromptCachedTokens int64 `json:"prompt_cached_tokens,omitempty"`
+	// Whether upstream explicitly reported prompt cached read tokens (distinguishes reported 0 from omitted cache details)
+	PromptCachedTokensReported *bool `json:"prompt_cached_tokens_reported,omitempty"`
 	// Number of total write cache tokens, if 5m or 1h ttl variant is present, the field is the sum of 5m and 1h
 	PromptWriteCachedTokens int64 `json:"prompt_write_cached_tokens,omitempty"`
 	// Number of token write cache with 5m ttl
@@ -159,7 +161,7 @@ func (*UsageLog) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case usagelog.FieldCostSnapshot, usagelog.FieldBilledItems, usagelog.FieldCostItems:
 			values[i] = new([]byte)
-		case usagelog.FieldStatisticsStandardReady, usagelog.FieldBillingEstimated:
+		case usagelog.FieldPromptCachedTokensReported, usagelog.FieldStatisticsStandardReady, usagelog.FieldBillingEstimated:
 			values[i] = new(sql.NullBool)
 		case usagelog.FieldStatisticsStandardCost, usagelog.FieldBilledCost, usagelog.FieldTotalCost:
 			values[i] = new(sql.NullFloat64)
@@ -303,6 +305,13 @@ func (_m *UsageLog) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field prompt_cached_tokens", values[i])
 			} else if value.Valid {
 				_m.PromptCachedTokens = value.Int64
+			}
+		case usagelog.FieldPromptCachedTokensReported:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field prompt_cached_tokens_reported", values[i])
+			} else if value.Valid {
+				_m.PromptCachedTokensReported = new(bool)
+				*_m.PromptCachedTokensReported = value.Bool
 			}
 		case usagelog.FieldPromptWriteCachedTokens:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -550,6 +559,11 @@ func (_m *UsageLog) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("prompt_cached_tokens=")
 	builder.WriteString(fmt.Sprintf("%v", _m.PromptCachedTokens))
+	builder.WriteString(", ")
+	if v := _m.PromptCachedTokensReported; v != nil {
+		builder.WriteString("prompt_cached_tokens_reported=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
 	builder.WriteString(", ")
 	builder.WriteString("prompt_write_cached_tokens=")
 	builder.WriteString(fmt.Sprintf("%v", _m.PromptWriteCachedTokens))

@@ -38,6 +38,7 @@ schema:
   - cost.graphql
   - usage_cost.graphql
   - analytics.graphql
+  - channel_model_cache_retention.graphql
   - consumption.graphql
   - key_channel_rate.graphql
   - api_key_group.graphql
@@ -267,6 +268,9 @@ models:
   Any:
     model:
       - github.com/99designs/gqlgen/graphql.Any
+  Int64:
+    model:
+      - github.com/99designs/gqlgen/graphql.Int64
   Decimal:
     model:
       - github.com/looplj/axonhub/internal/objects.Decimal

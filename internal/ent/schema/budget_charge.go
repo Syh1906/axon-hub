@@ -31,6 +31,8 @@ func (BudgetCharge) Fields() []ent.Field {
 		field.Bool("fixed_eligible").Default(false).Immutable(),
 		field.Int64("actual").Optional().Nillable(),
 		field.JSON("usage", &llm.Usage{}).Optional(),
+		// Preserves llm.Usage.CachedTokensReported (json:"-") across recovery replays.
+		field.Bool("usage_cached_tokens_reported").Optional().Nillable(),
 		field.JSON("async_task", &objects.BudgetAsyncTask{}).Optional(),
 		field.JSON("cost_snapshot", &objects.RequestCostSnapshot{}).Optional(),
 		field.Int("usage_log_id").Optional().Nillable(),

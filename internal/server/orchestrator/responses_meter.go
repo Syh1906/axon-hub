@@ -255,27 +255,35 @@ func sub2APICachedUsage(raw gjson.Result, u *llm.Usage) *llm.Usage {
 	if !raw.Get("total_tokens").Exists() {
 		u.TotalTokens = u.PromptTokens + u.CompletionTokens
 	}
-	cacheCount := func(nested, flat []string) int64 {
+	cacheCount := func(nested, flat []string) (int64, bool) {
 		for _, key := range nested {
 			v := raw.Get(key)
 			if v.Exists() {
-				return max(v.Int(), 0)
+				_, ok := parseCacheTokenCount(v)
+				return max(v.Int(), 0), ok
 			}
 		}
+		reported := false
 		for _, key := range flat {
-			if n := raw.Get(key).Int(); n > 0 {
-				return n
+			v := raw.Get(key)
+			_, ok := parseCacheTokenCount(v)
+			if ok {
+				reported = true
+			}
+			if n := v.Int(); n > 0 {
+				return n, ok
 			}
 		}
-		return 0
+		return 0, reported
 	}
-	read := cacheCount([]string{"input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens"}, []string{"cache_read_input_tokens", "cache_read_tokens", "cached_tokens", "prompt_cache_hit_tokens"})
-	write := cacheCount([]string{"input_tokens_details.cache_write_tokens", "prompt_tokens_details.cache_write_tokens", "input_tokens_details.cache_creation_tokens", "prompt_tokens_details.cache_creation_tokens"}, []string{"cache_write_tokens", "cache_creation_input_tokens", "cache_write_input_tokens", "cache_creation_tokens"})
+	read, readReported := cacheCount([]string{"input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens"}, []string{"cache_read_input_tokens", "cache_read_tokens", "cached_tokens", "prompt_cache_hit_tokens"})
+	write, _ := cacheCount([]string{"input_tokens_details.cache_write_tokens", "prompt_tokens_details.cache_write_tokens", "input_tokens_details.cache_creation_tokens", "prompt_tokens_details.cache_creation_tokens"}, []string{"cache_write_tokens", "cache_creation_input_tokens", "cache_write_input_tokens", "cache_creation_tokens"})
 	if u.PromptTokensDetails == nil {
 		u.PromptTokensDetails = &llm.PromptTokensDetails{}
 	}
 	u.PromptTokensDetails.CachedTokens = read
 	u.PromptTokensDetails.WriteCachedTokens = write
+	u.CachedTokensReported = readReported
 	return u
 }
 

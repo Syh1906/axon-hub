@@ -277,6 +277,7 @@ func transformImageGenerationResponse(httpResp *httpclient.Response) (*llm.Respo
 	// Convert usage information
 	if geminiResp.UsageMetadata != nil {
 		resp.Usage = convertToLLMUsage(geminiResp.UsageMetadata)
+		resp.Usage.CachedTokensReported = DetectCachedTokensReported(httpResp.Body, "usageMetadata")
 	}
 
 	// Build ImageResponse from candidates

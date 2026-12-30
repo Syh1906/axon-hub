@@ -295,7 +295,12 @@ func (t *OutboundTransformer) TransformResponse(
 	}
 
 	// Convert to unified llm.Response
-	return oaiResp.ToLLMResponse(), nil
+	llmResp := oaiResp.ToLLMResponse()
+	if llmResp != nil && llmResp.Usage != nil {
+		llmResp.Usage.CachedTokensReported = DetectCachedTokensReported(httpResp.Body, "usage")
+	}
+
+	return llmResp, nil
 }
 
 // unmarshalResponse isolates malformed upstream service_tier metadata from the

@@ -398,6 +398,9 @@ func (t *OutboundTransformer) TransformResponse(
 
 	// Convert to ChatCompletionResponse
 	chatResp := convertToLlmResponse(&anthropicResp, t.config.Type)
+	if chatResp != nil && chatResp.Usage != nil {
+		chatResp.Usage.CachedTokensReported = DetectCachedTokensReported(httpResp.Body, "usage")
+	}
 
 	return chatResp, nil
 }

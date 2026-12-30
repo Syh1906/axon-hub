@@ -151,6 +151,20 @@ func (_c *BudgetChargeCreate) SetUsage(v *llm.Usage) *BudgetChargeCreate {
 	return _c
 }
 
+// SetUsageCachedTokensReported sets the "usage_cached_tokens_reported" field.
+func (_c *BudgetChargeCreate) SetUsageCachedTokensReported(v bool) *BudgetChargeCreate {
+	_c.mutation.SetUsageCachedTokensReported(v)
+	return _c
+}
+
+// SetNillableUsageCachedTokensReported sets the "usage_cached_tokens_reported" field if the given value is not nil.
+func (_c *BudgetChargeCreate) SetNillableUsageCachedTokensReported(v *bool) *BudgetChargeCreate {
+	if v != nil {
+		_c.SetUsageCachedTokensReported(*v)
+	}
+	return _c
+}
+
 // SetAsyncTask sets the "async_task" field.
 func (_c *BudgetChargeCreate) SetAsyncTask(v *objects.BudgetAsyncTask) *BudgetChargeCreate {
 	_c.mutation.SetAsyncTask(v)
@@ -451,6 +465,10 @@ func (_c *BudgetChargeCreate) createSpec() (*BudgetCharge, *sqlgraph.CreateSpec)
 		_spec.SetField(budgetcharge.FieldUsage, field.TypeJSON, value)
 		_node.Usage = value
 	}
+	if value, ok := _c.mutation.UsageCachedTokensReported(); ok {
+		_spec.SetField(budgetcharge.FieldUsageCachedTokensReported, field.TypeBool, value)
+		_node.UsageCachedTokensReported = &value
+	}
 	if value, ok := _c.mutation.AsyncTask(); ok {
 		_spec.SetField(budgetcharge.FieldAsyncTask, field.TypeJSON, value)
 		_node.AsyncTask = value
@@ -598,6 +616,24 @@ func (u *BudgetChargeUpsert) UpdateUsage() *BudgetChargeUpsert {
 // ClearUsage clears the value of the "usage" field.
 func (u *BudgetChargeUpsert) ClearUsage() *BudgetChargeUpsert {
 	u.SetNull(budgetcharge.FieldUsage)
+	return u
+}
+
+// SetUsageCachedTokensReported sets the "usage_cached_tokens_reported" field.
+func (u *BudgetChargeUpsert) SetUsageCachedTokensReported(v bool) *BudgetChargeUpsert {
+	u.Set(budgetcharge.FieldUsageCachedTokensReported, v)
+	return u
+}
+
+// UpdateUsageCachedTokensReported sets the "usage_cached_tokens_reported" field to the value that was provided on create.
+func (u *BudgetChargeUpsert) UpdateUsageCachedTokensReported() *BudgetChargeUpsert {
+	u.SetExcluded(budgetcharge.FieldUsageCachedTokensReported)
+	return u
+}
+
+// ClearUsageCachedTokensReported clears the value of the "usage_cached_tokens_reported" field.
+func (u *BudgetChargeUpsert) ClearUsageCachedTokensReported() *BudgetChargeUpsert {
+	u.SetNull(budgetcharge.FieldUsageCachedTokensReported)
 	return u
 }
 
@@ -895,6 +931,27 @@ func (u *BudgetChargeUpsertOne) UpdateUsage() *BudgetChargeUpsertOne {
 func (u *BudgetChargeUpsertOne) ClearUsage() *BudgetChargeUpsertOne {
 	return u.Update(func(s *BudgetChargeUpsert) {
 		s.ClearUsage()
+	})
+}
+
+// SetUsageCachedTokensReported sets the "usage_cached_tokens_reported" field.
+func (u *BudgetChargeUpsertOne) SetUsageCachedTokensReported(v bool) *BudgetChargeUpsertOne {
+	return u.Update(func(s *BudgetChargeUpsert) {
+		s.SetUsageCachedTokensReported(v)
+	})
+}
+
+// UpdateUsageCachedTokensReported sets the "usage_cached_tokens_reported" field to the value that was provided on create.
+func (u *BudgetChargeUpsertOne) UpdateUsageCachedTokensReported() *BudgetChargeUpsertOne {
+	return u.Update(func(s *BudgetChargeUpsert) {
+		s.UpdateUsageCachedTokensReported()
+	})
+}
+
+// ClearUsageCachedTokensReported clears the value of the "usage_cached_tokens_reported" field.
+func (u *BudgetChargeUpsertOne) ClearUsageCachedTokensReported() *BudgetChargeUpsertOne {
+	return u.Update(func(s *BudgetChargeUpsert) {
+		s.ClearUsageCachedTokensReported()
 	})
 }
 
@@ -1384,6 +1441,27 @@ func (u *BudgetChargeUpsertBulk) UpdateUsage() *BudgetChargeUpsertBulk {
 func (u *BudgetChargeUpsertBulk) ClearUsage() *BudgetChargeUpsertBulk {
 	return u.Update(func(s *BudgetChargeUpsert) {
 		s.ClearUsage()
+	})
+}
+
+// SetUsageCachedTokensReported sets the "usage_cached_tokens_reported" field.
+func (u *BudgetChargeUpsertBulk) SetUsageCachedTokensReported(v bool) *BudgetChargeUpsertBulk {
+	return u.Update(func(s *BudgetChargeUpsert) {
+		s.SetUsageCachedTokensReported(v)
+	})
+}
+
+// UpdateUsageCachedTokensReported sets the "usage_cached_tokens_reported" field to the value that was provided on create.
+func (u *BudgetChargeUpsertBulk) UpdateUsageCachedTokensReported() *BudgetChargeUpsertBulk {
+	return u.Update(func(s *BudgetChargeUpsert) {
+		s.UpdateUsageCachedTokensReported()
+	})
+}
+
+// ClearUsageCachedTokensReported clears the value of the "usage_cached_tokens_reported" field.
+func (u *BudgetChargeUpsertBulk) ClearUsageCachedTokensReported() *BudgetChargeUpsertBulk {
+	return u.Update(func(s *BudgetChargeUpsert) {
+		s.ClearUsageCachedTokensReported()
 	})
 }
 

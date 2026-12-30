@@ -49,6 +49,7 @@ func AggregateStreamChunks(
 type GeminiAggregation struct {
 	seen                     bool
 	usage                    *UsageMetadata
+	cachedTokensReported     bool
 	responseID, modelVersion string
 	candidateAggs            map[int64]*candidateAggregator
 }
@@ -120,6 +121,7 @@ func (a *GeminiAggregation) Add(ctx context.Context, chunk *httpclient.StreamEve
 	// Extract usage information if present
 	if geminiResp.UsageMetadata != nil {
 		a.usage = geminiResp.UsageMetadata
+		a.cachedTokensReported = DetectCachedTokensReported(chunk.Data, "usageMetadata")
 	}
 
 	a.seen = true
@@ -133,7 +135,11 @@ func (a *GeminiAggregation) Result() ([]byte, llm.ResponseMeta, error) {
 		return data, llm.ResponseMeta{}, err
 	}
 
-	return buildGeminiResponse(a.candidateAggs, a.responseID, a.modelVersion, a.usage)
+	data, meta, err := buildGeminiResponse(a.candidateAggs, a.responseID, a.modelVersion, a.usage)
+	if err == nil && meta.Usage != nil {
+		meta.Usage.CachedTokensReported = a.cachedTokensReported
+	}
+	return data, meta, err
 }
 
 // buildGeminiResponse builds a Gemini format response from aggregated data.

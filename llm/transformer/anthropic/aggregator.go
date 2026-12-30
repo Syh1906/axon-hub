@@ -30,6 +30,8 @@ type messageAggregation struct {
 	messageStart                   *StreamEvent
 	contentBlocks                  []MessageContentBlock
 	usage                          *Usage
+	cacheReadExplicitReported      bool
+	cachedAliasReported            bool
 	stopReason, stopSequence       *string
 	messageDeltaUsage, streamError bool
 	usageEvidence                  llm.AccountingEvidence
@@ -74,6 +76,7 @@ func (a *messageAggregation) Add(ctx context.Context, chunk *httpclient.StreamEv
 			a.messageStart = &event
 			if event.Message.Usage != nil {
 				a.usage = event.Message.Usage
+				a.cacheReadExplicitReported, a.cachedAliasReported = detectCachedTokensEvidence(chunk.Data, "message.usage")
 			}
 		}
 	case "content_block_start":
@@ -177,28 +180,18 @@ func (a *messageAggregation) Add(ctx context.Context, chunk *httpclient.StreamEv
 
 		if event.Usage != nil {
 			a.messageDeltaUsage = true
+			explicitRead, cachedAlias := detectCachedTokensEvidence(chunk.Data, "usage")
+			if explicitRead {
+				a.cacheReadExplicitReported = true
+			}
+			if cachedAlias {
+				a.cachedAliasReported = true
+			}
 			if a.usage == nil {
-				a.usage = event.Usage
+				copied := *event.Usage
+				a.usage = &copied
 			} else {
-				// Merge usage information from message_delta with message_start
-				// Keep input tokens from message_start, update output tokens from message_delta
-				a.usage.OutputTokens = event.Usage.OutputTokens
-				if event.Usage.InputTokens > 0 {
-					a.usage.InputTokens = event.Usage.InputTokens
-				}
-
-				if event.Usage.CachedTokens > 0 {
-					a.usage.CachedTokens = event.Usage.CachedTokens
-					a.usage.InputTokens -= event.Usage.CacheReadInputTokens
-				}
-
-				if event.Usage.CacheCreationInputTokens > 0 {
-					a.usage.CacheCreationInputTokens = event.Usage.CacheCreationInputTokens
-				}
-
-				if event.Usage.CacheReadInputTokens > 0 {
-					a.usage.CacheReadInputTokens = event.Usage.CacheReadInputTokens
-				}
+				mergeStreamUsage(a.usage, event.Usage, explicitRead, cachedAlias)
 			}
 		}
 	case "content_block_stop":
@@ -287,9 +280,15 @@ func (a *messageAggregation) Result() ([]byte, llm.ResponseMeta, error) {
 
 	// Convert and return usage if available
 	if a.usage != nil {
+		copied := *a.usage
+		llmUsage := convertToLlmUsage(&copied, a.platformType)
+		if llmUsage != nil {
+			llmUsage.CachedTokensReported = a.cacheReadExplicitReported ||
+				(a.cachedAliasReported && a.usage.CacheCreationInputTokens == 0)
+		}
 		return data, llm.ResponseMeta{
 			ID:                 message.ID,
-			Usage:              convertToLlmUsage(a.usage, a.platformType),
+			Usage:              llmUsage,
 			Completed:          a.messageStart != nil && a.stopReason != nil && *a.stopReason != "",
 			AccountingEvidence: a.usageEvidence,
 		}, nil

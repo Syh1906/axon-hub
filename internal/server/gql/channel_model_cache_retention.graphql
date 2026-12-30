@@ -1,0 +1,112 @@
+"""64-bit signed integer scalar for high-volume token counters that can exceed 32-bit GraphQL Int."""
+scalar Int64
+
+"""Filter options for channelModelCacheRetentionStats."""
+input ChannelModelCacheRetentionFilter {
+  """Inclusive window start timestamp (RFC3339). Must be paired with endTime; omit both for the default last 72h (minute-aligned)."""
+  startTime: Time
+  """Exclusive window end timestamp (RFC3339). Maximum window span is 30 days. Pass back page 1's windowStart/windowEnd when paging."""
+  endTime: Time
+  """Optional project ID. Service accounts are locked to their own project (mismatched IDs return FORBIDDEN); system admins omitting projectID and X-Project-ID aggregate across all projects."""
+  projectID: ID
+  """Filter by channel IDs (non-existent IDs return an empty set rather than an error)."""
+  channelIDs: [ID!]
+  """Filter by channel tags (OR match across provided tags; trimmed)."""
+  channelTags: [String!]
+  """Filter by normalized public website hostnames from channel.website_url (OR match, e.g. 'api.example.com'; never falls back to base_url)."""
+  websiteHosts: [String!]
+  """Filter by actual executed model IDs."""
+  modelIDs: [String!]
+  """Maximum number of rows to return per page (default 200, max 1000)."""
+  limit: Int = 200
+  """Zero-based pagination offset (default 0)."""
+  offset: Int = 0
+}
+
+"""Sampling thresholds applied when computing session-continuation cache retention metrics."""
+type ChannelModelCacheRetentionRule {
+  """Minimum prompt token count required on both turns of a continuation pair."""
+  minPromptTokens: Int!
+  """Minimum idle gap in seconds for a high-hit turn to count toward validSampleCount."""
+  minIdleSeconds: Int!
+  """Maximum idle gap in seconds accepted for continuation pairing."""
+  maxGapSeconds: Int!
+  """Minimum cache hit ratio (0..1, e.g. 0.5 = 50%) for active/valid hit buckets."""
+  minHitRate: Float!
+  """Minimum validSampleCount required before emitting estimatedTtlSeconds."""
+  minValidSamples: Int!
+}
+
+"""Aggregated cache hit rate and observed continuation retention stats for one (channel x executed model) group."""
+type ChannelModelCacheRetentionStat {
+  """Channel GUID."""
+  channelID: ID!
+  """Channel name from channels table or execution snapshot; null if unavailable on hard-deleted channels."""
+  channelName: String
+  """Channel type string; null when channel metadata is absent (hard-deleted)."""
+  channelType: String
+  """Channel status string; null when channel metadata is absent (hard-deleted)."""
+  channelStatus: String
+  """True if the channel is soft-deleted or hard-deleted."""
+  channelDeleted: Boolean!
+  """Channel tags (empty list if unavailable)."""
+  channelTags: [String!]!
+  """Normalized lowercase public hostname extracted solely from channel.website_url; never falls back to base_url."""
+  websiteHost: String
+  """Actual executed model ID."""
+  modelID: String!
+
+  """Total valid usage log count attributed to this channel x model in [windowStart, windowEnd)."""
+  requestCount: Int!
+  """Sum of prompt_tokens across valid usage logs in the window."""
+  totalInputTokens: Int64!
+  """Sum of prompt_cached_tokens across valid usage logs in the window."""
+  totalCachedTokens: Int64!
+  """Weighted cache hit ratio in [0..1] (totalCachedTokens / totalInputTokens); null when totalInputTokens == 0."""
+  avgCacheHitRate: Float
+
+  """Mutually exclusive continuation sample counts (excluding known credential/endpoint changes)."""
+  validSampleCount: Int!
+  activeHitCount: Int!
+  partialHitCount: Int!
+  invalidationSampleCount: Int!
+  unknownMissCount: Int!
+
+  """Mean observed idle gap in seconds across validSampleCount; null when no valid samples exist."""
+  avgHitGapSeconds: Float
+  """P90 observed idle gap in seconds across validSampleCount; null when no valid samples exist."""
+  p90HitGapSeconds: Float
+  """Maximum observed idle gap in seconds across validSampleCount; null when no valid samples exist."""
+  maxHitGapSeconds: Float
+  """Reference heuristic TTL estimate in seconds when sampleSufficient is true; null otherwise."""
+  estimatedTtlSeconds: Int
+  """True when validSampleCount >= rule.minValidSamples."""
+  sampleSufficient: Boolean!
+}
+
+"""Paginated response for channelModelCacheRetentionStats, sorted by requestCount DESC, channelID ASC, modelID ASC."""
+type ChannelModelCacheRetentionResult {
+  """Effective inclusive window start."""
+  windowStart: Time!
+  """Effective exclusive window end."""
+  windowEnd: Time!
+  """Earliest raw request/usage data boundary available (retention cutoff, latest archive, or earliest raw row)."""
+  rawDataAvailableFrom: Time
+  """True when raw request/usage details before rawDataAvailableFrom may have been pruned or archived inside the window."""
+  partialRawCoverage: Boolean!
+  """Total matching groups across all pages."""
+  totalCount: Int!
+  """True when additional groups remain beyond offset + len(items)."""
+  hasMore: Boolean!
+  """Sampling rule thresholds used for this result."""
+  rule: ChannelModelCacheRetentionRule!
+  """Current page of channel x model statistics."""
+  items: [ChannelModelCacheRetentionStat!]!
+}
+
+extend type Query {
+  """Read-only per-(channel x executed model) full-window cache hit rate and session-continuation cache retention metrics. Requires read_requests + read_channels."""
+  channelModelCacheRetentionStats(
+    filter: ChannelModelCacheRetentionFilter
+  ): ChannelModelCacheRetentionResult!
+}

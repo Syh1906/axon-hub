@@ -139,7 +139,12 @@ func (t *OutboundTransformer) TransformResponse(ctx context.Context, httpResp *h
 			return nil, clineResponseError(http.StatusBadGateway, "Cline request failed")
 		}
 
-		return wrapped.Data.ToOpenAIResponse().ToLLMResponse(), nil
+		llmResp := wrapped.Data.ToOpenAIResponse().ToLLMResponse()
+		if llmResp != nil && llmResp.Usage != nil {
+			llmResp.Usage.CachedTokensReported = openai.DetectCachedTokensReported(httpResp.Body, "data.usage")
+		}
+
+		return llmResp, nil
 	}
 
 	var resp Response
@@ -147,7 +152,12 @@ func (t *OutboundTransformer) TransformResponse(ctx context.Context, httpResp *h
 		return nil, fmt.Errorf("failed to unmarshal chat completion response: %w", err)
 	}
 
-	return resp.ToOpenAIResponse().ToLLMResponse(), nil
+	llmResp := resp.ToOpenAIResponse().ToLLMResponse()
+	if llmResp != nil && llmResp.Usage != nil {
+		llmResp.Usage.CachedTokensReported = openai.DetectCachedTokensReported(httpResp.Body, "usage")
+	}
+
+	return llmResp, nil
 }
 
 // TransformStream transforms a stream of HTTP events to a stream of llm.Response.

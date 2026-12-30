@@ -599,6 +599,50 @@ type ComplexityRoot struct {
 		Frequency func(childComplexity int) int
 	}
 
+	ChannelModelCacheRetentionResult struct {
+		HasMore              func(childComplexity int) int
+		Items                func(childComplexity int) int
+		PartialRawCoverage   func(childComplexity int) int
+		RawDataAvailableFrom func(childComplexity int) int
+		Rule                 func(childComplexity int) int
+		TotalCount           func(childComplexity int) int
+		WindowEnd            func(childComplexity int) int
+		WindowStart          func(childComplexity int) int
+	}
+
+	ChannelModelCacheRetentionRule struct {
+		MaxGapSeconds   func(childComplexity int) int
+		MinHitRate      func(childComplexity int) int
+		MinIdleSeconds  func(childComplexity int) int
+		MinPromptTokens func(childComplexity int) int
+		MinValidSamples func(childComplexity int) int
+	}
+
+	ChannelModelCacheRetentionStat struct {
+		ActiveHitCount          func(childComplexity int) int
+		AvgCacheHitRate         func(childComplexity int) int
+		AvgHitGapSeconds        func(childComplexity int) int
+		ChannelDeleted          func(childComplexity int) int
+		ChannelID               func(childComplexity int) int
+		ChannelName             func(childComplexity int) int
+		ChannelStatus           func(childComplexity int) int
+		ChannelTags             func(childComplexity int) int
+		ChannelType             func(childComplexity int) int
+		EstimatedTtlSeconds     func(childComplexity int) int
+		InvalidationSampleCount func(childComplexity int) int
+		MaxHitGapSeconds        func(childComplexity int) int
+		ModelID                 func(childComplexity int) int
+		P90HitGapSeconds        func(childComplexity int) int
+		PartialHitCount         func(childComplexity int) int
+		RequestCount            func(childComplexity int) int
+		SampleSufficient        func(childComplexity int) int
+		TotalCachedTokens       func(childComplexity int) int
+		TotalInputTokens        func(childComplexity int) int
+		UnknownMissCount        func(childComplexity int) int
+		ValidSampleCount        func(childComplexity int) int
+		WebsiteHost             func(childComplexity int) int
+	}
+
 	ChannelModelContext struct {
 		DefaultContextWindow func(childComplexity int) int
 		MaxContextWindow     func(childComplexity int) int
@@ -2467,6 +2511,7 @@ type ComplexityRoot struct {
 		AutoBackupSettings              func(childComplexity int) int
 		BrandSettings                   func(childComplexity int) int
 		CatalogSettings                 func(childComplexity int) int
+		ChannelModelCacheRetentionStats func(childComplexity int, filter *biz.ChannelModelCacheRetentionFilter) int
 		ChannelOverrideTemplates        func(childComplexity int, after *entgql.Cursor[int], first *int, before *entgql.Cursor[int], last *int, orderBy *ent.ChannelOverrideTemplateOrder, where *ent.ChannelOverrideTemplateWhereInput) int
 		ChannelPerformanceStats         func(childComplexity int) int
 		ChannelProbeData                func(childComplexity int, input biz.GetChannelProbeDataInput) int
@@ -4224,6 +4269,7 @@ type QueryResolver interface {
 	AnalyticsAPIKeyStats(ctx context.Context, filter *AnalyticsFilter) ([]*AnalyticsAPIKeyStat, error)
 	AnalyticsChannelTags(ctx context.Context) ([]string, error)
 	AnalyticsModelStats(ctx context.Context, filter *AnalyticsModelFilter) ([]*AnalyticsModelStat, error)
+	ChannelModelCacheRetentionStats(ctx context.Context, filter *biz.ChannelModelCacheRetentionFilter) (*biz.ChannelModelCacheRetentionResult, error)
 	ConsumptionRankedPage(ctx context.Context, input biz.ConsumptionFilter, projectUsage bool, offset int, revision *string, sort *string, descending bool, providerMatches []string, asOf *time.Time) (*biz.ConsumptionRankedPage, error)
 	ConsumptionSlices(ctx context.Context, input biz.ConsumptionFilter, after *time.Time, known []*biz.ConsumptionSliceRevision, pendingDates []*time.Time, asOf *time.Time, verify bool) (*biz.ConsumptionSlicePage, error)
 	UsageSlices(ctx context.Context, input biz.ConsumptionFilter, after *time.Time, known []*biz.ConsumptionSliceRevision, pendingDates []*time.Time, asOf *time.Time, verify bool) (*biz.ConsumptionSlicePage, error)
@@ -6399,6 +6445,219 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.ChannelModelAutoSyncSetting.Frequency(childComplexity), true
+
+	case "ChannelModelCacheRetentionResult.hasMore":
+		if e.complexity.ChannelModelCacheRetentionResult.HasMore == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionResult.HasMore(childComplexity), true
+	case "ChannelModelCacheRetentionResult.items":
+		if e.complexity.ChannelModelCacheRetentionResult.Items == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionResult.Items(childComplexity), true
+	case "ChannelModelCacheRetentionResult.partialRawCoverage":
+		if e.complexity.ChannelModelCacheRetentionResult.PartialRawCoverage == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionResult.PartialRawCoverage(childComplexity), true
+	case "ChannelModelCacheRetentionResult.rawDataAvailableFrom":
+		if e.complexity.ChannelModelCacheRetentionResult.RawDataAvailableFrom == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionResult.RawDataAvailableFrom(childComplexity), true
+	case "ChannelModelCacheRetentionResult.rule":
+		if e.complexity.ChannelModelCacheRetentionResult.Rule == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionResult.Rule(childComplexity), true
+	case "ChannelModelCacheRetentionResult.totalCount":
+		if e.complexity.ChannelModelCacheRetentionResult.TotalCount == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionResult.TotalCount(childComplexity), true
+	case "ChannelModelCacheRetentionResult.windowEnd":
+		if e.complexity.ChannelModelCacheRetentionResult.WindowEnd == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionResult.WindowEnd(childComplexity), true
+	case "ChannelModelCacheRetentionResult.windowStart":
+		if e.complexity.ChannelModelCacheRetentionResult.WindowStart == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionResult.WindowStart(childComplexity), true
+
+	case "ChannelModelCacheRetentionRule.maxGapSeconds":
+		if e.complexity.ChannelModelCacheRetentionRule.MaxGapSeconds == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionRule.MaxGapSeconds(childComplexity), true
+	case "ChannelModelCacheRetentionRule.minHitRate":
+		if e.complexity.ChannelModelCacheRetentionRule.MinHitRate == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionRule.MinHitRate(childComplexity), true
+	case "ChannelModelCacheRetentionRule.minIdleSeconds":
+		if e.complexity.ChannelModelCacheRetentionRule.MinIdleSeconds == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionRule.MinIdleSeconds(childComplexity), true
+	case "ChannelModelCacheRetentionRule.minPromptTokens":
+		if e.complexity.ChannelModelCacheRetentionRule.MinPromptTokens == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionRule.MinPromptTokens(childComplexity), true
+	case "ChannelModelCacheRetentionRule.minValidSamples":
+		if e.complexity.ChannelModelCacheRetentionRule.MinValidSamples == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionRule.MinValidSamples(childComplexity), true
+
+	case "ChannelModelCacheRetentionStat.activeHitCount":
+		if e.complexity.ChannelModelCacheRetentionStat.ActiveHitCount == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.ActiveHitCount(childComplexity), true
+	case "ChannelModelCacheRetentionStat.avgCacheHitRate":
+		if e.complexity.ChannelModelCacheRetentionStat.AvgCacheHitRate == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.AvgCacheHitRate(childComplexity), true
+	case "ChannelModelCacheRetentionStat.avgHitGapSeconds":
+		if e.complexity.ChannelModelCacheRetentionStat.AvgHitGapSeconds == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.AvgHitGapSeconds(childComplexity), true
+	case "ChannelModelCacheRetentionStat.channelDeleted":
+		if e.complexity.ChannelModelCacheRetentionStat.ChannelDeleted == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.ChannelDeleted(childComplexity), true
+	case "ChannelModelCacheRetentionStat.channelID":
+		if e.complexity.ChannelModelCacheRetentionStat.ChannelID == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.ChannelID(childComplexity), true
+	case "ChannelModelCacheRetentionStat.channelName":
+		if e.complexity.ChannelModelCacheRetentionStat.ChannelName == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.ChannelName(childComplexity), true
+	case "ChannelModelCacheRetentionStat.channelStatus":
+		if e.complexity.ChannelModelCacheRetentionStat.ChannelStatus == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.ChannelStatus(childComplexity), true
+	case "ChannelModelCacheRetentionStat.channelTags":
+		if e.complexity.ChannelModelCacheRetentionStat.ChannelTags == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.ChannelTags(childComplexity), true
+	case "ChannelModelCacheRetentionStat.channelType":
+		if e.complexity.ChannelModelCacheRetentionStat.ChannelType == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.ChannelType(childComplexity), true
+	case "ChannelModelCacheRetentionStat.estimatedTtlSeconds":
+		if e.complexity.ChannelModelCacheRetentionStat.EstimatedTtlSeconds == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.EstimatedTtlSeconds(childComplexity), true
+	case "ChannelModelCacheRetentionStat.invalidationSampleCount":
+		if e.complexity.ChannelModelCacheRetentionStat.InvalidationSampleCount == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.InvalidationSampleCount(childComplexity), true
+	case "ChannelModelCacheRetentionStat.maxHitGapSeconds":
+		if e.complexity.ChannelModelCacheRetentionStat.MaxHitGapSeconds == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.MaxHitGapSeconds(childComplexity), true
+	case "ChannelModelCacheRetentionStat.modelID":
+		if e.complexity.ChannelModelCacheRetentionStat.ModelID == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.ModelID(childComplexity), true
+	case "ChannelModelCacheRetentionStat.p90HitGapSeconds":
+		if e.complexity.ChannelModelCacheRetentionStat.P90HitGapSeconds == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.P90HitGapSeconds(childComplexity), true
+	case "ChannelModelCacheRetentionStat.partialHitCount":
+		if e.complexity.ChannelModelCacheRetentionStat.PartialHitCount == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.PartialHitCount(childComplexity), true
+	case "ChannelModelCacheRetentionStat.requestCount":
+		if e.complexity.ChannelModelCacheRetentionStat.RequestCount == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.RequestCount(childComplexity), true
+	case "ChannelModelCacheRetentionStat.sampleSufficient":
+		if e.complexity.ChannelModelCacheRetentionStat.SampleSufficient == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.SampleSufficient(childComplexity), true
+	case "ChannelModelCacheRetentionStat.totalCachedTokens":
+		if e.complexity.ChannelModelCacheRetentionStat.TotalCachedTokens == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.TotalCachedTokens(childComplexity), true
+	case "ChannelModelCacheRetentionStat.totalInputTokens":
+		if e.complexity.ChannelModelCacheRetentionStat.TotalInputTokens == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.TotalInputTokens(childComplexity), true
+	case "ChannelModelCacheRetentionStat.unknownMissCount":
+		if e.complexity.ChannelModelCacheRetentionStat.UnknownMissCount == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.UnknownMissCount(childComplexity), true
+	case "ChannelModelCacheRetentionStat.validSampleCount":
+		if e.complexity.ChannelModelCacheRetentionStat.ValidSampleCount == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.ValidSampleCount(childComplexity), true
+	case "ChannelModelCacheRetentionStat.websiteHost":
+		if e.complexity.ChannelModelCacheRetentionStat.WebsiteHost == nil {
+			break
+		}
+
+		return e.complexity.ChannelModelCacheRetentionStat.WebsiteHost(childComplexity), true
 
 	case "ChannelModelContext.defaultContextWindow":
 		if e.complexity.ChannelModelContext.DefaultContextWindow == nil {
@@ -15063,6 +15322,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Query.CatalogSettings(childComplexity), true
+	case "Query.channelModelCacheRetentionStats":
+		if e.complexity.Query.ChannelModelCacheRetentionStats == nil {
+			break
+		}
+
+		args, err := ec.field_Query_channelModelCacheRetentionStats_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.complexity.Query.ChannelModelCacheRetentionStats(childComplexity, args["filter"].(*biz.ChannelModelCacheRetentionFilter)), true
 	case "Query.channelOverrideTemplates":
 		if e.complexity.Query.ChannelOverrideTemplates == nil {
 			break
@@ -21348,6 +21618,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputChannelEndpointInput,
 		ec.unmarshalInputChannelKeySettingsInput,
 		ec.unmarshalInputChannelModelAssociationInput,
+		ec.unmarshalInputChannelModelCacheRetentionFilter,
 		ec.unmarshalInputChannelModelContextInput,
 		ec.unmarshalInputChannelModelPriceOrder,
 		ec.unmarshalInputChannelModelPriceVersionOrder,
@@ -21678,7 +21949,7 @@ func (ec *executionContext) introspectType(name string) (*introspection.Type, er
 	return introspection.WrapTypeFromDef(ec.Schema(), ec.Schema().Types[name]), nil
 }
 
-//go:embed "reply_rules.graphql" "request_reasoning_evidence.graphql" "request_stream_timing.graphql" "protocol_routes.graphql" "maintenance.graphql" "axonhub.graphql" "ent.graphql" "dashboard.graphql" "dashboard_cost.graphql" "scopes.graphql" "me.graphql" "system.graphql" "filter.graphql" "model.graphql" "backup.graphql" "channel_probe.graphql" "channel_health_gate.graphql" "channel_websocket.graphql" "channel_routing.graphql" "channel_upstream.graphql" "channel_usage.graphql" "channel_accounts.graphql" "request_routing.graphql" "request_diagnostics.graphql" "request_control.graphql" "request_speed.graphql" "request_usage.graphql" "managed_group_usage.graphql" "prompt.graphql" "prompt_protection_rule.graphql" "service_tier.graphql" "cost_pricing_evidence.graphql" "price.graphql" "cost.graphql" "usage_cost.graphql" "analytics.graphql" "consumption.graphql" "key_channel_rate.graphql" "api_key_group.graphql" "key_management.graphql" "budget_types.graphql" "budget.graphql" "plugin.graphql"
+//go:embed "reply_rules.graphql" "request_reasoning_evidence.graphql" "request_stream_timing.graphql" "protocol_routes.graphql" "maintenance.graphql" "axonhub.graphql" "ent.graphql" "dashboard.graphql" "dashboard_cost.graphql" "scopes.graphql" "me.graphql" "system.graphql" "filter.graphql" "model.graphql" "backup.graphql" "channel_probe.graphql" "channel_health_gate.graphql" "channel_websocket.graphql" "channel_routing.graphql" "channel_upstream.graphql" "channel_usage.graphql" "channel_accounts.graphql" "request_routing.graphql" "request_diagnostics.graphql" "request_control.graphql" "request_speed.graphql" "request_usage.graphql" "managed_group_usage.graphql" "prompt.graphql" "prompt_protection_rule.graphql" "service_tier.graphql" "cost_pricing_evidence.graphql" "price.graphql" "cost.graphql" "usage_cost.graphql" "analytics.graphql" "channel_model_cache_retention.graphql" "consumption.graphql" "key_channel_rate.graphql" "api_key_group.graphql" "key_management.graphql" "budget_types.graphql" "budget.graphql" "plugin.graphql"
 var sourcesFS embed.FS
 
 func sourceData(filename string) string {
@@ -21726,6 +21997,7 @@ var sources = []*ast.Source{
 	{Name: "cost.graphql", Input: sourceData("cost.graphql"), BuiltIn: false},
 	{Name: "usage_cost.graphql", Input: sourceData("usage_cost.graphql"), BuiltIn: false},
 	{Name: "analytics.graphql", Input: sourceData("analytics.graphql"), BuiltIn: false},
+	{Name: "channel_model_cache_retention.graphql", Input: sourceData("channel_model_cache_retention.graphql"), BuiltIn: false},
 	{Name: "consumption.graphql", Input: sourceData("consumption.graphql"), BuiltIn: false},
 	{Name: "key_channel_rate.graphql", Input: sourceData("key_channel_rate.graphql"), BuiltIn: false},
 	{Name: "api_key_group.graphql", Input: sourceData("api_key_group.graphql"), BuiltIn: false},
@@ -24868,6 +25140,17 @@ func (ec *executionContext) field_Query_apiKeys_args(ctx context.Context, rawArg
 		return nil, err
 	}
 	args["where"] = arg5
+	return args, nil
+}
+
+func (ec *executionContext) field_Query_channelModelCacheRetentionStats_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOChannelModelCacheRetentionFilter2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐChannelModelCacheRetentionFilter)
+	if err != nil {
+		return nil, err
+	}
+	args["filter"] = arg0
 	return args, nil
 }
 
@@ -37472,6 +37755,1079 @@ func (ec *executionContext) fieldContext_ChannelModelAutoSyncSetting_frequency(_
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type AutoSyncFrequency does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionResult_windowStart(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionResult) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionResult_windowStart,
+		func(ctx context.Context) (any, error) {
+			return obj.WindowStart, nil
+		},
+		nil,
+		ec.marshalNTime2timeᚐTime,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionResult_windowStart(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionResult",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Time does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionResult_windowEnd(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionResult) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionResult_windowEnd,
+		func(ctx context.Context) (any, error) {
+			return obj.WindowEnd, nil
+		},
+		nil,
+		ec.marshalNTime2timeᚐTime,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionResult_windowEnd(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionResult",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Time does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionResult_rawDataAvailableFrom(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionResult) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionResult_rawDataAvailableFrom,
+		func(ctx context.Context) (any, error) {
+			return obj.RawDataAvailableFrom, nil
+		},
+		nil,
+		ec.marshalOTime2ᚖtimeᚐTime,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionResult_rawDataAvailableFrom(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionResult",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Time does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionResult_partialRawCoverage(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionResult) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionResult_partialRawCoverage,
+		func(ctx context.Context) (any, error) {
+			return obj.PartialRawCoverage, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionResult_partialRawCoverage(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionResult",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionResult_totalCount(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionResult) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionResult_totalCount,
+		func(ctx context.Context) (any, error) {
+			return obj.TotalCount, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionResult_totalCount(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionResult",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionResult_hasMore(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionResult) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionResult_hasMore,
+		func(ctx context.Context) (any, error) {
+			return obj.HasMore, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionResult_hasMore(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionResult",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionResult_rule(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionResult) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionResult_rule,
+		func(ctx context.Context) (any, error) {
+			return obj.Rule, nil
+		},
+		nil,
+		ec.marshalNChannelModelCacheRetentionRule2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐChannelModelCacheRetentionRule,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionResult_rule(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionResult",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "minPromptTokens":
+				return ec.fieldContext_ChannelModelCacheRetentionRule_minPromptTokens(ctx, field)
+			case "minIdleSeconds":
+				return ec.fieldContext_ChannelModelCacheRetentionRule_minIdleSeconds(ctx, field)
+			case "maxGapSeconds":
+				return ec.fieldContext_ChannelModelCacheRetentionRule_maxGapSeconds(ctx, field)
+			case "minHitRate":
+				return ec.fieldContext_ChannelModelCacheRetentionRule_minHitRate(ctx, field)
+			case "minValidSamples":
+				return ec.fieldContext_ChannelModelCacheRetentionRule_minValidSamples(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type ChannelModelCacheRetentionRule", field.Name)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionResult_items(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionResult) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionResult_items,
+		func(ctx context.Context) (any, error) {
+			return obj.Items, nil
+		},
+		nil,
+		ec.marshalNChannelModelCacheRetentionStat2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐChannelModelCacheRetentionStatᚄ,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionResult_items(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionResult",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "channelID":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_channelID(ctx, field)
+			case "channelName":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_channelName(ctx, field)
+			case "channelType":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_channelType(ctx, field)
+			case "channelStatus":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_channelStatus(ctx, field)
+			case "channelDeleted":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_channelDeleted(ctx, field)
+			case "channelTags":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_channelTags(ctx, field)
+			case "websiteHost":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_websiteHost(ctx, field)
+			case "modelID":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_modelID(ctx, field)
+			case "requestCount":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_requestCount(ctx, field)
+			case "totalInputTokens":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_totalInputTokens(ctx, field)
+			case "totalCachedTokens":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_totalCachedTokens(ctx, field)
+			case "avgCacheHitRate":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_avgCacheHitRate(ctx, field)
+			case "validSampleCount":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_validSampleCount(ctx, field)
+			case "activeHitCount":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_activeHitCount(ctx, field)
+			case "partialHitCount":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_partialHitCount(ctx, field)
+			case "invalidationSampleCount":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_invalidationSampleCount(ctx, field)
+			case "unknownMissCount":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_unknownMissCount(ctx, field)
+			case "avgHitGapSeconds":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_avgHitGapSeconds(ctx, field)
+			case "p90HitGapSeconds":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_p90HitGapSeconds(ctx, field)
+			case "maxHitGapSeconds":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_maxHitGapSeconds(ctx, field)
+			case "estimatedTtlSeconds":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_estimatedTtlSeconds(ctx, field)
+			case "sampleSufficient":
+				return ec.fieldContext_ChannelModelCacheRetentionStat_sampleSufficient(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type ChannelModelCacheRetentionStat", field.Name)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionRule_minPromptTokens(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionRule) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionRule_minPromptTokens,
+		func(ctx context.Context) (any, error) {
+			return obj.MinPromptTokens, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionRule_minPromptTokens(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionRule",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionRule_minIdleSeconds(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionRule) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionRule_minIdleSeconds,
+		func(ctx context.Context) (any, error) {
+			return obj.MinIdleSeconds, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionRule_minIdleSeconds(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionRule",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionRule_maxGapSeconds(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionRule) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionRule_maxGapSeconds,
+		func(ctx context.Context) (any, error) {
+			return obj.MaxGapSeconds, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionRule_maxGapSeconds(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionRule",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionRule_minHitRate(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionRule) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionRule_minHitRate,
+		func(ctx context.Context) (any, error) {
+			return obj.MinHitRate, nil
+		},
+		nil,
+		ec.marshalNFloat2float64,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionRule_minHitRate(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionRule",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionRule_minValidSamples(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionRule) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionRule_minValidSamples,
+		func(ctx context.Context) (any, error) {
+			return obj.MinValidSamples, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionRule_minValidSamples(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionRule",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_channelID(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_channelID,
+		func(ctx context.Context) (any, error) {
+			return obj.ChannelID, nil
+		},
+		nil,
+		ec.marshalNID2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐGUID,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_channelID(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type ID does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_channelName(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_channelName,
+		func(ctx context.Context) (any, error) {
+			return obj.ChannelName, nil
+		},
+		nil,
+		ec.marshalOString2ᚖstring,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_channelName(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_channelType(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_channelType,
+		func(ctx context.Context) (any, error) {
+			return obj.ChannelType, nil
+		},
+		nil,
+		ec.marshalOString2ᚖstring,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_channelType(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_channelStatus(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_channelStatus,
+		func(ctx context.Context) (any, error) {
+			return obj.ChannelStatus, nil
+		},
+		nil,
+		ec.marshalOString2ᚖstring,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_channelStatus(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_channelDeleted(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_channelDeleted,
+		func(ctx context.Context) (any, error) {
+			return obj.ChannelDeleted, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_channelDeleted(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_channelTags(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_channelTags,
+		func(ctx context.Context) (any, error) {
+			return obj.ChannelTags, nil
+		},
+		nil,
+		ec.marshalNString2ᚕstringᚄ,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_channelTags(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_websiteHost(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_websiteHost,
+		func(ctx context.Context) (any, error) {
+			return obj.WebsiteHost, nil
+		},
+		nil,
+		ec.marshalOString2ᚖstring,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_websiteHost(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_modelID(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_modelID,
+		func(ctx context.Context) (any, error) {
+			return obj.ModelID, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_modelID(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_requestCount(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_requestCount,
+		func(ctx context.Context) (any, error) {
+			return obj.RequestCount, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_requestCount(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_totalInputTokens(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_totalInputTokens,
+		func(ctx context.Context) (any, error) {
+			return obj.TotalInputTokens, nil
+		},
+		nil,
+		ec.marshalNInt642int64,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_totalInputTokens(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int64 does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_totalCachedTokens(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_totalCachedTokens,
+		func(ctx context.Context) (any, error) {
+			return obj.TotalCachedTokens, nil
+		},
+		nil,
+		ec.marshalNInt642int64,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_totalCachedTokens(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int64 does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_avgCacheHitRate(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_avgCacheHitRate,
+		func(ctx context.Context) (any, error) {
+			return obj.AvgCacheHitRate, nil
+		},
+		nil,
+		ec.marshalOFloat2ᚖfloat64,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_avgCacheHitRate(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_validSampleCount(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_validSampleCount,
+		func(ctx context.Context) (any, error) {
+			return obj.ValidSampleCount, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_validSampleCount(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_activeHitCount(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_activeHitCount,
+		func(ctx context.Context) (any, error) {
+			return obj.ActiveHitCount, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_activeHitCount(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_partialHitCount(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_partialHitCount,
+		func(ctx context.Context) (any, error) {
+			return obj.PartialHitCount, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_partialHitCount(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_invalidationSampleCount(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_invalidationSampleCount,
+		func(ctx context.Context) (any, error) {
+			return obj.InvalidationSampleCount, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_invalidationSampleCount(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_unknownMissCount(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_unknownMissCount,
+		func(ctx context.Context) (any, error) {
+			return obj.UnknownMissCount, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_unknownMissCount(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_avgHitGapSeconds(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_avgHitGapSeconds,
+		func(ctx context.Context) (any, error) {
+			return obj.AvgHitGapSeconds, nil
+		},
+		nil,
+		ec.marshalOFloat2ᚖfloat64,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_avgHitGapSeconds(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_p90HitGapSeconds(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_p90HitGapSeconds,
+		func(ctx context.Context) (any, error) {
+			return obj.P90HitGapSeconds, nil
+		},
+		nil,
+		ec.marshalOFloat2ᚖfloat64,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_p90HitGapSeconds(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_maxHitGapSeconds(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_maxHitGapSeconds,
+		func(ctx context.Context) (any, error) {
+			return obj.MaxHitGapSeconds, nil
+		},
+		nil,
+		ec.marshalOFloat2ᚖfloat64,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_maxHitGapSeconds(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_estimatedTtlSeconds(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_estimatedTtlSeconds,
+		func(ctx context.Context) (any, error) {
+			return obj.EstimatedTtlSeconds, nil
+		},
+		nil,
+		ec.marshalOInt2ᚖint,
+		true,
+		false,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_estimatedTtlSeconds(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat_sampleSufficient(ctx context.Context, field graphql.CollectedField, obj *biz.ChannelModelCacheRetentionStat) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelModelCacheRetentionStat_sampleSufficient,
+		func(ctx context.Context) (any, error) {
+			return obj.SampleSufficient, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelModelCacheRetentionStat_sampleSufficient(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelModelCacheRetentionStat",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
 		},
 	}
 	return fc, nil
@@ -86051,6 +87407,65 @@ func (ec *executionContext) fieldContext_Query_analyticsModelStats(ctx context.C
 	return fc, nil
 }
 
+func (ec *executionContext) _Query_channelModelCacheRetentionStats(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Query_channelModelCacheRetentionStats,
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.resolvers.Query().ChannelModelCacheRetentionStats(ctx, fc.Args["filter"].(*biz.ChannelModelCacheRetentionFilter))
+		},
+		nil,
+		ec.marshalNChannelModelCacheRetentionResult2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐChannelModelCacheRetentionResult,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Query_channelModelCacheRetentionStats(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Query",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "windowStart":
+				return ec.fieldContext_ChannelModelCacheRetentionResult_windowStart(ctx, field)
+			case "windowEnd":
+				return ec.fieldContext_ChannelModelCacheRetentionResult_windowEnd(ctx, field)
+			case "rawDataAvailableFrom":
+				return ec.fieldContext_ChannelModelCacheRetentionResult_rawDataAvailableFrom(ctx, field)
+			case "partialRawCoverage":
+				return ec.fieldContext_ChannelModelCacheRetentionResult_partialRawCoverage(ctx, field)
+			case "totalCount":
+				return ec.fieldContext_ChannelModelCacheRetentionResult_totalCount(ctx, field)
+			case "hasMore":
+				return ec.fieldContext_ChannelModelCacheRetentionResult_hasMore(ctx, field)
+			case "rule":
+				return ec.fieldContext_ChannelModelCacheRetentionResult_rule(ctx, field)
+			case "items":
+				return ec.fieldContext_ChannelModelCacheRetentionResult_items(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type ChannelModelCacheRetentionResult", field.Name)
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Query_channelModelCacheRetentionStats_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Query_consumptionRankedPage(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -118687,6 +120102,96 @@ func (ec *executionContext) unmarshalInputChannelModelAssociationInput(ctx conte
 				return it, err
 			}
 			it.ModelID = data
+		}
+	}
+
+	return it, nil
+}
+
+func (ec *executionContext) unmarshalInputChannelModelCacheRetentionFilter(ctx context.Context, obj any) (biz.ChannelModelCacheRetentionFilter, error) {
+	var it biz.ChannelModelCacheRetentionFilter
+	asMap := map[string]any{}
+	for k, v := range obj.(map[string]any) {
+		asMap[k] = v
+	}
+
+	if _, present := asMap["limit"]; !present {
+		asMap["limit"] = 200
+	}
+	if _, present := asMap["offset"]; !present {
+		asMap["offset"] = 0
+	}
+
+	fieldsInOrder := [...]string{"startTime", "endTime", "projectID", "channelIDs", "channelTags", "websiteHosts", "modelIDs", "limit", "offset"}
+	for _, k := range fieldsInOrder {
+		v, ok := asMap[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "startTime":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("startTime"))
+			data, err := ec.unmarshalOTime2ᚖtimeᚐTime(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.StartTime = data
+		case "endTime":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("endTime"))
+			data, err := ec.unmarshalOTime2ᚖtimeᚐTime(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.EndTime = data
+		case "projectID":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("projectID"))
+			data, err := ec.unmarshalOID2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐGUID(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ProjectID = data
+		case "channelIDs":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("channelIDs"))
+			data, err := ec.unmarshalOID2ᚕgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐGUIDᚄ(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ChannelIDs = data
+		case "channelTags":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("channelTags"))
+			data, err := ec.unmarshalOString2ᚕstringᚄ(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ChannelTags = data
+		case "websiteHosts":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("websiteHosts"))
+			data, err := ec.unmarshalOString2ᚕstringᚄ(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.WebsiteHosts = data
+		case "modelIDs":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("modelIDs"))
+			data, err := ec.unmarshalOString2ᚕstringᚄ(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ModelIDs = data
+		case "limit":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("limit"))
+			data, err := ec.unmarshalOInt2ᚖint(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Limit = data
+		case "offset":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("offset"))
+			data, err := ec.unmarshalOInt2ᚖint(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Offset = data
 		}
 	}
 
@@ -151748,6 +153253,253 @@ func (ec *executionContext) _ChannelModelAutoSyncSetting(ctx context.Context, se
 	return out
 }
 
+var channelModelCacheRetentionResultImplementors = []string{"ChannelModelCacheRetentionResult"}
+
+func (ec *executionContext) _ChannelModelCacheRetentionResult(ctx context.Context, sel ast.SelectionSet, obj *biz.ChannelModelCacheRetentionResult) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, channelModelCacheRetentionResultImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("ChannelModelCacheRetentionResult")
+		case "windowStart":
+			out.Values[i] = ec._ChannelModelCacheRetentionResult_windowStart(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "windowEnd":
+			out.Values[i] = ec._ChannelModelCacheRetentionResult_windowEnd(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "rawDataAvailableFrom":
+			out.Values[i] = ec._ChannelModelCacheRetentionResult_rawDataAvailableFrom(ctx, field, obj)
+		case "partialRawCoverage":
+			out.Values[i] = ec._ChannelModelCacheRetentionResult_partialRawCoverage(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "totalCount":
+			out.Values[i] = ec._ChannelModelCacheRetentionResult_totalCount(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "hasMore":
+			out.Values[i] = ec._ChannelModelCacheRetentionResult_hasMore(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "rule":
+			out.Values[i] = ec._ChannelModelCacheRetentionResult_rule(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "items":
+			out.Values[i] = ec._ChannelModelCacheRetentionResult_items(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
+var channelModelCacheRetentionRuleImplementors = []string{"ChannelModelCacheRetentionRule"}
+
+func (ec *executionContext) _ChannelModelCacheRetentionRule(ctx context.Context, sel ast.SelectionSet, obj *biz.ChannelModelCacheRetentionRule) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, channelModelCacheRetentionRuleImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("ChannelModelCacheRetentionRule")
+		case "minPromptTokens":
+			out.Values[i] = ec._ChannelModelCacheRetentionRule_minPromptTokens(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "minIdleSeconds":
+			out.Values[i] = ec._ChannelModelCacheRetentionRule_minIdleSeconds(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "maxGapSeconds":
+			out.Values[i] = ec._ChannelModelCacheRetentionRule_maxGapSeconds(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "minHitRate":
+			out.Values[i] = ec._ChannelModelCacheRetentionRule_minHitRate(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "minValidSamples":
+			out.Values[i] = ec._ChannelModelCacheRetentionRule_minValidSamples(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
+var channelModelCacheRetentionStatImplementors = []string{"ChannelModelCacheRetentionStat"}
+
+func (ec *executionContext) _ChannelModelCacheRetentionStat(ctx context.Context, sel ast.SelectionSet, obj *biz.ChannelModelCacheRetentionStat) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, channelModelCacheRetentionStatImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("ChannelModelCacheRetentionStat")
+		case "channelID":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_channelID(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "channelName":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_channelName(ctx, field, obj)
+		case "channelType":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_channelType(ctx, field, obj)
+		case "channelStatus":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_channelStatus(ctx, field, obj)
+		case "channelDeleted":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_channelDeleted(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "channelTags":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_channelTags(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "websiteHost":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_websiteHost(ctx, field, obj)
+		case "modelID":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_modelID(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "requestCount":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_requestCount(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "totalInputTokens":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_totalInputTokens(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "totalCachedTokens":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_totalCachedTokens(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "avgCacheHitRate":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_avgCacheHitRate(ctx, field, obj)
+		case "validSampleCount":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_validSampleCount(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "activeHitCount":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_activeHitCount(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "partialHitCount":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_partialHitCount(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "invalidationSampleCount":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_invalidationSampleCount(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "unknownMissCount":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_unknownMissCount(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "avgHitGapSeconds":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_avgHitGapSeconds(ctx, field, obj)
+		case "p90HitGapSeconds":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_p90HitGapSeconds(ctx, field, obj)
+		case "maxHitGapSeconds":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_maxHitGapSeconds(ctx, field, obj)
+		case "estimatedTtlSeconds":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_estimatedTtlSeconds(ctx, field, obj)
+		case "sampleSufficient":
+			out.Values[i] = ec._ChannelModelCacheRetentionStat_sampleSufficient(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
 var channelModelContextImplementors = []string{"ChannelModelContext"}
 
 func (ec *executionContext) _ChannelModelContext(ctx context.Context, sel ast.SelectionSet, obj *objects.ChannelModelContext) graphql.Marshaler {
@@ -168492,6 +170244,28 @@ func (ec *executionContext) _Query(ctx context.Context, sel ast.SelectionSet) gr
 			}
 
 			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return rrm(innerCtx) })
+		case "channelModelCacheRetentionStats":
+			field := field
+
+			innerFunc := func(ctx context.Context, fs *graphql.FieldSet) (res graphql.Marshaler) {
+				defer func() {
+					if r := recover(); r != nil {
+						ec.Error(ctx, ec.Recover(ctx, r))
+					}
+				}()
+				res = ec._Query_channelModelCacheRetentionStats(ctx, field)
+				if res == graphql.Null {
+					atomic.AddUint32(&fs.Invalids, 1)
+				}
+				return res
+			}
+
+			rrm := func(ctx context.Context) graphql.Marshaler {
+				return ec.OperationContext.RootResolverMiddleware(ctx,
+					func(ctx context.Context) graphql.Marshaler { return innerFunc(ctx, out) })
+			}
+
+			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return rrm(innerCtx) })
 		case "consumptionRankedPage":
 			field := field
 
@@ -182050,6 +183824,84 @@ func (ec *executionContext) marshalNChannelModelAutoSyncSetting2githubᚗcomᚋl
 	return ec._ChannelModelAutoSyncSetting(ctx, sel, &v)
 }
 
+func (ec *executionContext) marshalNChannelModelCacheRetentionResult2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐChannelModelCacheRetentionResult(ctx context.Context, sel ast.SelectionSet, v biz.ChannelModelCacheRetentionResult) graphql.Marshaler {
+	return ec._ChannelModelCacheRetentionResult(ctx, sel, &v)
+}
+
+func (ec *executionContext) marshalNChannelModelCacheRetentionResult2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐChannelModelCacheRetentionResult(ctx context.Context, sel ast.SelectionSet, v *biz.ChannelModelCacheRetentionResult) graphql.Marshaler {
+	if v == nil {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
+		}
+		return graphql.Null
+	}
+	return ec._ChannelModelCacheRetentionResult(ctx, sel, v)
+}
+
+func (ec *executionContext) marshalNChannelModelCacheRetentionRule2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐChannelModelCacheRetentionRule(ctx context.Context, sel ast.SelectionSet, v *biz.ChannelModelCacheRetentionRule) graphql.Marshaler {
+	if v == nil {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
+		}
+		return graphql.Null
+	}
+	return ec._ChannelModelCacheRetentionRule(ctx, sel, v)
+}
+
+func (ec *executionContext) marshalNChannelModelCacheRetentionStat2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐChannelModelCacheRetentionStatᚄ(ctx context.Context, sel ast.SelectionSet, v []*biz.ChannelModelCacheRetentionStat) graphql.Marshaler {
+	ret := make(graphql.Array, len(v))
+	var wg sync.WaitGroup
+	isLen1 := len(v) == 1
+	if !isLen1 {
+		wg.Add(len(v))
+	}
+	for i := range v {
+		i := i
+		fc := &graphql.FieldContext{
+			Index:  &i,
+			Result: &v[i],
+		}
+		ctx := graphql.WithFieldContext(ctx, fc)
+		f := func(i int) {
+			defer func() {
+				if r := recover(); r != nil {
+					ec.Error(ctx, ec.Recover(ctx, r))
+					ret = nil
+				}
+			}()
+			if !isLen1 {
+				defer wg.Done()
+			}
+			ret[i] = ec.marshalNChannelModelCacheRetentionStat2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐChannelModelCacheRetentionStat(ctx, sel, v[i])
+		}
+		if isLen1 {
+			f(i)
+		} else {
+			go f(i)
+		}
+
+	}
+	wg.Wait()
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
+}
+
+func (ec *executionContext) marshalNChannelModelCacheRetentionStat2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐChannelModelCacheRetentionStat(ctx context.Context, sel ast.SelectionSet, v *biz.ChannelModelCacheRetentionStat) graphql.Marshaler {
+	if v == nil {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
+		}
+		return graphql.Null
+	}
+	return ec._ChannelModelCacheRetentionStat(ctx, sel, v)
+}
+
 func (ec *executionContext) marshalNChannelModelContext2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐChannelModelContext(ctx context.Context, sel ast.SelectionSet, v objects.ChannelModelContext) graphql.Marshaler {
 	return ec._ChannelModelContext(ctx, sel, &v)
 }
@@ -185414,6 +187266,22 @@ func (ec *executionContext) marshalNInt2ᚕintᚄ(ctx context.Context, sel ast.S
 	}
 
 	return ret
+}
+
+func (ec *executionContext) unmarshalNInt642int64(ctx context.Context, v any) (int64, error) {
+	res, err := graphql.UnmarshalInt64(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalNInt642int64(ctx context.Context, sel ast.SelectionSet, v int64) graphql.Marshaler {
+	_ = sel
+	res := graphql.MarshalInt64(v)
+	if res == graphql.Null {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
+		}
+	}
+	return res
 }
 
 func (ec *executionContext) unmarshalNJSONRawMessage2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐJSONRawMessage(ctx context.Context, v any) (objects.JSONRawMessage, error) {
@@ -192598,6 +194466,14 @@ func (ec *executionContext) unmarshalOChannelModelAssociationInput2ᚖgithubᚗc
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
+func (ec *executionContext) unmarshalOChannelModelCacheRetentionFilter2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐChannelModelCacheRetentionFilter(ctx context.Context, v any) (*biz.ChannelModelCacheRetentionFilter, error) {
+	if v == nil {
+		return nil, nil
+	}
+	res, err := ec.unmarshalInputChannelModelCacheRetentionFilter(ctx, v)
+	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
 func (ec *executionContext) marshalOChannelModelContext2ᚕgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐChannelModelContextᚄ(ctx context.Context, sel ast.SelectionSet, v []objects.ChannelModelContext) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
@@ -194585,6 +196461,42 @@ func (ec *executionContext) unmarshalOHealthGatePolicyInput2ᚖgithubᚗcomᚋlo
 	}
 	res, err := ec.unmarshalInputHealthGatePolicyInput(ctx, v)
 	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) unmarshalOID2ᚕgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐGUIDᚄ(ctx context.Context, v any) ([]objects.GUID, error) {
+	if v == nil {
+		return nil, nil
+	}
+	var vSlice []any
+	vSlice = graphql.CoerceList(v)
+	var err error
+	res := make([]objects.GUID, len(vSlice))
+	for i := range vSlice {
+		ctx := graphql.WithPathContext(ctx, graphql.NewPathWithIndex(i))
+		res[i], err = ec.unmarshalNID2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐGUID(ctx, vSlice[i])
+		if err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
+}
+
+func (ec *executionContext) marshalOID2ᚕgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐGUIDᚄ(ctx context.Context, sel ast.SelectionSet, v []objects.GUID) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	ret := make(graphql.Array, len(v))
+	for i := range v {
+		ret[i] = ec.marshalNID2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐGUID(ctx, sel, v[i])
+	}
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
 }
 
 func (ec *executionContext) unmarshalOID2ᚕᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐGUIDᚄ(ctx context.Context, v any) ([]*objects.GUID, error) {

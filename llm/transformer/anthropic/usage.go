@@ -1,6 +1,68 @@
 package anthropic
 
-import "github.com/looplj/axonhub/llm"
+import (
+	"github.com/tidwall/gjson"
+
+	"github.com/looplj/axonhub/llm"
+)
+
+func detectCachedTokensEvidence(raw []byte, usagePath string) (explicitRead, cachedAlias bool) {
+	u := gjson.GetBytes(raw, usagePath)
+	if !u.IsObject() {
+		return false, false
+	}
+	if v := u.Get("cache_read_input_tokens"); v.Type == gjson.Number && v.Num >= 0 {
+		explicitRead = true
+	}
+	if v := u.Get("cached_tokens"); v.Type == gjson.Number && v.Num >= 0 {
+		cachedAlias = true
+	}
+	return explicitRead, cachedAlias
+}
+
+// DetectCachedTokensReported reports whether the raw Anthropic usage JSON at
+// usagePath explicitly includes a non-negative cached read token count.
+// Moonshot's cached_tokens alias is recognized only when cache_creation_input_tokens
+// is absent or zero, matching convertToLlmUsage.
+func DetectCachedTokensReported(raw []byte, usagePath string) bool {
+	explicitRead, cachedAlias := detectCachedTokensEvidence(raw, usagePath)
+	if explicitRead {
+		return true
+	}
+	if cachedAlias {
+		creation := gjson.GetBytes(raw, usagePath+".cache_creation_input_tokens")
+		return creation.Type != gjson.Number || creation.Num == 0
+	}
+	return false
+}
+
+// mergeStreamUsage merges a message_delta usage update into an existing stream Usage.
+// When explicitRead or cachedAlias is true, the delta explicitly reported that field
+// (including an authoritative 0) and overwrites any earlier value.
+func mergeStreamUsage(dst, src *Usage, explicitRead, cachedAlias bool) {
+	dst.OutputTokens = src.OutputTokens
+	if src.InputTokens != 0 {
+		dst.InputTokens = src.InputTokens
+	}
+	if src.CacheCreationInputTokens > 0 {
+		dst.CacheCreationInputTokens = src.CacheCreationInputTokens
+	}
+	if explicitRead || src.CacheReadInputTokens > 0 {
+		dst.CacheReadInputTokens = src.CacheReadInputTokens
+		if explicitRead && !cachedAlias {
+			dst.CachedTokens = 0
+		}
+	}
+	if src.CacheCreation.Ephemeral5mInputTokens > 0 {
+		dst.CacheCreation.Ephemeral5mInputTokens = src.CacheCreation.Ephemeral5mInputTokens
+	}
+	if src.CacheCreation.Ephemeral1hInputTokens > 0 {
+		dst.CacheCreation.Ephemeral1hInputTokens = src.CacheCreation.Ephemeral1hInputTokens
+	}
+	if cachedAlias || src.CachedTokens > 0 {
+		dst.CachedTokens = src.CachedTokens
+	}
+}
 
 // Usage represents usage information in Anthropic format.
 // Total input tokens in a request is the summation of input_tokens, cache_creation_input_tokens, and cache_read_input_tokens.

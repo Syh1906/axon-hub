@@ -145,6 +145,11 @@ func PromptCachedTokens(v int64) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldPromptCachedTokens, v))
 }
 
+// PromptCachedTokensReported applies equality check predicate on the "prompt_cached_tokens_reported" field. It's identical to PromptCachedTokensReportedEQ.
+func PromptCachedTokensReported(v bool) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldPromptCachedTokensReported, v))
+}
+
 // PromptWriteCachedTokens applies equality check predicate on the "prompt_write_cached_tokens" field. It's identical to PromptWriteCachedTokensEQ.
 func PromptWriteCachedTokens(v int64) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldPromptWriteCachedTokens, v))
@@ -1033,6 +1038,26 @@ func PromptCachedTokensIsNil() predicate.UsageLog {
 // PromptCachedTokensNotNil applies the NotNil predicate on the "prompt_cached_tokens" field.
 func PromptCachedTokensNotNil() predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldNotNull(FieldPromptCachedTokens))
+}
+
+// PromptCachedTokensReportedEQ applies the EQ predicate on the "prompt_cached_tokens_reported" field.
+func PromptCachedTokensReportedEQ(v bool) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldPromptCachedTokensReported, v))
+}
+
+// PromptCachedTokensReportedNEQ applies the NEQ predicate on the "prompt_cached_tokens_reported" field.
+func PromptCachedTokensReportedNEQ(v bool) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNEQ(FieldPromptCachedTokensReported, v))
+}
+
+// PromptCachedTokensReportedIsNil applies the IsNil predicate on the "prompt_cached_tokens_reported" field.
+func PromptCachedTokensReportedIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldPromptCachedTokensReported))
+}
+
+// PromptCachedTokensReportedNotNil applies the NotNil predicate on the "prompt_cached_tokens_reported" field.
+func PromptCachedTokensReportedNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldPromptCachedTokensReported))
 }
 
 // PromptWriteCachedTokensEQ applies the EQ predicate on the "prompt_write_cached_tokens" field.

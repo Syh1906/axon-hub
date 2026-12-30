@@ -307,7 +307,12 @@ func (t *OutboundTransformer) TransformResponse(
 		return nil, fmt.Errorf("failed to unmarshal chat completion response: %w", err)
 	}
 
-	return chatResp.ToOpenAIResponse().ToLLMResponse(), nil
+	llmResp := chatResp.ToOpenAIResponse().ToLLMResponse()
+	if llmResp != nil && llmResp.Usage != nil {
+		llmResp.Usage.CachedTokensReported = openai.DetectCachedTokensReported(httpResp.Body, "usage")
+	}
+
+	return llmResp, nil
 }
 
 // transformImageGenerationResponse transforms the OpenRouter image-router
@@ -348,6 +353,10 @@ func (t *OutboundTransformer) transformImageGenerationResponse(httpResp *httpcli
 
 	if imageResp.Usage != nil {
 		resp.Usage = imageResp.Usage.ToLLMUsage()
+		if resp.Usage != nil {
+			v := gjson.GetBytes(httpResp.Body, "usage.prompt_tokens_details.cached_tokens")
+			resp.Usage.CachedTokensReported = v.Type == gjson.Number && v.Num >= 0
+		}
 	}
 
 	imageResponse := &llm.ImageResponse{

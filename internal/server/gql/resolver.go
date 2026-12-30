@@ -56,6 +56,7 @@ type Resolver struct {
 	videoWorker                    *video_storage.Worker
 	catalogService                 *biz.CatalogService
 	consumptionService             *biz.ConsumptionService
+	channelCacheRetentionService   *biz.ChannelCacheRetentionService
 	pluginManager                  *plugin.Manager
 }
 
@@ -93,6 +94,7 @@ func NewSchema(
 	catalogService *biz.CatalogService,
 	channelTestTimeout orchestrator.ChannelTestTimeout,
 	consumptionService *biz.ConsumptionService,
+	channelCacheRetentionService *biz.ChannelCacheRetentionService,
 	pluginManager *plugin.Manager,
 ) graphql.ExecutableSchema {
 	modelFetcher := biz.NewModelFetcher(httpClient, channelService)
@@ -100,6 +102,7 @@ func NewSchema(
 	return NewExecutableSchema(Config{
 		Resolvers: &Resolver{
 			consumptionService:             consumptionService,
+			channelCacheRetentionService:   channelCacheRetentionService,
 			client:                         client,
 			authService:                    authService,
 			apiKeyService:                  apiKeyService,

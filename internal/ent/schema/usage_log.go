@@ -68,6 +68,8 @@ func (UsageLog) Fields() []ent.Field {
 		field.Int64("prompt_image_cached_tokens").Optional().Nillable(),
 		field.Int64("prompt_audio_tokens").Default(0).Optional().Comment("Number of audio tokens in the prompt"),
 		field.Int64("prompt_cached_tokens").Default(0).Optional().Comment("Number of cached tokens in the prompt"),
+		field.Bool("prompt_cached_tokens_reported").Optional().Nillable().Annotations(entgql.Skip()).
+			Comment("Whether upstream explicitly reported prompt cached read tokens (distinguishes reported 0 from omitted cache details)"),
 		field.Int64("prompt_write_cached_tokens").Default(0).Optional().Comment("Number of total write cache tokens, if 5m or 1h ttl variant is present, the field is the sum of 5m and 1h"),
 		field.Int64("prompt_write_cached_tokens_5m").Default(0).Optional().Comment("Number of token write cache with 5m ttl"),
 		field.Int64("prompt_write_cached_tokens_1h").Default(0).Optional().Comment("Number of token write cache with 1h ttl"),

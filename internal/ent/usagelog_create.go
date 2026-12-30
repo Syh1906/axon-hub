@@ -262,6 +262,20 @@ func (_c *UsageLogCreate) SetNillablePromptCachedTokens(v *int64) *UsageLogCreat
 	return _c
 }
 
+// SetPromptCachedTokensReported sets the "prompt_cached_tokens_reported" field.
+func (_c *UsageLogCreate) SetPromptCachedTokensReported(v bool) *UsageLogCreate {
+	_c.mutation.SetPromptCachedTokensReported(v)
+	return _c
+}
+
+// SetNillablePromptCachedTokensReported sets the "prompt_cached_tokens_reported" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillablePromptCachedTokensReported(v *bool) *UsageLogCreate {
+	if v != nil {
+		_c.SetPromptCachedTokensReported(*v)
+	}
+	return _c
+}
+
 // SetPromptWriteCachedTokens sets the "prompt_write_cached_tokens" field.
 func (_c *UsageLogCreate) SetPromptWriteCachedTokens(v int64) *UsageLogCreate {
 	_c.mutation.SetPromptWriteCachedTokens(v)
@@ -801,6 +815,10 @@ func (_c *UsageLogCreate) createSpec() (*UsageLog, *sqlgraph.CreateSpec) {
 		_spec.SetField(usagelog.FieldPromptCachedTokens, field.TypeInt64, value)
 		_node.PromptCachedTokens = value
 	}
+	if value, ok := _c.mutation.PromptCachedTokensReported(); ok {
+		_spec.SetField(usagelog.FieldPromptCachedTokensReported, field.TypeBool, value)
+		_node.PromptCachedTokensReported = &value
+	}
 	if value, ok := _c.mutation.PromptWriteCachedTokens(); ok {
 		_spec.SetField(usagelog.FieldPromptWriteCachedTokens, field.TypeInt64, value)
 		_node.PromptWriteCachedTokens = value
@@ -1191,6 +1209,24 @@ func (u *UsageLogUpsert) AddPromptCachedTokens(v int64) *UsageLogUpsert {
 // ClearPromptCachedTokens clears the value of the "prompt_cached_tokens" field.
 func (u *UsageLogUpsert) ClearPromptCachedTokens() *UsageLogUpsert {
 	u.SetNull(usagelog.FieldPromptCachedTokens)
+	return u
+}
+
+// SetPromptCachedTokensReported sets the "prompt_cached_tokens_reported" field.
+func (u *UsageLogUpsert) SetPromptCachedTokensReported(v bool) *UsageLogUpsert {
+	u.Set(usagelog.FieldPromptCachedTokensReported, v)
+	return u
+}
+
+// UpdatePromptCachedTokensReported sets the "prompt_cached_tokens_reported" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdatePromptCachedTokensReported() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldPromptCachedTokensReported)
+	return u
+}
+
+// ClearPromptCachedTokensReported clears the value of the "prompt_cached_tokens_reported" field.
+func (u *UsageLogUpsert) ClearPromptCachedTokensReported() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldPromptCachedTokensReported)
 	return u
 }
 
@@ -1886,6 +1922,27 @@ func (u *UsageLogUpsertOne) UpdatePromptCachedTokens() *UsageLogUpsertOne {
 func (u *UsageLogUpsertOne) ClearPromptCachedTokens() *UsageLogUpsertOne {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearPromptCachedTokens()
+	})
+}
+
+// SetPromptCachedTokensReported sets the "prompt_cached_tokens_reported" field.
+func (u *UsageLogUpsertOne) SetPromptCachedTokensReported(v bool) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetPromptCachedTokensReported(v)
+	})
+}
+
+// UpdatePromptCachedTokensReported sets the "prompt_cached_tokens_reported" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdatePromptCachedTokensReported() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdatePromptCachedTokensReported()
+	})
+}
+
+// ClearPromptCachedTokensReported clears the value of the "prompt_cached_tokens_reported" field.
+func (u *UsageLogUpsertOne) ClearPromptCachedTokensReported() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearPromptCachedTokensReported()
 	})
 }
 
@@ -2810,6 +2867,27 @@ func (u *UsageLogUpsertBulk) UpdatePromptCachedTokens() *UsageLogUpsertBulk {
 func (u *UsageLogUpsertBulk) ClearPromptCachedTokens() *UsageLogUpsertBulk {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearPromptCachedTokens()
+	})
+}
+
+// SetPromptCachedTokensReported sets the "prompt_cached_tokens_reported" field.
+func (u *UsageLogUpsertBulk) SetPromptCachedTokensReported(v bool) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetPromptCachedTokensReported(v)
+	})
+}
+
+// UpdatePromptCachedTokensReported sets the "prompt_cached_tokens_reported" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdatePromptCachedTokensReported() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdatePromptCachedTokensReported()
+	})
+}
+
+// ClearPromptCachedTokensReported clears the value of the "prompt_cached_tokens_reported" field.
+func (u *UsageLogUpsertBulk) ClearPromptCachedTokensReported() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearPromptCachedTokensReported()
 	})
 }
 

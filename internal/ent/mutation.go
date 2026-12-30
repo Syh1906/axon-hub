@@ -7005,47 +7005,48 @@ func (m *BudgetChangeMutation) ResetEdge(name string) error {
 // BudgetChargeMutation represents an operation that mutates the BudgetCharge nodes in the graph.
 type BudgetChargeMutation struct {
 	config
-	op                      Op
-	typ                     string
-	id                      *int
-	created_at              *time.Time
-	updated_at              *time.Time
-	project_id              *int
-	addproject_id           *int
-	execution_id            *int
-	addexecution_id         *int
-	request_id              *int
-	addrequest_id           *int
-	key_id                  *int
-	addkey_id               *int
-	group_id                *int
-	addgroup_id             *int
-	key_account_id          *int
-	addkey_account_id       *int
-	group_account_id        *int
-	addgroup_account_id     *int
-	estimate                *int64
-	addestimate             *int64
-	fixed_eligible          *bool
-	actual                  *int64
-	addactual               *int64
-	usage                   **llm.Usage
-	async_task              **objects.BudgetAsyncTask
-	cost_snapshot           **objects.RequestCostSnapshot
-	usage_log_id            *int
-	addusage_log_id         *int
-	key_versions            *map[budget.Period]int64
-	group_versions          *map[budget.Period]int64
-	status                  *budgetcharge.Status
-	check_after             *time.Time
-	settled_at              *time.Time
-	reservation_released_at *time.Time
-	owner_token             *string
-	owner_expires_at        *time.Time
-	clearedFields           map[string]struct{}
-	done                    bool
-	oldValue                func(context.Context) (*BudgetCharge, error)
-	predicates              []predicate.BudgetCharge
+	op                           Op
+	typ                          string
+	id                           *int
+	created_at                   *time.Time
+	updated_at                   *time.Time
+	project_id                   *int
+	addproject_id                *int
+	execution_id                 *int
+	addexecution_id              *int
+	request_id                   *int
+	addrequest_id                *int
+	key_id                       *int
+	addkey_id                    *int
+	group_id                     *int
+	addgroup_id                  *int
+	key_account_id               *int
+	addkey_account_id            *int
+	group_account_id             *int
+	addgroup_account_id          *int
+	estimate                     *int64
+	addestimate                  *int64
+	fixed_eligible               *bool
+	actual                       *int64
+	addactual                    *int64
+	usage                        **llm.Usage
+	usage_cached_tokens_reported *bool
+	async_task                   **objects.BudgetAsyncTask
+	cost_snapshot                **objects.RequestCostSnapshot
+	usage_log_id                 *int
+	addusage_log_id              *int
+	key_versions                 *map[budget.Period]int64
+	group_versions               *map[budget.Period]int64
+	status                       *budgetcharge.Status
+	check_after                  *time.Time
+	settled_at                   *time.Time
+	reservation_released_at      *time.Time
+	owner_token                  *string
+	owner_expires_at             *time.Time
+	clearedFields                map[string]struct{}
+	done                         bool
+	oldValue                     func(context.Context) (*BudgetCharge, error)
+	predicates                   []predicate.BudgetCharge
 }
 
 var _ ent.Mutation = (*BudgetChargeMutation)(nil)
@@ -7849,6 +7850,55 @@ func (m *BudgetChargeMutation) ResetUsage() {
 	delete(m.clearedFields, budgetcharge.FieldUsage)
 }
 
+// SetUsageCachedTokensReported sets the "usage_cached_tokens_reported" field.
+func (m *BudgetChargeMutation) SetUsageCachedTokensReported(b bool) {
+	m.usage_cached_tokens_reported = &b
+}
+
+// UsageCachedTokensReported returns the value of the "usage_cached_tokens_reported" field in the mutation.
+func (m *BudgetChargeMutation) UsageCachedTokensReported() (r bool, exists bool) {
+	v := m.usage_cached_tokens_reported
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUsageCachedTokensReported returns the old "usage_cached_tokens_reported" field's value of the BudgetCharge entity.
+// If the BudgetCharge object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *BudgetChargeMutation) OldUsageCachedTokensReported(ctx context.Context) (v *bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUsageCachedTokensReported is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUsageCachedTokensReported requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUsageCachedTokensReported: %w", err)
+	}
+	return oldValue.UsageCachedTokensReported, nil
+}
+
+// ClearUsageCachedTokensReported clears the value of the "usage_cached_tokens_reported" field.
+func (m *BudgetChargeMutation) ClearUsageCachedTokensReported() {
+	m.usage_cached_tokens_reported = nil
+	m.clearedFields[budgetcharge.FieldUsageCachedTokensReported] = struct{}{}
+}
+
+// UsageCachedTokensReportedCleared returns if the "usage_cached_tokens_reported" field was cleared in this mutation.
+func (m *BudgetChargeMutation) UsageCachedTokensReportedCleared() bool {
+	_, ok := m.clearedFields[budgetcharge.FieldUsageCachedTokensReported]
+	return ok
+}
+
+// ResetUsageCachedTokensReported resets all changes to the "usage_cached_tokens_reported" field.
+func (m *BudgetChargeMutation) ResetUsageCachedTokensReported() {
+	m.usage_cached_tokens_reported = nil
+	delete(m.clearedFields, budgetcharge.FieldUsageCachedTokensReported)
+}
+
 // SetAsyncTask sets the "async_task" field.
 func (m *BudgetChargeMutation) SetAsyncTask(oat *objects.BudgetAsyncTask) {
 	m.async_task = &oat
@@ -8391,7 +8441,7 @@ func (m *BudgetChargeMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *BudgetChargeMutation) Fields() []string {
-	fields := make([]string, 0, 24)
+	fields := make([]string, 0, 25)
 	if m.created_at != nil {
 		fields = append(fields, budgetcharge.FieldCreatedAt)
 	}
@@ -8430,6 +8480,9 @@ func (m *BudgetChargeMutation) Fields() []string {
 	}
 	if m.usage != nil {
 		fields = append(fields, budgetcharge.FieldUsage)
+	}
+	if m.usage_cached_tokens_reported != nil {
+		fields = append(fields, budgetcharge.FieldUsageCachedTokensReported)
 	}
 	if m.async_task != nil {
 		fields = append(fields, budgetcharge.FieldAsyncTask)
@@ -8498,6 +8551,8 @@ func (m *BudgetChargeMutation) Field(name string) (ent.Value, bool) {
 		return m.Actual()
 	case budgetcharge.FieldUsage:
 		return m.Usage()
+	case budgetcharge.FieldUsageCachedTokensReported:
+		return m.UsageCachedTokensReported()
 	case budgetcharge.FieldAsyncTask:
 		return m.AsyncTask()
 	case budgetcharge.FieldCostSnapshot:
@@ -8555,6 +8610,8 @@ func (m *BudgetChargeMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldActual(ctx)
 	case budgetcharge.FieldUsage:
 		return m.OldUsage(ctx)
+	case budgetcharge.FieldUsageCachedTokensReported:
+		return m.OldUsageCachedTokensReported(ctx)
 	case budgetcharge.FieldAsyncTask:
 		return m.OldAsyncTask(ctx)
 	case budgetcharge.FieldCostSnapshot:
@@ -8676,6 +8733,13 @@ func (m *BudgetChargeMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetUsage(v)
+		return nil
+	case budgetcharge.FieldUsageCachedTokensReported:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUsageCachedTokensReported(v)
 		return nil
 	case budgetcharge.FieldAsyncTask:
 		v, ok := value.(*objects.BudgetAsyncTask)
@@ -8919,6 +8983,9 @@ func (m *BudgetChargeMutation) ClearedFields() []string {
 	if m.FieldCleared(budgetcharge.FieldUsage) {
 		fields = append(fields, budgetcharge.FieldUsage)
 	}
+	if m.FieldCleared(budgetcharge.FieldUsageCachedTokensReported) {
+		fields = append(fields, budgetcharge.FieldUsageCachedTokensReported)
+	}
 	if m.FieldCleared(budgetcharge.FieldAsyncTask) {
 		fields = append(fields, budgetcharge.FieldAsyncTask)
 	}
@@ -8965,6 +9032,9 @@ func (m *BudgetChargeMutation) ClearField(name string) error {
 		return nil
 	case budgetcharge.FieldUsage:
 		m.ClearUsage()
+		return nil
+	case budgetcharge.FieldUsageCachedTokensReported:
+		m.ClearUsageCachedTokensReported()
 		return nil
 	case budgetcharge.FieldAsyncTask:
 		m.ClearAsyncTask()
@@ -9033,6 +9103,9 @@ func (m *BudgetChargeMutation) ResetField(name string) error {
 		return nil
 	case budgetcharge.FieldUsage:
 		m.ResetUsage()
+		return nil
+	case budgetcharge.FieldUsageCachedTokensReported:
+		m.ResetUsageCachedTokensReported()
 		return nil
 	case budgetcharge.FieldAsyncTask:
 		m.ResetAsyncTask()
@@ -50497,6 +50570,7 @@ type UsageLogMutation struct {
 	addprompt_audio_tokens                   *int64
 	prompt_cached_tokens                     *int64
 	addprompt_cached_tokens                  *int64
+	prompt_cached_tokens_reported            *bool
 	prompt_write_cached_tokens               *int64
 	addprompt_write_cached_tokens            *int64
 	prompt_write_cached_tokens_5m            *int64
@@ -51645,6 +51719,55 @@ func (m *UsageLogMutation) ResetPromptCachedTokens() {
 	m.prompt_cached_tokens = nil
 	m.addprompt_cached_tokens = nil
 	delete(m.clearedFields, usagelog.FieldPromptCachedTokens)
+}
+
+// SetPromptCachedTokensReported sets the "prompt_cached_tokens_reported" field.
+func (m *UsageLogMutation) SetPromptCachedTokensReported(b bool) {
+	m.prompt_cached_tokens_reported = &b
+}
+
+// PromptCachedTokensReported returns the value of the "prompt_cached_tokens_reported" field in the mutation.
+func (m *UsageLogMutation) PromptCachedTokensReported() (r bool, exists bool) {
+	v := m.prompt_cached_tokens_reported
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPromptCachedTokensReported returns the old "prompt_cached_tokens_reported" field's value of the UsageLog entity.
+// If the UsageLog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageLogMutation) OldPromptCachedTokensReported(ctx context.Context) (v *bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPromptCachedTokensReported is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPromptCachedTokensReported requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPromptCachedTokensReported: %w", err)
+	}
+	return oldValue.PromptCachedTokensReported, nil
+}
+
+// ClearPromptCachedTokensReported clears the value of the "prompt_cached_tokens_reported" field.
+func (m *UsageLogMutation) ClearPromptCachedTokensReported() {
+	m.prompt_cached_tokens_reported = nil
+	m.clearedFields[usagelog.FieldPromptCachedTokensReported] = struct{}{}
+}
+
+// PromptCachedTokensReportedCleared returns if the "prompt_cached_tokens_reported" field was cleared in this mutation.
+func (m *UsageLogMutation) PromptCachedTokensReportedCleared() bool {
+	_, ok := m.clearedFields[usagelog.FieldPromptCachedTokensReported]
+	return ok
+}
+
+// ResetPromptCachedTokensReported resets all changes to the "prompt_cached_tokens_reported" field.
+func (m *UsageLogMutation) ResetPromptCachedTokensReported() {
+	m.prompt_cached_tokens_reported = nil
+	delete(m.clearedFields, usagelog.FieldPromptCachedTokensReported)
 }
 
 // SetPromptWriteCachedTokens sets the "prompt_write_cached_tokens" field.
@@ -52960,7 +53083,7 @@ func (m *UsageLogMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UsageLogMutation) Fields() []string {
-	fields := make([]string, 0, 38)
+	fields := make([]string, 0, 39)
 	if m.created_at != nil {
 		fields = append(fields, usagelog.FieldCreatedAt)
 	}
@@ -53014,6 +53137,9 @@ func (m *UsageLogMutation) Fields() []string {
 	}
 	if m.prompt_cached_tokens != nil {
 		fields = append(fields, usagelog.FieldPromptCachedTokens)
+	}
+	if m.prompt_cached_tokens_reported != nil {
+		fields = append(fields, usagelog.FieldPromptCachedTokensReported)
 	}
 	if m.prompt_write_cached_tokens != nil {
 		fields = append(fields, usagelog.FieldPromptWriteCachedTokens)
@@ -53119,6 +53245,8 @@ func (m *UsageLogMutation) Field(name string) (ent.Value, bool) {
 		return m.PromptAudioTokens()
 	case usagelog.FieldPromptCachedTokens:
 		return m.PromptCachedTokens()
+	case usagelog.FieldPromptCachedTokensReported:
+		return m.PromptCachedTokensReported()
 	case usagelog.FieldPromptWriteCachedTokens:
 		return m.PromptWriteCachedTokens()
 	case usagelog.FieldPromptWriteCachedTokens5m:
@@ -53204,6 +53332,8 @@ func (m *UsageLogMutation) OldField(ctx context.Context, name string) (ent.Value
 		return m.OldPromptAudioTokens(ctx)
 	case usagelog.FieldPromptCachedTokens:
 		return m.OldPromptCachedTokens(ctx)
+	case usagelog.FieldPromptCachedTokensReported:
+		return m.OldPromptCachedTokensReported(ctx)
 	case usagelog.FieldPromptWriteCachedTokens:
 		return m.OldPromptWriteCachedTokens(ctx)
 	case usagelog.FieldPromptWriteCachedTokens5m:
@@ -53378,6 +53508,13 @@ func (m *UsageLogMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetPromptCachedTokens(v)
+		return nil
+	case usagelog.FieldPromptCachedTokensReported:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPromptCachedTokensReported(v)
 		return nil
 	case usagelog.FieldPromptWriteCachedTokens:
 		v, ok := value.(int64)
@@ -53858,6 +53995,9 @@ func (m *UsageLogMutation) ClearedFields() []string {
 	if m.FieldCleared(usagelog.FieldPromptCachedTokens) {
 		fields = append(fields, usagelog.FieldPromptCachedTokens)
 	}
+	if m.FieldCleared(usagelog.FieldPromptCachedTokensReported) {
+		fields = append(fields, usagelog.FieldPromptCachedTokensReported)
+	}
 	if m.FieldCleared(usagelog.FieldPromptWriteCachedTokens) {
 		fields = append(fields, usagelog.FieldPromptWriteCachedTokens)
 	}
@@ -53946,6 +54086,9 @@ func (m *UsageLogMutation) ClearField(name string) error {
 		return nil
 	case usagelog.FieldPromptCachedTokens:
 		m.ClearPromptCachedTokens()
+		return nil
+	case usagelog.FieldPromptCachedTokensReported:
+		m.ClearPromptCachedTokensReported()
 		return nil
 	case usagelog.FieldPromptWriteCachedTokens:
 		m.ClearPromptWriteCachedTokens()
@@ -54053,6 +54196,9 @@ func (m *UsageLogMutation) ResetField(name string) error {
 		return nil
 	case usagelog.FieldPromptCachedTokens:
 		m.ResetPromptCachedTokens()
+		return nil
+	case usagelog.FieldPromptCachedTokensReported:
+		m.ResetPromptCachedTokensReported()
 		return nil
 	case usagelog.FieldPromptWriteCachedTokens:
 		m.ResetPromptWriteCachedTokens()

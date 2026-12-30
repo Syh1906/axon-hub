@@ -318,7 +318,12 @@ func (t *OutboundTransformer) TransformResponse(ctx context.Context, httpResp *h
 	}
 
 	// Convert to unified llm.Response.
-	return oaiResp.ToLLMResponse(), nil
+	llmResp := oaiResp.ToLLMResponse()
+	if llmResp != nil && llmResp.Usage != nil {
+		llmResp.Usage.CachedTokensReported = openai.DetectCachedTokensReported(httpResp.Body, "usage")
+	}
+
+	return llmResp, nil
 }
 
 func (t *OutboundTransformer) TransformStream(ctx context.Context, req *httpclient.Request, stream streams.Stream[*httpclient.StreamEvent]) (streams.Stream[*llm.Response], error) {
