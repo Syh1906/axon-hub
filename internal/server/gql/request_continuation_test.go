@@ -23,6 +23,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/requestexecution"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
+	"github.com/looplj/axonhub/llm"
 )
 
 type continuationFixture struct {
@@ -168,6 +169,217 @@ func TestRequestContinuationRejectsAmbiguousRelations(t *testing.T) {
 			rows, err := f.db.Request.Query().Where(excludeContinuedRequests).All(f.ctx)
 			require.NoError(t, err)
 			require.Len(t, rows, 2)
+		})
+	}
+}
+
+func (f *continuationFixture) responsesRequest(at time.Time) *ent.RequestCreate {
+	return f.db.Request.Create().SetProjectID(f.project.ID).SetAPIKeyID(1).SetTraceID(f.traceID).
+		SetClientSessionID("session").SetRoutingThreadID(0).SetRequestHeaders(objects.JSONRawMessage(`{"Thread-Id":["thread"]}`)).
+		SetFormat(string(llm.APIFormatOpenAIResponseWebSocket)).SetStream(true).SetModelID("model").
+		SetRequestBody(objects.JSONRawMessage(`{}`)).SetCreatedAt(at).SetUpdatedAt(at.Add(15 * time.Millisecond))
+}
+
+func (f *continuationFixture) historyMiss() *ent.RequestCreate {
+	return f.responsesRequest(f.at).SetStatus(request.StatusFailed).SetBillingDispatched(false).
+		SetFailure(&objects.RequestFailure{Stage: "continuation", Type: "invalid_request_error", Code: "previous_response_not_found"})
+}
+
+func (f *continuationFixture) fullInput(at time.Time) *ent.RequestCreate {
+	return f.responsesRequest(at).SetStatus(request.StatusCompleted).SetChannelID(1).SetContinuationKey("turn").
+		SetBillingDispatched(true).SetUpdatedAt(at.Add(11 * time.Second))
+}
+
+func (f *continuationFixture) recordInput(r *ent.Request, mode string) *ent.RequestExecution {
+	return f.db.RequestExecution.Create().SetProjectID(r.ProjectID).SetRequestID(r.ID).SetChannelID(1).
+		SetModelID(r.ModelID).SetRequestBody(objects.JSONRawMessage(`{}`)).SetStatus(requestexecution.StatusCompleted).
+		SetSelection(&objects.RequestExecutionSelection{
+			Dispatch: objects.RequestExecutionDispatchStarted,
+			Transfer: &objects.ResponsesTransfer{ClientMode: mode, UpstreamMode: "full"},
+		}).SetBillingDispatched(true).SetCreatedAt(r.CreatedAt).SaveX(f.ctx)
+}
+
+func TestRequestContinuationFullInputRecovery(t *testing.T) {
+	f := newContinuationFixture(t)
+	// A reused WebSocket can carry prewarm headers with no turn ID.
+	first := f.historyMiss().SaveX(f.ctx)
+	next := f.fullInput(f.at.Add(2084 * time.Millisecond)).SaveX(f.ctx)
+	f.recordInput(next, "full")
+	resolver := &queryResolver{&Resolver{client: f.db}}
+	filter := &RequestLogFilterInput{CollapseContinuations: lo.ToPtr(true)}
+	page, err := resolver.RequestLogs(f.ctx, nil, lo.ToPtr(1), nil, nil, nil, nil, filter)
+	require.NoError(t, err)
+	require.Equal(t, 1, page.TotalCount)
+	require.Equal(t, next.ID, page.Edges[0].Node.ID)
+	statuses, err := resolver.RequestLogStatusCounts(f.ctx, nil, filter)
+	require.NoError(t, err)
+	for _, status := range statuses {
+		require.Equal(t, lo.Ternary(status.Status == request.StatusCompleted, 1, 0), status.Count)
+	}
+	counts, err := queryRequestContinuationCounts(f.ctx, f.db, []int{first.ID, next.ID})
+	require.NoError(t, err)
+	require.Equal(t, map[int]int{first.ID: 0, next.ID: 1}, counts)
+	history, err := resolver.RequestContinuations(f.ctx, objects.GUID{Type: ent.TypeRequest, ID: next.ID}, lo.ToPtr(1), nil)
+	require.NoError(t, err)
+	require.Len(t, history.Edges, 1)
+	original := history.Edges[0].Node
+	require.Equal(t, first.ID, original.ID)
+	require.Equal(t, request.StatusFailed, original.Status)
+	require.Equal(t, first.Failure, original.Failure)
+	require.Zero(t, original.QueryExecutions().CountX(f.ctx))
+	failed, err := resolver.RequestLogs(f.ctx, nil, lo.ToPtr(1), nil, nil, nil,
+		&ent.RequestWhereInput{StatusIn: []request.Status{request.StatusFailed}}, filter)
+	require.NoError(t, err)
+	require.Empty(t, failed.Edges)
+	raw, err := resolver.RequestLogs(f.ctx, nil, lo.ToPtr(2), nil, nil, nil, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, 2, raw.TotalCount)
+}
+
+func TestRequestContinuationCancellationThenHistoryMiss(t *testing.T) {
+	f := newContinuationFixture(t)
+	canceled := f.add(f.at.Add(-2*time.Second), "canceled", "turn")
+	f.db.Request.UpdateOne(canceled).SetUpdatedAt(f.at.Add(-time.Second)).ExecX(f.ctx)
+	miss := f.historyMiss().SetContinuationKey("turn").SaveX(f.ctx)
+	retry := f.fullInput(f.at.Add(time.Second)).SaveX(f.ctx)
+	f.recordInput(retry, "full")
+
+	require.Equal(t, []int{retry.ID}, f.db.Request.Query().Where(excludeContinuedRequests).IDsX(f.ctx))
+	counts, err := queryRequestContinuationCounts(f.ctx, f.db, []int{retry.ID})
+	require.NoError(t, err)
+	require.Equal(t, 2, counts[retry.ID])
+	history := requestContinuationHistoryQuery(f.db, retry.ID).Order(ent.Desc(request.FieldID)).IDsX(f.ctx)
+	require.Equal(t, []int{miss.ID, canceled.ID}, history)
+}
+
+func TestRequestContinuationFullInputBoundaries(t *testing.T) {
+	for _, scenario := range []string{
+		"ten-seconds", "same-turn", "routed-thread", "different-turn", "missing-thread", "other-thread", "other-routing-thread",
+		"no-turns", "blank-turns", "missing-retry-turn", "same-turn-first-header", "same-turn-second-header", "same-turn-conflict",
+		"sub-ms-overlap", "sub-ms-late", "exact-midnight-boundary",
+		"other-session", "other-model", "other-trace", "other-caller", "other-project", "overlap", "late", "intervening",
+		"other-transport", "non-stream", "playground", "simultaneous",
+		"unknown-dispatch", "dispatched", "previous-attempt", "upstream-rejection", "other-code", "other-type",
+		"delta", "no-attempt", "failed-retry", "loser-full", "parallel-full", "already-running",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newContinuationFixture(t)
+			at := f.at.Add(2 * time.Second)
+			miss, retry := f.historyMiss(), f.fullInput(at)
+			mode := "full"
+			want := 0
+			switch scenario {
+			case "ten-seconds":
+				retry = f.fullInput(f.at.Add(10015 * time.Millisecond))
+				want = 1
+			case "same-turn":
+				miss.SetContinuationKey("turn").SetRequestHeaders(objects.JSONRawMessage(`{}`))
+				retry.SetRequestHeaders(objects.JSONRawMessage(`{}`))
+				want = 1
+			case "routed-thread":
+				miss.SetRoutingThreadID(1).SetRequestHeaders(objects.JSONRawMessage(`{}`))
+				retry.SetRoutingThreadID(1).SetRequestHeaders(objects.JSONRawMessage(`{}`))
+				want = 1
+			case "no-turns":
+				retry.Mutation().ResetContinuationKey()
+			case "blank-turns":
+				miss.SetContinuationKey("")
+				retry.SetContinuationKey("")
+			case "missing-retry-turn":
+				miss.SetContinuationKey("turn")
+				retry.Mutation().ResetContinuationKey()
+			case "same-turn-first-header":
+				miss.SetContinuationKey("turn")
+				retry.SetRequestHeaders(objects.JSONRawMessage(`{}`))
+				want = 1
+			case "same-turn-second-header":
+				miss.SetContinuationKey("turn").SetRequestHeaders(objects.JSONRawMessage(`{}`))
+				want = 1
+			case "same-turn-conflict":
+				miss.SetContinuationKey("turn")
+				retry.SetRequestHeaders(objects.JSONRawMessage(`{"Thread-Id":["other"]}`))
+			case "different-turn":
+				miss.SetContinuationKey("other")
+			case "missing-thread":
+				miss.SetRequestHeaders(objects.JSONRawMessage(`{}`))
+			case "other-thread":
+				retry.SetRequestHeaders(objects.JSONRawMessage(`{"Thread-Id":["other"]}`))
+			case "other-routing-thread":
+				retry.SetRoutingThreadID(2)
+			case "other-session":
+				retry.SetClientSessionID("other")
+			case "other-model":
+				retry.SetModelID("other")
+			case "other-trace":
+				retry.SetTraceID(f.traceID + 1)
+			case "other-caller":
+				retry.SetAPIKeyID(2)
+			case "other-project":
+				retry.SetProjectID(f.db.Project.Create().SetName("other").SaveX(f.ctx).ID)
+			case "other-transport":
+				retry.SetFormat(string(llm.APIFormatOpenAIResponse))
+			case "non-stream":
+				retry.SetStream(false)
+			case "playground":
+				miss.SetSource(request.SourcePlayground)
+			case "simultaneous":
+				miss.SetUpdatedAt(f.at)
+				retry = f.fullInput(f.at)
+			case "overlap":
+				miss.SetUpdatedAt(at.Add(time.Millisecond))
+			case "sub-ms-overlap":
+				miss.SetUpdatedAt(at.Add(400 * time.Microsecond))
+				retry = f.fullInput(at.Add(100 * time.Microsecond))
+			case "sub-ms-late", "exact-midnight-boundary":
+				end := f.at.Add(19*time.Second + 100*time.Microsecond)
+				miss.SetUpdatedAt(end)
+				start := end.Add(10 * time.Second)
+				if scenario == "sub-ms-late" {
+					start = start.Add(300 * time.Microsecond)
+				} else {
+					want = 1
+				}
+				retry = f.fullInput(start)
+			case "late":
+				retry = f.fullInput(f.at.Add(10016 * time.Millisecond))
+			case "intervening":
+				f.add(f.at.Add(time.Second), "completed", "other-turn")
+			case "already-running":
+				f.responsesRequest(f.at.Add(-time.Second)).SetStatus(request.StatusProcessing).SaveX(f.ctx)
+			case "unknown-dispatch":
+				miss.Mutation().ResetBillingDispatched()
+			case "dispatched":
+				miss.SetBillingDispatched(true)
+			case "upstream-rejection":
+				miss.SetFailure(&objects.RequestFailure{Stage: "execution", Type: "invalid_request_error", Code: "previous_response_not_found"})
+			case "other-code":
+				miss.SetFailure(&objects.RequestFailure{Stage: "continuation", Type: "invalid_request_error", Code: "continuation_origin_persistence_failed"})
+			case "other-type":
+				miss.SetFailure(&objects.RequestFailure{Stage: "continuation", Type: "upstream_response_error", Code: "previous_response_not_found"})
+			case "delta", "loser-full":
+				mode = "delta"
+			case "failed-retry":
+				retry.SetStatus(request.StatusFailed)
+			}
+			first := miss.SaveX(f.ctx)
+			next := retry.SaveX(f.ctx)
+			if scenario == "previous-attempt" {
+				f.recordInput(first, "delta")
+			}
+			if scenario != "no-attempt" {
+				winner := f.recordInput(next, mode)
+				if scenario == "loser-full" {
+					f.recordInput(next, "full")
+					f.db.Request.UpdateOne(next).SetResultExecutionID(winner.ID).ExecX(f.ctx)
+				}
+			}
+			if scenario == "parallel-full" {
+				f.recordInput(f.fullInput(at.Add(time.Millisecond)).SaveX(f.ctx), "full")
+			}
+			counts, err := queryRequestContinuationCounts(f.ctx, f.db, []int{next.ID})
+			require.NoError(t, err)
+			require.Equal(t, want, counts[next.ID])
+			require.Equal(t, want, f.db.Request.Query().CountX(f.ctx)-f.db.Request.Query().Where(excludeContinuedRequests).CountX(f.ctx))
 		})
 	}
 }

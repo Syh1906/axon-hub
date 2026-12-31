@@ -94,7 +94,7 @@ export function RequestLogStatusCell({
       <div className='flex items-center gap-1 whitespace-nowrap'>
         <Badge
           className={cn('h-[21px] justify-center px-1 tabular-nums', i18n.language.startsWith('zh') ? 'w-[86px]' : 'w-[108px]', continued ? 'bg-muted text-muted-foreground' : getStatusColor(request.status))}
-          title={continued ? t('requests.continuation.canceled') : undefined}
+          title={continued ? t('requests.continuation.historyHint') : undefined}
           asChild={!!onOpen}
         >
           {onOpen ? (

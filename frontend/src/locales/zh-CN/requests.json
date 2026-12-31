@@ -220,7 +220,7 @@
   "requests.columns.provider": "服务商",
   "requests.diagnostics.retries": "重试 {{count}}",
   "requests.continuation.count": "接续 {{count}}",
-  "requests.continuation.canceled": "客户端取消后已接续；下方保留各次请求的原始状态与用量。",
+  "requests.continuation.historyHint": "已接续。历史记录保留每次请求的原始状态与用量。",
   "requests.continuation.loadFailed": "接续历史加载失败",
   "requests.continuation.previous": "上一页",
   "requests.continuation.next": "下一页",

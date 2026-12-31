@@ -220,7 +220,7 @@
   "requests.columns.provider": "Provider",
   "requests.diagnostics.retries": "Retries {{count}}",
   "requests.continuation.count": "Resumed {{count}}",
-  "requests.continuation.canceled": "Resumed after client cancellation. Original statuses and usage are preserved below.",
+  "requests.continuation.historyHint": "Resumed. History shows the original status and usage of each request.",
   "requests.continuation.loadFailed": "Failed to load continuation history",
   "requests.continuation.previous": "Previous",
   "requests.continuation.next": "Next",

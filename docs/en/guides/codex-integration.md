@@ -111,15 +111,31 @@ server:
 
 **Note**: Enabling this also ensures that requests from the same trace are prioritized to be sent to the same upstream channel, significantly improving provider-side cache hit rates (e.g., Anthropic Prompt Caching).
 
-#### Continuations after client cancellation
+#### Continuations in the request list
 
-The request list folds a verified client-cancellation continuation into its later request and shows a muted “Resumed N” label beside the ID, matching the retry-count style. Click it to page through the original canceled records. The representative keeps the later request's actual status, including failure. Original details, tokens and costs remain separate, and cost statistics retain the earlier records. Date, status and other list filters, pagination and status counts apply to the final representative; a continuation across midnight therefore belongs to the later request's date.
+The request list groups continuations under the final request. Click “Resumed N” beside its ID to page through the original statuses, details and usage of earlier requests. Cost statistics retain all original records.
+
+Filters, pagination and status counts use the final request. A continuation across midnight belongs to the date of the final request. Filtering by client session ID shows the full session as individual requests.
+
+GraphQL `requestLogs` returns individual requests by default. Set `filter.collapseContinuations=true` to group them. The `requestContinuations` query returns the history under the original access rules.
+
+##### Full input after a local history miss
+
+When the gateway cannot find the previous history, the client can remove `previous_response_id` and resend the full input. The list groups the local failure under the successful request when all of the following conditions hold. Expand the history to see `previous_response_not_found`. The local failure has no upstream execution and does not affect channel success rates.
+
+- The previous request failed during the local continuation check, has `billing_dispatched=false` and has no execution records. An upstream error with the same code does not qualify.
+- The next request started within 10 seconds of the failed record's last update. Its adopted execution confirms that the client sent the full input. History restored by the gateway alone does not qualify.
+- Both requests used the same streaming Responses protocol, project, API key, trace, client session, thread and model. No other request from the same caller in that trace intervened or overlapped.
+- The retry must identify a client turn. If the first request identifies a turn, both must match. When neither request identifies a turn, the list keeps them separate even in the same session.
+- A WebSocket prewarm handshake may lack a turn ID. In that case, matching `Thread-Id` headers or a shared, recorded routing thread must establish the link. A verified turn can match when only one request carries `Thread-Id`. Conflicting thread IDs keep requests separate.
+
+##### Continuations after client cancellation
 
 Only adjacent requests in the same project, API key, trace and explicitly supplied client session, thread and turn can match. Turn metadata must include `request_kind="turn"`. The preceding logical request must be canceled and its adopted execution must have a positive measured duration. Legacy records without a failure require a canceled execution. With the exact diagnostic `stage=delivery`, `type=gateway_error`, `code=stream_delivery_canceled`, the execution may be canceled or completed: upstream completion can coexist with client cancellation. Delivery timeout, write failure, unconfirmed delivery and actual upstream failure do not qualify through this rule.
 
 The next request must start within 10 seconds after the adopted execution's estimated end. Missing markers, overlapping work, an intervening normal request or missing timing leave requests separate. The estimate uses execution creation time plus total latency, so an extremely fast continuation may conservatively remain separate. Cancellation diagnostics, upstream execution statuses and original costs remain intact; folding changes only the display relationship.
 
-The `v1.0.0-beta12-fork.3` migration backfills the internal normalized identity from saved client headers in batches. It is idempotent and preserves current statuses and timestamps; it does not restore deleted headers or invent usage. Ordinary GraphQL `requestLogs` calls keep the original per-request semantics. The UI opts in through `filter.collapseContinuations=true` and loads history on demand through `requestContinuations`, under the same authorization checks.
+The `v1.0.0-beta12-fork.3` migration backfills the internal normalized identity from saved client headers in batches. It is idempotent and preserves current statuses and timestamps. It does not restore deleted headers or invent usage.
 
 #### Testing
 - Send a sample prompt; AxonHub's request logs should show a `/v1/responses` call.

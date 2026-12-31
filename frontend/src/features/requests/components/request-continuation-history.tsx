@@ -54,7 +54,7 @@ export function RequestContinuationHistory({
 
   return (
     <div data-testid='request-continuation-history' className='bg-muted/30 border-b border-[var(--table-border)]'>
-      <p className='text-muted-foreground px-4 py-2 text-xs'>{t('requests.continuation.canceled')}</p>
+      <p className='text-muted-foreground px-4 py-2 text-xs'>{t('requests.continuation.historyHint')}</p>
       {query.isPending ? (
         <p className='text-muted-foreground px-4 py-3 text-xs'>{t('common.loading')}</p>
       ) : query.isError ? (

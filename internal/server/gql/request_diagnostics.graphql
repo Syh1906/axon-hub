@@ -67,7 +67,7 @@ input RequestLogTimeRangeInput {
 }
 
 input RequestLogFilterInput {
-  "Show the final request of a verified client-cancellation continuation chain. Filters and counts apply to that representative."
+  "Group client cancellations and local history misses followed by full-input recovery. Filters and counts apply to the final request."
   collapseContinuations: Boolean = false
   "Skip this many matching requests for page navigation; cannot be combined with cursors."
   offset: Int
@@ -99,7 +99,7 @@ type RequestResultExecution {
 }
 
 extend type Request {
-  "Number of canceled requests immediately preceding this request in the same explicit client turn."
+  "Number of earlier requests folded into this request's continuation history."
   continuationCount: Int! @goField(forceResolver: true)
   "Last execution dispatched for the session history of a finished request."
   sessionExecution: RequestSessionExecution @goField(forceResolver: true)
@@ -108,7 +108,7 @@ extend type Request {
 }
 
 extend type Query {
-  "Original canceled requests folded into this request, newest first. Original detail access remains unchanged."
+  "Earlier requests in the continuation history, newest first, with original statuses and detail permissions."
   requestContinuations(requestID: ID!, first: Int, after: Cursor): RequestConnection!
   requestLogTimezone: String!
   requestLogStatusCounts(where: RequestWhereInput, filter: RequestLogFilterInput): [RequestLogStatusCount!]!
