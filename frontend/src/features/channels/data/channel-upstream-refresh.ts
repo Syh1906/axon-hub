@@ -308,22 +308,25 @@ function previewSub2APIProgress(client: QueryClient, id: string) {
       return state?.provider === 'SUB2_API' || state?.accounts.some((account) => account.provider === 'SUB2_API');
     });
     if (!targets.length) return;
-    const previous = targets.map(row);
+    const previous = new Map(targets.map((query) => [query, { row: row(query), updates: query.state.dataUpdateCount }]));
     await client.refetchQueries({ predicate: (query) => targets.includes(query) }, { cancelRefetch: false });
     if (stopped) return;
-    const changed = targets.some((query, index) => {
-      const old = previous[index];
+    const changed = targets.some((query) => {
+      const old = previous.get(query)?.row;
       return row(query)?.keys.some((key, i) => {
         const before = old?.keys[i]?.snapshot;
         return key.snapshot.balanceCheckedAt !== before?.balanceCheckedAt || key.snapshot.rateCheckedAt !== before?.rateCheckedAt;
       });
     });
     if (changed) {
-      // 已关闭的详情只标记过期，重新打开时再取完整字段。补读期间打开的详情也要同步。
+      // 关闭详情会取消补读并恢复旧缓存。只跳过已经写入新结果的详情。
       await client.invalidateQueries({
         queryKey: ['channel-upstream'],
-        predicate: (query) => query.queryKey[2] !== 'summary' && !targets.includes(query) &&
-          (query.queryKey[1] as string[]).includes(id),
+        predicate: (query) => {
+          if (query.queryKey[2] === 'summary' || !(query.queryKey[1] as string[]).includes(id)) return false;
+          const before = previous.get(query);
+          return !before || before.updates === query.state.dataUpdateCount;
+        },
       }, { cancelRefetch: false });
     } else if (attempt + 1 < delays.length) {
       schedule(attempt + 1);

@@ -550,6 +550,49 @@ test('慢余额查询首次补读已取得倍率后，停止补读并等待完�
   }
 });
 
+test('补读期间关闭详情并取消请求后，重开不会继续使用旧倍率', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const client = new QueryClient();
+  const row = { ...channel('a'), provider: 'SUB2_API' };
+  const updated = { ...row, keys: [key('a', { snapshot: { rateCheckedAt: '2026-12-31T01:00:00Z' } })] };
+  const wait = Promise.withResolvers();
+  const page = new QueryObserver(client, {
+    queryKey: ['channel-upstream', ['a'], 'summary'], initialData: [row], staleTime: Infinity,
+    queryFn: async () => [updated],
+  });
+  const unsubscribe = page.subscribe(() => {});
+  let reads = 0;
+  const dialog = new QueryObserver(client, {
+    queryKey: ['channel-upstream', ['a']], initialData: [row], staleTime: 30_000,
+    queryFn: async ({ signal }) => {
+      if (++reads === 1) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+      return [updated];
+    },
+  });
+  let close = dialog.subscribe(() => {});
+  const work = upstreamRefresh.refreshAssignedChannels(client, ['a'], { channelIds: ['a'] },
+    async () => {
+      await wait.promise;
+      return { channels: [updated], refreshed: 1, failed: 0, skipped: 0, failedKeyRefs: [], remainingKeyRefs: [] };
+    }, () => assert.fail('no extra key calls'));
+  try {
+    t.mock.timers.tick(1600);
+    assert.equal(reads, 1);
+    close();
+    await new Promise(setImmediate);
+    close = dialog.subscribe(() => {});
+    await new Promise(setImmediate);
+    assert.equal(reads, 2);
+    assert.deepEqual(dialog.getCurrentResult().data, [updated]);
+  } finally {
+    wait.resolve();
+    await work;
+    close();
+    unsubscribe();
+    client.clear();
+  }
+});
+
 test('首次查询还没有来源快照，已关联的 Sub2API 倍率稍晚落库也能在超时前展示', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const client = new QueryClient();
