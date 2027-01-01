@@ -1,5 +1,15 @@
 # Fork 维护台账
 
+## 流式交付与渠道健康判定（v1.0.0-rc1-fork.70）
+
+流式工具调用可能先读到完成帧，随后才确认已写给客户端。旧版在交付结果确定前关闭中间件，导致 HTTP 渠道被标为不稳，WebSocket 渠道还可能累计连接故障并误熔断。
+
+- [流式收尾](../internal/server/orchestrator/inbound.go)先完成上游尾帧和用量处理，再根据结束帧或已验证的聚合结果及交付确认判定请求状态。中间件只关闭一次，保留首次关闭错误。
+- [健康门控](../internal/server/orchestrator/health_gate_middleware.go)和会话归属使用同一交付结果。[取消判定](../internal/server/orchestrator/health_gate_outcome.go)区分管理员中断、客户端写入失败和正常清理，避免把真实断流当成取消。
+- [上游聚合](../internal/server/orchestrator/outbound.go)保留尾帧错误。转换器补出的结束标记不能单独证明生成成功。[Ollama 聚合器](../llm/transformer/ollama/outbound.go)以 `done: true` 为完成依据，[聚合测试](../llm/transformer/ollama/outbound_test.go)覆盖文本和多帧工具调用。
+- [性能统计中间件](../internal/server/orchestrator/performance.go)在用量确定后提交一次样本。无需数据库迁移或渠道配置变更。
+- 同步上游时核对[工具调用与恢复探测](../internal/server/orchestrator/health_gate_orchestrator_test.go)、[取消与断流](../internal/server/orchestrator/health_gate_outcome_test.go)、[交付顺序和关闭错误](../internal/server/orchestrator/inbound_test.go)以及[聚合计数](../internal/server/orchestrator/performance_test.go)。保留真实故障的熔断阈值和单次探测并发限制。
+
 ## 请求列表的 PostgreSQL 查询开销（v1.0.0-rc1-fork.69）
 
 在大表上，PostgreSQL 可能为只返回几十行的续聊筛选编译整套关联条件。[请求查询](../internal/ent/request_log_read.go)在自有只读事务内执行 `SET LOCAL jit = off`，沿用原有主库或读副本路由。列表、翻页边界、总数和状态统计在启用折叠时使用该路径，递归计数和历史查询也受保护。整页没有可能接续的请求时，[计数缓存](../internal/server/gql/request_continuation.go)直接记录零，避免逐行补查。

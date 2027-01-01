@@ -13,7 +13,46 @@ import (
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
+	"github.com/looplj/axonhub/llm/streams"
 )
+
+func TestHealthGateStreamClosePreservesCancellationCause(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop func(*testing.T, *streamLifecycle)
+		want biz.HealthGateOutcome
+	}{
+		{"upstream ended without output", nil, biz.HealthGateOutcomeFailure},
+		{"admin interruption", func(t *testing.T, owner *streamLifecycle) {
+			require.True(t, owner.Interrupt())
+		}, biz.HealthGateOutcomeNeutral},
+		{"client write failed before terminal", func(t *testing.T, owner *streamLifecycle) {
+			writeErr := errors.New("failed to write first event")
+			require.ErrorIs(t, owner.Deliver(t.Context(), func() (bool, error) { return false, writeErr }), writeErr)
+		}, biz.HealthGateOutcomeNeutral},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			owner, ctx := newStreamLifecycle(t.Context())
+			defer owner.Close()
+			state := &PersistenceState{
+				RoutingPolicy:    EffectiveRoutingPolicy{LoadBalancerStrategy: biz.LoadBalancerStrategyHealthGated},
+				CurrentCandidate: healthGateSelectorCandidate(1, 0, "model"),
+			}
+			tracker := withHealthGate(&PersistentOutboundTransformer{state: state}, biz.NewHealthGate(nil), biz.DefaultHealthGatePolicy())
+			_, err := tracker.OnOutboundRawRequest(ctx, &httpclient.Request{})
+			require.NoError(t, err)
+			stream, err := tracker.OnOutboundLlmStream(ctx, streams.SliceStream([]*llm.Response{}))
+			require.NoError(t, err)
+			require.NoError(t, tracker.finalize(ctx, nil, true))
+			if tc.stop != nil {
+				tc.stop(t, owner)
+			}
+			owner.Close()
+			require.NoError(t, stream.Close())
+			require.Equal(t, tc.want, tracker.lastOutcome)
+		})
+	}
+}
 
 func TestHealthGateOutcome_Boundaries(t *testing.T) {
 	cases := []struct {

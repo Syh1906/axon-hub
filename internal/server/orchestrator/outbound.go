@@ -160,10 +160,18 @@ func (ts *OutboundPersistentStream) consumeTailEvent(event *httpclient.StreamEve
 		ts.terminalState = ts.terminalTracker.TerminalState()
 		ts.state.OutboundStreamTerminal = ts.terminalState
 		ts.state.observeStreamTerminal(event)
+		ts.outcome.observeTerminalEvent(ts.terminalState, event)
+		// The converter never sees tail events. Keep their cause for both
+		// execution persistence and the request's failure notification.
+		if cause := ts.outcome.terminalCause; cause != nil {
+			ts.terminalError = cause.Error()
+			if ts.state.StreamTerminalError == nil {
+				ts.state.StreamTerminalError = cause
+			}
+		}
 		if ts.terminalState != streamTerminalCompleted && isResponsesFormat(ts.apiFormat) && upstreamHistoryRejected(ts.state.StreamTerminalError) {
 			recordRejectedHistory(ts.requestExec)
 		}
-		ts.outcome.observeTerminalEvent(ts.terminalState, event)
 	}
 	return nil
 }
@@ -233,10 +241,10 @@ func (ts *OutboundPersistentStream) Current() *httpclient.StreamEvent {
 			if ts.terminalTracker.Observe(event) {
 				ts.terminalState = ts.terminalTracker.TerminalState()
 				ts.state.OutboundStreamTerminal = ts.terminalState
-				if ts.terminalState != streamTerminalCompleted {
-					ts.terminalError = streamTerminalErrorMessage(event, ts.terminalState)
-				}
 				ts.outcome.observeTerminalEvent(ts.terminalState, event)
+				if cause := ts.outcome.terminalCause; cause != nil {
+					ts.terminalError = cause.Error()
+				}
 				if ts.terminalState != streamTerminalCompleted && isResponsesFormat(ts.apiFormat) && upstreamHistoryRejected(ts.state.StreamTerminalError) {
 					recordRejectedHistory(ts.requestExec)
 				} else {
@@ -373,24 +381,25 @@ func (ts *OutboundPersistentStream) finalizeClose() error {
 			} else {
 				ts.outcome.observeAggregatedCompletion(true)
 			}
-			ts.markPerformanceTerminal(streamTerminalCompleted, "")
-			enqueueCompletedPerformance(ts.ctx, ts.state)
 		}
 	} else {
 		ts.logFinalizationDecision(ctx, "no_outbound_chunks_to_aggregate", streamErr, ctxErr, false, nil)
 	}
 	if !aggregatedCompleted && ts.state.CleanEOFCompletionEvidence && streamErr == nil && aggErr == nil && len(responseBody) > 0 {
-		aggregatedCompleted = true
 		ts.outcome.observeValidatedCompletion()
-		ts.markPerformanceTerminal(streamTerminalCompleted, "")
-		enqueueCompletedPerformance(ts.ctx, ts.state)
-	}
-	if ts.outcome.hasFinalEvidence() {
-		ts.terminalState = ts.outcome.finalState()
 	}
 	decision := ts.outcome.finalDecision()
-	if ts.terminalState == streamTerminalNone {
-		ts.terminalState = decision.state
+	ts.terminalState = decision.state
+	// Publish validated aggregate completion just like a wire terminal.
+	// The performance middleware submits the sample after normalized usage.
+	if ts.terminalState == streamTerminalCompleted {
+		ts.state.OutboundStreamTerminal = ts.terminalState
+		ts.markPerformanceTerminal(ts.terminalState, "")
+	} else if ts.terminalState == streamTerminalIncomplete && !isCompletedAggregated(meta) &&
+		ts.state.StreamTerminalError == nil && ts.lifecycle != nil && ts.lifecycle.DeliveryAcknowledged() {
+		// Conversion can append a stop even when the source ended mid-output.
+		// Missing persistence metadata alone does not invalidate a real stop.
+		ts.state.StreamTerminalError = decision.cause
 	}
 
 	if decision.state != streamTerminalCompleted && (streamErr != nil || ctxErr != nil) {

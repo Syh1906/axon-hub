@@ -14,6 +14,7 @@ import (
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
+	"github.com/looplj/axonhub/llm/streams"
 )
 
 func TestExtractErrorMessageForMatchingCapsResponseBody(t *testing.T) {
@@ -378,6 +379,47 @@ func TestRecordPerformanceStream_UsageDoesNotMarkFirstTokenOrComplete(t *testing
 	recording.Current()
 
 	assert.NotNil(t, perf.FirstTokenTime, "the first non-empty output delta should mark first token")
+}
+
+func TestStreamAggregateRecordsOnePerformanceSample(t *testing.T) {
+	ctx, db := setupTest(t)
+	service := biz.NewChannelServiceForTest(db)
+	t.Cleanup(service.Stop)
+	owner, ctx := newStreamLifecycle(ctx)
+	defer owner.Close()
+	perf := &biz.PerformanceRecord{ChannelID: 1, StartTime: time.Now(), Stream: true}
+	state := &PersistenceState{Perf: perf, ChannelService: service}
+	adapter := &mockTransformer{
+		aggregatedMeta:     llm.ResponseMeta{ID: "resp_1", Completed: true},
+		aggregatedResponse: []byte(`{"id":"resp_1"}`),
+	}
+	source := streams.SliceStream([]*httpclient.StreamEvent{{Data: []byte(`{"choices":[{"index":0,"delta":{"content":"ok"}}]}`)}})
+	raw := NewOutboundPersistentStream(ctx, source, nil, nil, nil, nil, adapter, perf, state)
+	recorder := withPerformanceRecording(&PersistentOutboundTransformer{state: state})
+	stream, err := recorder.OnOutboundLlmStream(ctx, streams.Map(raw, func(*httpclient.StreamEvent) *llm.Response {
+		return &llm.Response{Usage: &llm.Usage{CompletionTokens: 2}}
+	}))
+	require.NoError(t, err)
+	_, err = recorder.OnInboundRawStream(ctx, raw)
+	require.NoError(t, err)
+	for stream.Next() {
+		stream.Current()
+	}
+	owner.AcknowledgeDelivery()
+	owner.Close()
+	require.NoError(t, stream.Close())
+
+	// A later sample on the same FIFO confirms all earlier writes have run.
+	marker := &biz.PerformanceRecord{ChannelID: 2, StartTime: time.Now()}
+	marker.MarkSuccess()
+	service.AsyncRecordPerformance(ctx, marker)
+	require.Eventually(t, func() bool {
+		metrics, err := service.GetChannelMetrics(ctx, marker.ChannelID)
+		return err == nil && metrics.SuccessCount == 1
+	}, time.Second, time.Millisecond)
+	metrics, err := service.GetChannelMetrics(ctx, perf.ChannelID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, metrics.SuccessCount)
 }
 
 func TestRecordPerformanceStream_QueuesCompletedPerformanceAfterFinalUsage(t *testing.T) {

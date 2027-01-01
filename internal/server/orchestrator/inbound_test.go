@@ -87,6 +87,58 @@ func (m *mockStream) Close() error {
 	return nil
 }
 
+type deliveryCloseObserver struct {
+	mockStream
+	state     *PersistenceState
+	completed []bool
+}
+
+func (s *deliveryCloseObserver) Close() error {
+	s.completed = append(s.completed, s.state.StreamCompleted)
+	if len(s.completed) == 1 {
+		return io.ErrClosedPipe
+	}
+	return nil
+}
+
+func TestInboundStreamSettlesDeliveryBeforeClosingMiddleware(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		event     string
+		aggregate bool
+		ack       bool
+		want      bool
+	}{
+		{name: "terminal then acknowledgement", event: `{"type":"response.completed"}`, ack: true, want: true},
+		{name: "validated aggregate", event: `{"type":"response.created"}`, aggregate: true, ack: true, want: true},
+		{name: "unconfirmed", event: `{"type":"response.completed"}`},
+		{name: "missing terminal", event: `{"type":"response.created"}`, ack: true},
+		{name: "failure delivered", event: `{"type":"response.failed"}`, ack: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			owner, ctx := newStreamLifecycle(t.Context())
+			defer owner.Close()
+			state := &PersistenceState{}
+			source := &deliveryCloseObserver{state: state}
+			source.events = []*httpclient.StreamEvent{{Data: []byte(tc.event)}}
+			transformer := &mockInboundTransformer{
+				aggregateMeta:         llm.ResponseMeta{ID: "resp_1", Completed: tc.aggregate},
+				aggregateResponseBody: []byte(`{"id":"resp_1"}`),
+			}
+			stream := NewInboundPersistentStream(ctx, source, nil, nil, nil, transformer, nil, state)
+			require.True(t, stream.Next())
+			stream.Current()
+			if tc.ack {
+				owner.AcknowledgeDelivery()
+			}
+			require.ErrorIs(t, stream.Close(), io.ErrClosedPipe)
+			require.NoError(t, stream.Close())
+			require.Equal(t, []bool{tc.want}, source.completed)
+			require.Equal(t, tc.want, state.StreamCompleted)
+		})
+	}
+}
+
 // createTestRequestService creates a minimal request service for testing.
 func createTestRequestService(t *testing.T, client *ent.Client) *biz.RequestService {
 	t.Helper()

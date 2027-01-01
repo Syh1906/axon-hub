@@ -234,6 +234,10 @@ func (s *healthGateStream) Close() error {
 		switch {
 		case s.state.StreamCompleted:
 			outcome = biz.HealthGateOutcomeSuccess
+		case s.state.OutboundStreamTerminal == streamTerminalCompleted && streamErr == nil:
+			// A completed provider response without confirmed client delivery
+			// neither proves a broken connection nor completes a recovery probe.
+			outcome = biz.HealthGateOutcomeNeutral
 		case healthGateClientCanceled(titleHealthContext(s.ctx, streamErr)):
 			outcome = biz.HealthGateOutcomeNeutral
 		case continuationError:
@@ -254,7 +258,9 @@ func (s *healthGateStream) Close() error {
 				m.lastFault = routeFault(s.ctx, s.state, streamErr)
 			}
 			m.finishActive(s.ctx)
-			m.finishSession(s.ctx, outcome == biz.HealthGateOutcomeSuccess && !healthGateClientCanceled(s.ctx))
+			// Delivery was settled before Close. A subsequent disconnect cannot
+			// revoke the acknowledged turn or its session ownership.
+			m.finishSession(s.ctx, outcome == biz.HealthGateOutcomeSuccess)
 		}
 	})
 	return closeErr

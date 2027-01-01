@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,14 +14,18 @@ import (
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/channel"
+	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
+	"github.com/looplj/axonhub/internal/server/events"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
 	"github.com/looplj/axonhub/llm/pipeline/stream"
 	"github.com/looplj/axonhub/llm/streams"
+	"github.com/looplj/axonhub/llm/transformer/anthropic"
 	"github.com/looplj/axonhub/llm/transformer/openai"
+	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
 func healthGateOrchestratorFixture(t *testing.T, ctx context.Context, client *ent.Client, executor pipeline.Executor, channels ...*ent.Channel) (context.Context, *ChatCompletionOrchestrator, *biz.HealthGate) {
@@ -207,6 +212,212 @@ func TestHealthGateOrchestrator_LastResortErrorContract(t *testing.T) {
 				expectedState = biz.HealthGateStateOpen
 			}
 			require.Equal(t, expectedState, healthGateInspect(t, gate, biz.HealthGateKey{ChannelID: ch.ID, ActualModel: "gpt-4"}, healthGateResolver(cfg)).State)
+		})
+	}
+}
+
+func TestHealthGateResponsesToolDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		webSocket   bool
+		probe       bool
+		cancelAfter bool
+		unconfirmed bool
+		writeErr    error
+	}{
+		{name: "HTTP"},
+		{name: "WebSocket", webSocket: true},
+		{name: "WebSocket recovery", webSocket: true, probe: true},
+		{name: "canceled after delivery", webSocket: true, cancelAfter: true},
+		{name: "no delivery confirmation", webSocket: true, unconfirmed: true},
+		{name: "downstream write failure", webSocket: true, writeErr: errors.New("client write failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := &mockExecutor{streamEvents: []*httpclient.StreamEvent{
+				{Data: []byte(`{"type":"response.created","response":{"id":"resp_tool","model":"gpt-4","status":"in_progress","output":[]}}`)},
+				{Data: []byte(`{"type":"response.output_item.added","output_index":0,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"count","arguments":""}}`)},
+				{Data: []byte(`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_1","delta":"{}"}`)},
+				{Data: []byte(`{"type":"response.function_call_arguments.done","output_index":0,"item_id":"fc_1","arguments":"{}"}`)},
+				{Data: []byte(`{"type":"response.output_item.done","output_index":0,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"count","arguments":"{}","status":"completed"}}`)},
+				{Data: []byte(`{"type":"response.completed","response":{"id":"resp_tool","model":"gpt-4","status":"completed","output":[{"id":"fc_1","type":"function_call","call_id":"call_1","name":"count","arguments":"{}","status":"completed"}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}`)},
+			}}
+			ctx, processor, db, candidate := responsesOriginGateway(t, executor)
+			if tc.webSocket {
+				ctx = shared.WithResponsesWebSocket(ctx)
+			}
+			ctx = contexts.WithTrace(ctx, &ent.Trace{ID: 10, ThreadID: 20})
+			policy := processor.SystemService.RetryPolicyOrDefault(ctx)
+			policy.TraceStickyMode = biz.TraceStickyPreferPreviousChannel
+			require.NoError(t, processor.SystemService.SetRetryPolicy(ctx, policy))
+			gate := processor.ChannelService.HealthGate()
+			cfg := biz.ResolveHealthGateConfig(policy.HealthGateOrDefault(), candidate.Channel)
+			key := biz.HealthGateKey{ChannelID: candidate.Channel.ID, ActualModel: "gpt-4"}
+			if tc.probe {
+				for range cfg.FailureThreshold {
+					openHealthGateModel(t, gate, policy, candidate, key.ActualModel)
+				}
+				require.Equal(t, biz.HealthGateStateOpen, healthGateInspect(t, gate, key, healthGateResolver(cfg)).State)
+			}
+
+			for i := range cfg.ProbeSuccessThreshold {
+				turn, cancel := context.WithTimeout(ctx, 10*time.Second)
+				t.Cleanup(cancel)
+				result, err := processor.Process(turn, &httpclient.Request{Method: http.MethodPost, Body: []byte(`{"model":"gpt-4","stream":true,"input":"hello"}`)})
+				require.NoError(t, err)
+				stream := result.ChatCompletionStream
+				require.NotNil(t, stream)
+				t.Cleanup(func() { _ = stream.Close() })
+				if tc.webSocket {
+					executor.lastRequest.TransportTrace.RecordWebSocket(httpclient.WebSocketTimings{Connection: "new", Generation: uint64(i + 1)})
+				}
+				for stream.Next() {
+					if IsTerminalStreamEvent(stream.Current()) && !tc.unconfirmed {
+						err := stream.(streams.DeliveryBoundary).Deliver(turn, func() (bool, error) { return true, tc.writeErr })
+						require.ErrorIs(t, err, tc.writeErr)
+					}
+				}
+				require.NoError(t, stream.Err())
+				if tc.cancelAfter {
+					cancel()
+				}
+				require.NoError(t, stream.Close())
+				saved := db.Request.GetX(ctx, result.RequestID)
+				if tc.writeErr != nil || tc.unconfirmed {
+					require.Equal(t, request.StatusFailed, saved.Status)
+					require.NotNil(t, saved.Failure)
+					require.Equal(t, "delivery", saved.Failure.Stage)
+				} else {
+					require.Equal(t, request.StatusCompleted, saved.Status)
+				}
+			}
+			snapshot := healthGateSnapshot(t, gate, key.ChannelID, healthGateResolver(cfg))
+			require.Len(t, snapshot, 1)
+			require.Zero(t, snapshot[0].ConsecutiveFailures)
+			if tc.probe {
+				// Real failures remain visible for the configured unstable window.
+				require.Equal(t, biz.HealthGateStateUnstable, snapshot[0].State)
+			} else {
+				require.Equal(t, biz.HealthGateStateHealthy, snapshot[0].State)
+			}
+			owner, found, err := processor.RequestService.GetSessionOwner(ctx, 20, 10)
+			require.NoError(t, err)
+			require.Equal(t, tc.writeErr == nil && !tc.unconfirmed, found)
+			if found {
+				require.Equal(t, key.ChannelID, owner.ChannelID)
+			}
+			require.Equal(t, int64(cfg.ProbeSuccessThreshold), executor.requestCalls.Load())
+		})
+	}
+}
+
+func TestHealthGateOrchestrator_ResponsesConversionError(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		lastFrame string
+		readErr   error
+		wantErr   error
+	}{
+		{"bare done", "[DONE]", nil, llm.ErrStreamIncomplete},
+		{"reset after bare done", "[DONE]", io.ErrUnexpectedEOF, io.ErrUnexpectedEOF},
+		{"incomplete tool", `{"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"count","arguments":"{"}]}}`, nil, httpclient.ErrRequestMayHaveExecuted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := &mockExecutorWithErrorStream{events: []*httpclient.StreamEvent{
+				{Data: []byte(`{"type":"response.created","response":{"id":"resp_1","model":"gpt-4","status":"in_progress","output":[]}}`)},
+				{Data: []byte(`{"type":"response.output_text.delta","output_index":0,"item_id":"msg_1","content_index":0,"delta":"partial"}`)},
+				{Data: []byte(tc.lastFrame)},
+			}, streamErr: tc.readErr}
+			ctx, processor, db, candidate := responsesOriginGateway(t, executor)
+			processor.Inbound = openai.NewInboundTransformer()
+			result, err := processor.Process(ctx, buildTestRequest("gpt-4", "hello", true))
+			require.NoError(t, err)
+			stream := result.ChatCompletionStream
+			defer stream.Close()
+			for stream.Next() {
+				_ = stream.Current()
+			}
+			require.ErrorIs(t, stream.Err(), tc.wantErr)
+			require.NoError(t, stream.Close())
+			require.Equal(t, request.StatusFailed, db.Request.GetX(ctx, result.RequestID).Status)
+			cfg := biz.ResolveHealthGateConfig(processor.SystemService.RetryPolicyOrDefault(ctx).HealthGateOrDefault(), candidate.Channel)
+			snapshot := healthGateSnapshot(t, processor.ChannelService.HealthGate(), candidate.Channel.ID, healthGateResolver(cfg))
+			require.Len(t, snapshot, 1)
+			require.Equal(t, biz.HealthGateStateUnstable, snapshot[0].State)
+		})
+	}
+}
+
+func TestHealthGateOrchestrator_ConvertedChatCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		stopReason bool
+		tailError  bool
+		failure    string
+	}{
+		{name: "synthetic done after partial output", failure: ErrStreamIncomplete.Error()},
+		{name: "validated aggregate", stopReason: true},
+		{name: "error during tail collection", stopReason: true, tailError: true, failure: "late provider error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := &mockExecutor{streamEvents: []*httpclient.StreamEvent{
+				{Type: "message_start", Data: []byte(`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"gpt-4","usage":{"input_tokens":2,"output_tokens":1}}}`)},
+				{Type: "content_block_start", Data: []byte(`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`)},
+				{Type: "content_block_delta", Data: []byte(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}`)},
+			}}
+			if tc.stopReason {
+				executor.streamEvents = append(executor.streamEvents, &httpclient.StreamEvent{Type: "message_delta", Data: []byte(`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}`)})
+			}
+			if tc.tailError {
+				executor.streamEvents = append(executor.streamEvents, &httpclient.StreamEvent{Type: "error", Data: []byte(`{"type":"error","error":{"type":"api_error","message":"late provider error"}}`)})
+			}
+			ctx, db := setupTest(t)
+			ch := createTestChannel(t, ctx, db)
+			ctx, processor, gate := healthGateOrchestratorFixture(t, ctx, db, executor, ch)
+			out, err := anthropic.NewOutboundTransformer("https://example.invalid/v1", "synthetic")
+			require.NoError(t, err)
+			candidate := processor.channelSelector.(*staticChannelSelector).candidates[0]
+			candidate.Channel.Outbound = out
+			candidate.APIFormat = string(out.APIFormat())
+			bus := events.NewBus()
+			defer bus.Close(context.Background())
+			processor.EventBus = bus
+			failed := subscribeOrchestratorEvent(t, bus, events.TypeRequestFailed)
+
+			result, err := processor.Process(ctx, buildTestRequest("gpt-4", "hello", true))
+			require.NoError(t, err)
+			stream := result.ChatCompletionStream
+			defer stream.Close()
+			for stream.Next() {
+				if IsTerminalStreamEvent(stream.Current()) {
+					require.NoError(t, stream.(streams.DeliveryBoundary).Deliver(ctx, func() (bool, error) { return true, nil }))
+					if tc.tailError {
+						break
+					}
+				}
+			}
+			if !tc.stopReason {
+				// EOF finalizes the source even though conversion wrote [DONE].
+				require.ErrorIs(t, stream.Err(), ErrStreamIncomplete)
+			} else {
+				require.NoError(t, stream.Err())
+			}
+			require.NoError(t, stream.Close())
+			cfg := biz.ResolveHealthGateConfig(processor.SystemService.RetryPolicyOrDefault(ctx).HealthGateOrDefault(), candidate.Channel)
+			snapshot := healthGateSnapshot(t, gate, ch.ID, healthGateResolver(cfg))
+			require.Len(t, snapshot, 1)
+			saved := db.Request.GetX(ctx, result.RequestID)
+			execution := db.RequestExecution.Query().OnlyX(ctx)
+			require.Equal(t, string(execution.Status), string(saved.Status))
+			if tc.failure == "" {
+				require.Equal(t, request.StatusCompleted, saved.Status)
+				require.Equal(t, biz.HealthGateStateHealthy, snapshot[0].State)
+			} else {
+				require.Equal(t, request.StatusFailed, saved.Status)
+				require.Equal(t, biz.HealthGateStateUnstable, snapshot[0].State)
+				require.Contains(t, execution.ErrorMessage, tc.failure)
+				require.Equal(t, tc.failure, snapshot[0].LastError)
+				require.Equal(t, tc.failure, requireOrchestratorEvent(t, failed).Data["errorMessage"])
+			}
 		})
 	}
 }

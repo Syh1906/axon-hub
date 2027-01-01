@@ -122,7 +122,6 @@ func (ts *InboundPersistentStream) Current() *httpclient.StreamEvent {
 				ts.terminalState = ts.terminalTracker.TerminalState()
 				ts.terminalState = ts.finalTerminalState()
 				ts.outcome.observeTerminalEvent(ts.terminalState, event)
-				ts.state.StreamCompleted = ts.outcome.deliveryState() == streamTerminalCompleted
 				ts.stateMu.Unlock()
 			}
 		}
@@ -352,11 +351,10 @@ func (ts *InboundPersistentStream) Close() error {
 	ts.outcome.observeDeliveryError(deliveryCtx.Err())
 	ts.stateMu.Unlock()
 
-	// The lifecycle finalizes the upstream attempt before the chain is closed:
-	// closing the chain may cancel the attempt's transport before its tail is read.
+	// Drain the provider tail first. Closing the transformed chain also settles
+	// health and session ownership, which need the final delivery decision below.
 	if ts.lifecycle != nil {
 		ts.lifecycle.Close()
-		_ = ts.stream.Close()
 	}
 
 	ts.stateMu.Lock()
@@ -367,20 +365,11 @@ func (ts *InboundPersistentStream) Close() error {
 		ts.state.DeliveryAcknowledged = true
 	}
 	ctx := ts.ctx
-	// Close is idempotent; publish only after the final outcome and persistence
-	// have been resolved, including failures arriving after Process returned.
-	defer func() {
-		if ts.terminalState == streamTerminalNone || ts.terminalState == streamTerminalCompleted {
-			return
-		}
-		publishRequestFailed(context.WithoutCancel(ctx), ts.state, ts.outcome.deliveryDecision().cause)
-	}()
-
-	log.Debug(ctx, "Closing persistent stream", log.Int("chunk_count", ts.count), log.Bool("request_completed", ts.state.StreamCompleted))
 
 	if requestWasInterrupted(ctx) && !ts.outcome.deliveryAcknowledged {
 		ts.terminalState = streamTerminalCanceled
 		ts.outcome.observeDeliveryError(biz.ErrRequestInterrupted)
+		closeErr := ts.stream.Close()
 		if ts.request != nil {
 			persistCtx, cancel := xcontext.DetachWithTimeout(ctx, 10*time.Second)
 			defer cancel()
@@ -388,38 +377,23 @@ func (ts *InboundPersistentStream) Close() error {
 				log.Warn(ctx, "Failed to persist interrupted request", log.Cause(err))
 			}
 		}
-		return ts.stream.Close()
+		publishRequestFailed(context.WithoutCancel(ctx), ts.state, biz.ErrRequestInterrupted)
+		return closeErr
 	}
 
 	streamErr := ts.Err()
 	ctxErr := ctx.Err()
 	ts.outcome.observeTransportError(streamErr)
 	ts.outcome.observeContextError(ctxErr)
-	decision := ts.outcome.deliveryDecision()
-	deliveryBlocked := ts.outcome.finalDecision().state == streamTerminalCompleted && decision.state != streamTerminalCompleted
 	ts.terminalState = ts.finalTerminalState()
-	if ts.outcome.hasFinalEvidence() {
-		ts.terminalState = decision.state
-		ts.state.StreamCompleted = ts.terminalState == streamTerminalCompleted
-	}
+	hasTerminal := ts.terminalState != streamTerminalNone
 
-	// A terminal event carries the final stream outcome. Persist its structured
-	// response even if a transport or context error arrives afterward.
-	if ts.terminalState != streamTerminalNone && !deliveryBlocked {
-		log.Debug(ctx, "Stream terminal event received, performing final persistence",
-			log.String("terminal_state", string(ts.terminalState)))
-		ts.persistResponseChunks(ctx)
-
-		return ts.stream.Close()
-	}
-
-	// If we haven't received a terminal event, check if the chunks we DO have form a complete response.
-	// This handles models that aggregate internally (like Codex) or upstream proxy hung connections
-	// where the provider sent the full JSON payload but failed to send [DONE] before dropping.
+	// Without a terminal event, only a validated aggregate can prove completion.
+	// Reuse the result for persistence.
 	var responseBody []byte
 	var meta llm.ResponseMeta
 	var aggErr error
-	if ts.count > 0 && !ts.outcome.hasFinalEvidence() {
+	if ts.count > 0 && !hasTerminal {
 		responseBody, meta, aggErr = ts.aggregate(context.WithoutCancel(ctx))
 		aggregatedCompleted := isCompletedAggregated(meta)
 		if ts.request != nil && ts.request.Format == llm.APIFormatOpenAIChatCompletion.String() &&
@@ -437,59 +411,44 @@ func (ts *InboundPersistentStream) Close() error {
 			} else {
 				ts.outcome.observeAggregatedCompletion(true)
 			}
-			ts.state.StreamCompleted = true
 		}
 	}
-	if ts.outcome.hasFinalEvidence() {
-		ts.terminalState = ts.outcome.deliveryDecision().state
-		ts.state.StreamCompleted = ts.terminalState == streamTerminalCompleted
-	}
-	decision = ts.outcome.deliveryDecision()
-	if ts.terminalState == streamTerminalNone {
-		ts.terminalState = decision.state
-	}
-
-	if decision.state != streamTerminalCompleted && (streamErr != nil || ctxErr != nil) {
-		persistCtx := context.WithoutCancel(ctx)
-
-		if ts.request != nil {
-			if err := ts.persistStreamFailure(persistCtx, decision.cause); err != nil {
-				log.Warn(persistCtx, "Failed to update request status from error", log.Cause(err))
-			}
+	decision := ts.outcome.deliveryDecision()
+	deliveryBlocked := ts.terminalState == streamTerminalCompleted && !ts.outcome.deliveryAcknowledged
+	switch {
+	case hasTerminal && ts.terminalState != streamTerminalCompleted:
+		// A provider failure may arrive after the converted stop was written.
+		decision.state = ts.terminalState
+		if streamErr != nil && ts.outcome.terminalState != ts.terminalState {
+			decision.cause = streamErr
 		}
-
-		return ts.stream.Close()
+	case decision.state == streamTerminalCompleted && errors.Is(streamErr, ErrStreamIncomplete):
+		// An acknowledged synthetic stop cannot complete a truncated source.
+		decision = streamOutcomeDecision{state: streamTerminalIncomplete, cause: streamErr}
+		hasTerminal = false
 	}
+	ts.terminalState = decision.state
+	ts.state.StreamCompleted = ts.terminalState == streamTerminalCompleted
+	closeErr := ts.stream.Close()
+	log.Debug(ctx, "Closing persistent stream", log.Int("chunk_count", ts.count), log.String("terminal_state", string(ts.terminalState)))
 
-	// If the stream ended without a terminal event and we couldn't determine it was
-	// completed through aggregation, mark it as incomplete/failed. This handles the case
-	// where the upstream connection drops silently (EOF) without sending a terminal event,
-	// which would otherwise fall through and incorrectly mark the request as "completed".
-	if decision.state != streamTerminalCompleted {
-		log.Debug(ctx, "Stream ended without terminal event or completed response, treating as incomplete")
-
-		persistCtx := context.WithoutCancel(ctx)
-		// Persist partial chunks with the failed status for debugging.
-		if ts.request != nil {
-			if err := ts.persistStreamFailure(persistCtx, decision.cause); err != nil {
-				log.Warn(persistCtx, "Failed to update request status from error", log.Cause(err))
-			}
-		}
-
-		return ts.stream.Close()
-	}
-
-	// Stream completed successfully - perform final persistence
-	log.Debug(ctx, "Stream completed successfully, performing final persistence")
-
-	// We already aggregated the chunks above, so pass them directly to avoid double-aggregation
-	if len(responseBody) > 0 {
-		ts._persistResponse(context.WithoutCancel(ctx), responseBody, meta)
-	} else {
+	// Preserve structured provider failures, but record a failed terminal write
+	// as a delivery error even if the provider completed successfully.
+	switch {
+	case hasTerminal && !deliveryBlocked:
 		ts.persistResponseChunks(ctx)
+	case ts.state.StreamCompleted:
+		ts._persistResponse(context.WithoutCancel(ctx), responseBody, meta)
+	case ts.request != nil:
+		if err := ts.persistStreamFailure(context.WithoutCancel(ctx), decision.cause); err != nil {
+			log.Warn(ctx, "Failed to update request status from error", log.Cause(err))
+		}
 	}
 
-	return ts.stream.Close()
+	if !ts.state.StreamCompleted {
+		publishRequestFailed(context.WithoutCancel(ctx), ts.state, decision.cause)
+	}
+	return closeErr
 }
 
 func (ts *InboundPersistentStream) persistResponseChunks(ctx context.Context) {

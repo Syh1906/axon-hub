@@ -284,8 +284,13 @@ func TestAggregateStreamChunksKeepsToolCallsFromAllChunks(t *testing.T) {
 		{Data: []byte(`{"model":"qwen3","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"get_time","arguments":{"tz":"CET"}}}]},"done":true,"done_reason":"stop"}`)},
 	}
 
-	body, _, err := transformer.AggregateStreamChunks(context.Background(), nil, chunks)
+	_, partial, err := transformer.AggregateStreamChunks(t.Context(), nil, chunks[:1])
 	require.NoError(t, err)
+	require.False(t, partial.Completed, "a tool call can precede the last chunk")
+
+	body, meta, err := transformer.AggregateStreamChunks(t.Context(), nil, chunks)
+	require.NoError(t, err)
+	require.True(t, meta.Completed)
 
 	var resp llm.Response
 	require.NoError(t, json.Unmarshal(body, &resp))
@@ -296,4 +301,19 @@ func TestAggregateStreamChunksKeepsToolCallsFromAllChunks(t *testing.T) {
 	require.Equal(t, "get_weather", calls[0].Function.Name)
 	require.Equal(t, "get_time", calls[1].Function.Name)
 	require.NotEqual(t, calls[0].ID, calls[1].ID)
+}
+
+func TestAggregateStreamCompletionWithoutDoneReason(t *testing.T) {
+	transformer, err := NewOutboundTransformerWithConfig(&Config{BaseURL: "https://example.invalid"})
+	require.NoError(t, err)
+	chunks := []*httpclient.StreamEvent{
+		{Data: []byte(`{"model":"qwen3","message":{"role":"assistant","content":"ok"},"done":false}`)},
+		{Data: []byte(`{"model":"qwen3","done":true}`)},
+	}
+	_, partial, err := transformer.AggregateStreamChunks(t.Context(), nil, chunks[:1])
+	require.NoError(t, err)
+	require.False(t, partial.Completed)
+	_, complete, err := transformer.AggregateStreamChunks(t.Context(), nil, chunks)
+	require.NoError(t, err)
+	require.True(t, complete.Completed)
 }

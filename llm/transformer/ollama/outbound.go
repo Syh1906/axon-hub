@@ -534,6 +534,7 @@ func (t *OutboundTransformer) AggregateStreamChunks(ctx context.Context, _ *http
 
 type chatAggregation struct {
 	hasChunks                  bool
+	done                       bool
 	err                        error
 	fullContent, fullThinking  strings.Builder
 	model, finishReason        string
@@ -573,8 +574,11 @@ func (a *chatAggregation) Add(ctx context.Context, chunk *httpclient.StreamEvent
 		a.evalCount = ollamaResp.EvalCount
 	}
 
-	if ollamaResp.Done && ollamaResp.DoneReason != "" {
-		a.finishReason = ollamaResp.DoneReason
+	if ollamaResp.Done {
+		a.done = true
+		if ollamaResp.DoneReason != "" {
+			a.finishReason = ollamaResp.DoneReason
+		}
 	}
 }
 
@@ -654,7 +658,8 @@ func (a *chatAggregation) Result() ([]byte, llm.ResponseMeta, error) {
 	}
 
 	return body, llm.ResponseMeta{
-		ID: fmt.Sprintf("ollama-%s", a.model),
+		ID:        fmt.Sprintf("ollama-%s", a.model),
+		Completed: a.done,
 		Usage: &llm.Usage{
 			PromptTokens:     a.promptEvalCount,
 			CompletionTokens: a.evalCount,

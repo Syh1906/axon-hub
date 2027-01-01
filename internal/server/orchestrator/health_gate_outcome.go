@@ -24,7 +24,10 @@ func healthGateClientCanceled(ctx context.Context) bool {
 	}
 	if owner := streamLifecycleFromContext(ctx); owner != nil {
 		owner.mu.Lock()
-		cleanup := owner.closed && owner.downstream.Err() == nil && (owner.shutdown == nil || owner.shutdown.Err() == nil)
+		// A write failure or admin interruption can precede downstream context
+		// cancellation. Closing the lifecycle must not erase that evidence.
+		cleanup := owner.closed && owner.deliveryErr == nil && owner.downstream.Err() == nil &&
+			(owner.shutdown == nil || owner.shutdown.Err() == nil)
 		owner.mu.Unlock()
 		// Finalizing an unread/incomplete stream cancels its execution locally.
 		// It must not turn an observed upstream disconnect into client cancellation.
