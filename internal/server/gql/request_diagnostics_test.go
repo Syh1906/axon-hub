@@ -424,6 +424,13 @@ func TestRequestListCalculatedFieldsDoNotSelectPayloadColumns(t *testing.T) {
 	} } } }`)
 	require.NotEmpty(t, statements)
 	for _, statement := range statements {
+		// The continuation join compares only Thread-Id inside SQLite. Keep
+		// rejecting the full headers and any other payload access.
+		for _, alias := range []string{"continuation_previous", "continuation_current"} {
+			thread := fmt.Sprintf("JSON_EXTRACT(`%s`.`request_headers`, '$.\"Thread-Id\"[0]')", alias)
+			statement = strings.ReplaceAll(statement, "TRIM("+thread+")", "thread_id")
+			statement = strings.ReplaceAll(statement, thread+" IS NULL", "thread_id IS NULL")
+		}
 		for _, column := range []string{"request_body", "response_body", "response_chunks", "request_headers", "response_headers", "routing_decision"} {
 			require.NotContains(t, statement, column, "list queries must stay small even when older rows retain large bodies")
 		}
