@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"context"
+	"net/url"
 	"time"
 
 	"github.com/looplj/axonhub/internal/log"
@@ -44,8 +45,13 @@ func (s *Session) balanceReader(ctx context.Context, key, path string, detected 
 	if detected != nil {
 		return detected
 	}
+	var query url.Values
+	if s.Provider == objects.UpstreamProviderSub2API {
+		// Older servers ignore the view and return the full response in the same request.
+		query = url.Values{"view": {"balance"}}
+	}
 	return func() (map[string]any, error) {
-		return s.Client.get(ctx, path, key, 0, nil, RefreshTimeout)
+		return s.Client.get(ctx, path, key, 0, query, RefreshTimeout)
 	}
 }
 

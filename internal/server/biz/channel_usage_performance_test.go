@@ -20,6 +20,31 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+func TestChannelTodayHourlyVersions(t *testing.T) {
+	for _, zone := range []string{"Asia/Kolkata", "America/New_York"} {
+		location, err := time.LoadLocation(zone)
+		require.NoError(t, err)
+		start := time.Date(2026, 11, 1, 0, 0, 0, 0, location)
+		end := start.AddDate(0, 0, 1)
+		var rows []*ent.StatisticsRevision
+		for _, project := range []int{0, 1, 5} {
+			for _, at := range []time.Time{time.Unix(0, 0), start.Truncate(time.Hour), start.Truncate(time.Hour).Add(2 * time.Hour), end.Add(-time.Minute).Truncate(time.Hour)} {
+				rows = append(rows, &ent.StatisticsRevision{ProjectID: project, OccurredAt: at, Version: "v"})
+			}
+		}
+		version := channelHourVersions(rows)
+		for from := start.UTC(); from.Before(end); {
+			until := from.Truncate(time.Hour).Add(time.Hour)
+			if until.After(end) {
+				until = end.UTC()
+			}
+			want := statisticsFingerprint(rows, from, until, consumptionSnapshotVersion)
+			require.Equal(t, want, version(from), zone)
+			from = until
+		}
+	}
+}
+
 // A large day must remain complete across pages, including tied timestamps and
 // records inserted out of chronological order. Keep timing informational.
 func TestChannelTodayUsageLargeDay(t *testing.T) {

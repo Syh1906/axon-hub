@@ -17,6 +17,40 @@ import (
 	"github.com/looplj/axonhub/llm/httpclient"
 )
 
+func TestSub2APIBalanceView(t *testing.T) {
+	for _, tc := range []struct {
+		name, response, amount, used string
+	}{
+		{"wallet", `{"mode":"unrestricted","isValid":true,"balance":12.5,"remaining":12.5}`, "12.5", ""},
+		{"subscription", `{"mode":"unrestricted","isValid":true,"remaining":12,"subscription":{}}`, "12", ""},
+		{"quota", `{"mode":"quota_limited","isValid":true,"quota":{"limit":10,"remaining":7,"used":3}}`, "7", "3"},
+		{"legacy", `{"isValid":true,"balance":5,"usage":{"total":{"actual_cost":1.5}}}`, "5", "1.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			client := balanceTestClient(t, func(r *http.Request) (time.Duration, int, string) {
+				calls.Add(1)
+				if r.URL.RequestURI() != "/v1/usage?view=balance" {
+					return 0, 400, `{}`
+				}
+				return 0, 200, tc.response
+			})
+			s := client.NewSession(objects.UpstreamProviderSub2API, nil)
+			result := s.Query(t.Context(), "fixture", EmptySnapshot(), true, false, time.Minute)
+			require.Equal(t, int32(1), calls.Load())
+			require.Equal(t, objects.UpstreamQuerySuccess, result.BalanceState)
+			require.Len(t, result.Balances, 1)
+			b := result.Balances[0]
+			require.Equal(t, tc.amount, b.Amount.String())
+			if tc.used == "" {
+				require.Nil(t, b.Used)
+			} else {
+				require.Equal(t, tc.used, b.Used.String())
+			}
+		})
+	}
+}
+
 // 使用虚拟时钟验证真实的请求截止时间，避免依赖外网或等待生产超时时长。
 func TestSlowBalanceIndependentOfRate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -89,6 +123,9 @@ func TestDetectionReusesOnlyTheCurrentKeysBalance(t *testing.T) {
 			case "/api/usage/token/":
 				return 30 * time.Second, 404, `{}`
 			case "/v1/usage":
+				if r.URL.Query().Get("view") != "balance" {
+					return 0, 400, `{}`
+				}
 				call := usageCalls.Add(1)
 				return 10 * time.Second, 200, fmt.Sprintf(`{"isValid":true,"balance":%d}`, call)
 			default:

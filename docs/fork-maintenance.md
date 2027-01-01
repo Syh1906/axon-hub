@@ -1,12 +1,14 @@
 # Fork 维护台账
 
-## 未发布：渠道余额按行更新
+## 渠道余额按行更新（v1.0.0-rc1-fork.68）
 
 [渠道列表](zh/guides/channel-management.md#查询上游余额与跟随倍率)按渠道刷新已启用且已关联账号的 Key。同步上游时核对列表摘要与完整详情的缓存隔离、手动刷新绕过到期判断、同账号查询复用和跨账号隔离。检查慢 Key 后的剩余任务仍逐把复核配置，Sub2API 先返回的金额或倍率可独立保存，管理地址变更后旧请求不能回填。
 
 管理接口增加 `refreshAssignedChannelUpstreams`，保留原逐 Key 接口。按渠道刷新也在 GraphQL 请求级事务之外执行。前后端需配套更新，无数据库迁移。
 
-## 未发布：本地续聊失败后的完整输入接续
+Sub2API 识别和刷新共用 [余额查询](../internal/server/biz/upstream/balance_query.go)，在 `/v1/usage` 请求中指定 `view=balance`，兼容旧站点的完整响应。核对钱包、订阅与 Key 额度，缺少累计消费时不填零。今日用量按 UTC 小时一次分配修订记录，复用全局元数据。用[小时缓存测试](../internal/server/biz/channel_usage_performance_test.go)核对半小时时区、夏令时、空小时、历史更正及回滚。
+
+## 本地续聊失败后的完整输入接续（v1.0.0-rc1-fork.68）
 
 [请求列表](zh/guides/codex-integration.md#本地续聊失败后补发完整输入)将确认未派发的本地历史缺失折叠到紧邻的成功补发。历史数据按查询时的证据判断，无需迁移。原始状态、用量、计费和渠道成功率口径保持不变。
 

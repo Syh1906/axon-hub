@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"hash"
 	"time"
 
 	"github.com/looplj/axonhub/internal/ent"
@@ -50,21 +51,41 @@ func readStatisticsRevisions(ctx context.Context, client *ent.Client, projectID 
 	return selected, nil
 }
 
+type revisionDigest struct {
+	sum hash.Hash
+	enc *json.Encoder
+}
+
+func newRevisionDigest(version int) revisionDigest {
+	sum := sha256.New()
+	enc := json.NewEncoder(sum)
+	_ = enc.Encode(version)
+	return revisionDigest{sum, enc}
+}
+
+func (d revisionDigest) add(row *ent.StatisticsRevision) {
+	if row.OccurredAt.Equal(time.Unix(0, 0)) {
+		_ = d.enc.Encode([]any{row.ProjectID, row.Version})
+	} else {
+		_ = d.enc.Encode([]any{row.ProjectID, row.OccurredAt.Unix(), row.Version})
+	}
+}
+
+func (d revisionDigest) hex(n int) string {
+	return hex.EncodeToString(d.sum.Sum(nil)[:n])
+}
+
 func statisticsFingerprint(rows []*ent.StatisticsRevision, start, end time.Time, version int) string {
-	hash := sha256.New()
-	metadata := sha256.New()
-	encoder := json.NewEncoder(hash)
-	metaEncoder := json.NewEncoder(metadata)
-	_ = encoder.Encode(version)
-	_ = metaEncoder.Encode(version)
+	metadata, data := newRevisionDigest(version), newRevisionDigest(version)
+	start = start.UTC().Truncate(time.Hour)
 	for _, row := range rows {
 		if row.OccurredAt.Equal(time.Unix(0, 0)) {
-			_ = metaEncoder.Encode([]any{row.ProjectID, row.Version})
-		} else if !row.OccurredAt.Before(start.UTC().Truncate(time.Hour)) && row.OccurredAt.Before(end) {
-			_ = encoder.Encode([]any{row.ProjectID, row.OccurredAt.Unix(), row.Version})
+			metadata.add(row)
+		} else if !row.OccurredAt.Before(start) && row.OccurredAt.Before(end) {
+			data.add(row)
 		}
 	}
-	return hex.EncodeToString(metadata.Sum(nil)[:16]) + ":" + hex.EncodeToString(hash.Sum(nil)[:15])
+	return metadata.hex(16) + ":" + data.hex(15)
 }
 
 func sameStatisticsMetadata(a, b string) bool {

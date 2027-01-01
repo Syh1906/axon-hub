@@ -46,6 +46,34 @@ type channelUsageHourCache struct {
 	entries *lru.Cache[channelHourKey, channelHourValue]
 }
 
+// Partition once per snapshot. Global metadata applies to every hour, including
+// empty hours, which can share one version. Keep project order within each hour.
+func channelHourVersions(rows []*ent.StatisticsRevision) func(time.Time) string {
+	metadata := newRevisionDigest(consumptionSnapshotVersion)
+	byHour := make(map[int64]revisionDigest)
+	for _, row := range rows {
+		if row.OccurredAt.Equal(time.Unix(0, 0)) {
+			metadata.add(row)
+			continue
+		}
+		hour := row.OccurredAt.Truncate(time.Hour).Unix()
+		data, ok := byHour[hour]
+		if !ok {
+			data = newRevisionDigest(consumptionSnapshotVersion)
+			byHour[hour] = data
+		}
+		data.add(row)
+	}
+	prefix := metadata.hex(16) + ":"
+	empty := prefix + newRevisionDigest(consumptionSnapshotVersion).hex(15)
+	return func(from time.Time) string {
+		if hour, ok := byHour[from.Truncate(time.Hour).Unix()]; ok {
+			return prefix + hour.hex(15)
+		}
+		return empty
+	}
+}
+
 func (svc *ChannelService) channelUsageWithModels(ctx context.Context, client *ent.Client, ids []int, start, end time.Time) ([]*objects.ChannelTodayUsage, error) {
 	// A caller-owned transaction may still roll back. Keep its reads and
 	// derived prices local to that transaction.
@@ -77,12 +105,13 @@ func (svc *ChannelService) channelUsageWithModels(ctx context.Context, client *e
 			ids        []int
 		}
 		var ranges []missingRange
+		hourVersion := channelHourVersions(revisions)
 		for from := start.UTC(); from.Before(end); {
 			until := from.Truncate(time.Hour).Add(time.Hour)
 			if until.After(end) {
 				until = end.UTC()
 			}
-			version := statisticsFingerprint(revisions, from, until, consumptionSnapshotVersion)
+			version := hourVersion(from)
 			var missing []int
 			for _, id := range ids {
 				key := channelHourKey{id, from.Unix(), until.Unix()}
