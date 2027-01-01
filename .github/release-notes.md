@@ -1,24 +1,19 @@
-# v1.0.0-rc1-fork.67
+# v1.0.0-rc1-fork.68
 
-## 渠道与模型缓存命中率及有效时长只读查询（Issue #14）
+## 渠道余额和倍率刷新
 
-- 在 `/admin/graphql` 新增只读查询 `channelModelCacheRetentionStats`，按「渠道 × 实际执行模型」汇总全量缓存命中率（64 位 `Int64` Token 计数）及同会话续轮缓存有效时长，同时输出 `rawDataAvailableFrom` 与 `partialRawCoverage` 区分无记录与历史明细已清理。
-- 服务账号需同时持有 `read_requests` 与 `read_channels` 且严格按所属 `project_id` 隔离聚合事实、硬删渠道快照回填、跨窗口回溯与 60 秒结果缓存，拒绝 `personal` 密钥与越权 `projectID`；管理员用户按系统/项目级权限查询，绝不暴露密钥、内部 `key_ref` 或 `base_url`。
-- 在 OpenAI Chat/Images/Responses、Anthropic、Gemini 及 OpenRouter、NanoGPT、Cline、Copilot、Sub2API 等出站路径记录显式缓存读量上报标记，经 `usage_logs.prompt_cached_tokens_reported` 与 `budget_charges.usage_cached_tokens_reported` 持久化并纳入在线备份与恢复，区分「明确上报 0 缓存读量」与「未上报缓存详情」。
-- 续轮配对统一基于采用执行的创建时间轴批量回溯跨窗口前驱与三态上游身份，在完整同模型跨渠道会话序列上划分互斥五桶，并在有效样本达到门槛后计算夹紧在 `[300s, maxGapSeconds]` 的参考推测时长。
+- 批量刷新时，先完成的渠道可以立即查看结果、再次刷新。慢渠道继续等待自己的上游响应。Sub2API 的余额与倍率分开处理，先成功的一项可先显示，另一项超时会单独提示。
+- 进入列表时先展示已保存的结果，只自动查询到期渠道。按渠道合并已关联的 Key 刷新，同一轮复用同账号的查询，保留手动强制刷新和逐 Key 操作。
+- Sub2API 余额查询使用 `/v1/usage?view=balance`。支持该视图的站点可跳过历史统计，忽略该参数的旧站点仍可返回完整结果。实际提速取决于上游支持情况。
+- 列表减少详情字段读取，今日用量减少重复的小时缓存校验。汇总和各模型明细仍来自同一份数据，查看明细无需再次查询。
 
-## Responses WebSocket 大历史续聊、连接复用与传输观测
+## 续聊记录与 Codex
 
-- 引入 Responses HTTP 转 WS 超过 16 MiB 大历史混合前缀证据（支持 `off`/`shadow`/`trial` 灰度与单连接模式锁定），默认关闭；延后 `enforce` 路径的 PNG 压缩至写帧与 HTTP 回退阶段，避免压缩前后与前缀匹配冲突。
-- 过滤反代源端口头（`X-Real-Port`、`X-Remote-Port`、`X-Client-Port`）避免无谓打散 WS 连接池，新增 21 MiB 请求体零拷贝协议适配、分段传输耗时、脱敏连接池未命中归因、工具调用首字计时及不可恢复拒收关联日志。
-
-## 宿主机容量治理与依赖整理
-
-- 新增 `scripts/maintenance/compose_disk.py` 及配套单测、systemd 与 logrotate 模板，支持在部署验收后按目录锁和升级收据安全清理旧镜像并定期记录磁盘与数据库容量。
-- 同步 `go.mod` 直接依赖声明并清理 `go.sum` 过期散列。
+- 本地续聊因历史缺失而未发往上游，客户端紧接着补发完整输入并成功时，请求列表将这两条记录合并展示。展开后可查看首次失败。原始状态、用量和计费保持不变。
+- 同步 Codex 0.180.0 模型目录和异步压缩配置。
 
 ## 升级与回退
 
-本版为精简正式版，提供 Linux amd64 和 arm64 镜像，固定摘要见 `release.json`。从 fork.66 升级时由 Ent 自动新增 `usage_logs.prompt_cached_tokens_reported` 与 `budget_charges.usage_cached_tokens_reported` 两列可空布尔列，无新增 data migration 或必填配置，升级无需创建数据库备份。
+本次正式版提供 Linux amd64 和 arm64 镜像，固定摘要见 `release.json`。从 fork.67 升级无需数据库迁移或新增必填配置。前后端请一并更新，已打开的管理页面请刷新。
 
-单实例重建会断开现有 WebSocket 并清空进程内历史，升级前请先核对在途请求。如需回退，可切回 fork.66 的固定镜像摘要；回退仅切回应用进程，不会撤销新增可空列及已写入的业务数据，且将失去本版的缓存命中率只读查询与 Responses WS 大历史优化。切换镜像不会撤销已发往上游的请求。
+单实例重建可能中断在途请求和 WebSocket 连接，进程内会话缓存会清空。需要回退时可切回 fork.67 的固定镜像摘要。切换镜像不会撤销已发往上游的请求或已写入的数据。
