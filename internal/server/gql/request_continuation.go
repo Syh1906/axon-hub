@@ -3,7 +3,6 @@ package gql
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"sync"
 
@@ -256,13 +255,16 @@ func queryRequestContinuationCounts(ctx context.Context, client *ent.Client, ids
 		ID    int `json:"id"`
 		Count int `json:"count"`
 	}
-	err := client.Request.Query().Where(request.IDIn(ids...)).Modify(func(q *sql.Selector) {
+	query := client.Request.Query().Where(request.IDIn(ids...)).Modify(func(q *sql.Selector) {
 		chain := sql.Table(continuationChainTable)
 		q.Prefix(requestContinuationChain(q.Dialect(), ids)).
 			Join(chain).On(q.C(request.FieldID), chain.C("root_id")).
 			Where(sql.ColumnsNEQ(chain.C("member_id"), chain.C("root_id"))).
 			Select(q.C(request.FieldID), sql.As(sql.Count("*"), "count")).GroupBy(q.C(request.FieldID))
-	}).Scan(ctx, &rows)
+	})
+	err := query.ReadWithoutJIT(ctx, func(ctx context.Context) error {
+		return query.Scan(ctx, &rows)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +294,7 @@ func withRequestContinuationCache(ctx context.Context) context.Context {
 	return context.WithValue(ctx, requestContinuationCacheKey{}, &requestContinuationCache{counts: make(map[int]int)})
 }
 
-func cacheRequestContinuationCounts(ctx context.Context, client *ent.Client, records []*ent.Request) error {
+func cacheRequestContinuationCounts(ctx context.Context, client *ent.Client, query *ent.RequestQuery, records []*ent.Request) error {
 	cache, ok := ctx.Value(requestContinuationCacheKey{}).(*requestContinuationCache)
 	if !ok || len(records) == 0 {
 		return nil
@@ -304,8 +306,13 @@ func cacheRequestContinuationCounts(ctx context.Context, client *ent.Client, rec
 		return nil
 	}
 	ids := make([]int, 0, len(records))
+	canFilter := query.HasContinuationFields()
 	for _, record := range records {
-		ids = append(ids, record.ID)
+		// Both backward links require a streaming API retry with an explicit
+		// turn. A history miss may lack a turn only on the previous request.
+		if !canFilter || (record.ContinuationKey != "" && record.Stream && record.Source == request.SourceAPI && record.TraceID > 0 && record.APIKeyID > 0) {
+			ids = append(ids, record.ID)
+		}
 	}
 	counts, err := queryRequestContinuationCounts(ctx, client, ids)
 	if err != nil {
@@ -313,7 +320,10 @@ func cacheRequestContinuationCounts(ctx context.Context, client *ent.Client, rec
 	}
 	cache.Lock()
 	defer cache.Unlock()
-	maps.Copy(cache.counts, counts)
+	// Cache zeroes as well, or field resolvers would query skipped rows one by one.
+	for _, record := range records {
+		cache.counts[record.ID] = counts[record.ID]
+	}
 	return nil
 }
 

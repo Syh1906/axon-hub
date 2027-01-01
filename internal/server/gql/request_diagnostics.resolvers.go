@@ -31,8 +31,14 @@ func (r *queryResolver) RequestContinuations(ctx context.Context, requestID obje
 	if _, err := r.client.Request.Query().Where(request.IDEQ(requestID.ID)).Select(request.FieldID).Only(ctx); err != nil {
 		return nil, err
 	}
-	page, err := requestContinuationHistoryQuery(r.client, requestID.ID).Paginate(ctx, after, first, nil, nil,
-		ent.WithRequestOrder(&ent.RequestOrder{Direction: entgql.OrderDirectionDesc, Field: ent.DefaultRequestOrder.Field}))
+	query := requestContinuationHistoryQuery(r.client, requestID.ID)
+	var page *ent.RequestConnection
+	err := query.ReadWithoutJIT(ctx, func(ctx context.Context) error {
+		var err error
+		page, err = query.Paginate(ctx, after, first, nil, nil,
+			ent.WithRequestOrder(&ent.RequestOrder{Direction: entgql.OrderDirectionDesc, Field: ent.DefaultRequestOrder.Field}))
+		return err
+	})
 	if err == nil && page != nil {
 		records := make([]*ent.Request, 0, len(page.Edges))
 		for _, edge := range page.Edges {
@@ -71,7 +77,10 @@ func (r *queryResolver) RequestLogStatusCounts(ctx context.Context, where *ent.R
 		Status request.Status `json:"status"`
 		Count  int            `json:"count"`
 	}
-	if err := query.GroupBy(request.FieldStatus).Aggregate(ent.Count()).Scan(ctx, &rows); err != nil {
+	err = readRequestLog(ctx, query, filter, func(ctx context.Context) error {
+		return query.GroupBy(request.FieldStatus).Aggregate(ent.Count()).Scan(ctx, &rows)
+	})
+	if err != nil {
 		return nil, err
 	}
 	counts := make(map[request.Status]int, len(rows))
@@ -97,29 +106,36 @@ func (r *queryResolver) RequestLogs(ctx context.Context, after *entgql.Cursor[in
 	if err != nil {
 		return nil, err
 	}
-	var page *ent.RequestConnection
-	if filter != nil && filter.Offset != nil {
-		if after != nil || before != nil || last != nil || first == nil {
-			return nil, fmt.Errorf("offset requires first and cannot be combined with cursor pagination")
-		}
-		page, err = paginateRequestLogOffset(ctx, query, *filter.Offset, first, orderBy, where)
-	} else {
-		page, err = query.Paginate(ctx, after, first, before, last, ent.WithRequestOrder(orderBy), ent.WithRequestFilter(where.Filter))
+	if filter != nil && filter.Offset != nil && (after != nil || before != nil || last != nil || first == nil) {
+		return nil, fmt.Errorf("offset requires first and cannot be combined with cursor pagination")
 	}
-	if err == nil && page != nil {
-		requests := make([]*ent.Request, 0, len(page.Edges))
+	var page *ent.RequestConnection
+	var requests []*ent.Request
+	err = readRequestLog(ctx, query, filter, func(ctx context.Context) error {
+		var err error
+		if filter != nil && filter.Offset != nil {
+			page, err = paginateRequestLogOffset(ctx, query, *filter.Offset, first, orderBy, where)
+		} else {
+			page, err = query.Paginate(ctx, after, first, before, last, ent.WithRequestOrder(orderBy), ent.WithRequestFilter(where.Filter))
+		}
+		if err != nil {
+			return err
+		}
+		requests = make([]*ent.Request, 0, len(page.Edges))
 		for _, edge := range page.Edges {
-			r.requestService.PopulateLiveStreamTiming(edge.Node)
 			requests = append(requests, edge.Node)
+		}
+		return cacheRequestContinuationCounts(ctx, r.client, query, requests)
+	})
+	if err == nil && page != nil {
+		for _, node := range requests {
+			r.requestService.PopulateLiveStreamTiming(node)
 		}
 		if err := cacheRequestChannels(ctx, r.client, requests); err != nil {
 			return nil, err
 		}
 		cacheRequestChannelSessions(ctx, r.client, requests, true)
 		r.primeRequestControls(ctx, requests)
-		if err := cacheRequestContinuationCounts(ctx, r.client, requests); err != nil {
-			return nil, err
-		}
 	}
 	return cacheRequestSpeeds(ctx, r.client, page, err)
 }

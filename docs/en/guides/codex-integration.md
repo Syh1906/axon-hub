@@ -119,6 +119,8 @@ Filters, pagination and status counts use the final request. A continuation acro
 
 GraphQL `requestLogs` returns individual requests by default. Set `filter.collapseContinuations=true` to group them. The `requestContinuations` query returns the history under the original access rules.
 
+On PostgreSQL, grouped request lists, grouped status counts and continuation queries disable just-in-time compilation within their own read-only transactions to reduce refresh latency. No global database setting needs to change.
+
 ##### Full input after a local history miss
 
 When the gateway cannot find the previous history, the client can remove `previous_response_id` and resend the full input. The list groups the local failure under the successful request when all of the following conditions hold. Expand the history to see `previous_response_not_found`. The local failure has no upstream execution and does not affect channel success rates.

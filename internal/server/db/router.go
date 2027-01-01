@@ -35,10 +35,18 @@ func (d *routerDriver) Exec(ctx context.Context, query string, args, v any) erro
 
 func (d *routerDriver) Query(ctx context.Context, query string, args, v any) error {
 	// Non-Ent queries (raw SQL) or mutations with RETURNING: fall back to master.
-	if ent.QueryFromContext(ctx) == nil || contexts.IsPrimaryRead(ctx) {
+	if ent.QueryFromContext(ctx) == nil {
 		return d.master.Query(ctx, query, args, v)
 	}
-	return d.replica.Query(ctx, query, args, v)
+	return d.ReadDriver(ctx).Query(ctx, query, args, v)
+}
+
+// ReadDriver preserves the normal Ent read route for scoped read-only queries.
+func (d *routerDriver) ReadDriver(ctx context.Context) dialect.Driver {
+	if contexts.IsPrimaryRead(ctx) {
+		return d.master
+	}
+	return d.replica
 }
 
 func (d *routerDriver) Tx(ctx context.Context) (dialect.Tx, error) {

@@ -1,5 +1,11 @@
 # Fork 维护台账
 
+## 请求列表的 PostgreSQL 查询开销（v1.0.0-rc1-fork.69）
+
+在大表上，PostgreSQL 可能为只返回几十行的续聊筛选编译整套关联条件。[请求查询](../internal/ent/request_log_read.go)在自有只读事务内执行 `SET LOCAL jit = off`，沿用原有主库或读副本路由。列表、翻页边界、总数和状态统计在启用折叠时使用该路径，递归计数和历史查询也受保护。整页没有可能接续的请求时，[计数缓存](../internal/server/gql/request_continuation.go)直接记录零，避免逐行补查。
+
+同步时核对[事务和连接复用测试](../internal/server/gql/request_log_postgres_test.go)、[读库路由测试](../internal/server/db/consumption_primary_test.go)和[续聊回归测试](../internal/server/gql/request_continuation_test.go)。变更续聊判定时同步核对前置条件。用 PostgreSQL 对比相同时间范围和页大小下的执行计划、编译耗时与结果，覆盖有接续和无接续两种页面。
+
 ## 渠道余额按行更新（v1.0.0-rc1-fork.68）
 
 [渠道列表](zh/guides/channel-management.md#查询上游余额与跟随倍率)按渠道刷新已启用且已关联账号的 Key。同步上游时核对列表摘要与完整详情的缓存隔离、手动刷新绕过到期判断、同账号查询复用和跨账号隔离。检查慢 Key 后的剩余任务仍逐把复核配置，Sub2API 先返回的金额或倍率可独立保存，管理地址变更后旧请求不能回填。

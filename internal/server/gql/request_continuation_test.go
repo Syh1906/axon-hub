@@ -482,6 +482,36 @@ func TestRequestContinuationGraphQLCountsAreBatched(t *testing.T) {
 	err = c.Post(`{ requestLogs(first:50) { edges { node { id } } } }`, &result)
 	require.NoError(t, err)
 	require.Zero(t, queries.Load(), "no continuation query when the field is not selected")
+
+	f.add(f.at.Add(time.Minute), "completed", "")
+	err = c.Post(`{ requestLogs(first:1,orderBy:{field:CREATED_AT,direction:DESC},filter:{collapseContinuations:true}) { edges { node { id count:continuationCount } } } }`, &result)
+	require.NoError(t, err)
+	require.Len(t, result.RequestLogs.Edges, 1)
+	require.Zero(t, result.RequestLogs.Edges[0].Node.Count)
+	require.Zero(t, queries.Load(), "a page without a turn cannot have predecessors, including resolver fallbacks")
+
+	var aliased struct {
+		RequestLogs struct {
+			Edges []struct {
+				Node struct {
+					ID     string
+					Status string
+					Source string
+				}
+			}
+			Other []struct{ Node struct{ Count int } }
+		}
+	}
+	err = c.Post(`{ requestLogs(first:50,filter:{collapseContinuations:true}) {
+		edges { node { id status source } }
+		other:edges { node { count:continuationCount } }
+	} }`, &aliased)
+	require.NoError(t, err)
+	total = 0
+	for _, edge := range aliased.RequestLogs.Other {
+		total += edge.Node.Count
+	}
+	require.Equal(t, 1, total, "a partial node projection must not hide a continuation requested via another alias")
 }
 
 func TestRequestContinuationDialectQueries(t *testing.T) {

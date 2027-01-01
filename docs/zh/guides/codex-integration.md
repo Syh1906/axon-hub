@@ -120,6 +120,8 @@ server:
 
 GraphQL 的 `requestLogs` 默认逐条返回。传入 `filter.collapseContinuations=true` 可启用折叠，`requestContinuations` 按原有权限返回接续历史。
 
+使用 PostgreSQL 时，折叠列表、状态统计和接续查询会在各自的只读事务内关闭即时编译，减少刷新时的等待。无需修改数据库的全局设置。
+
 ##### 本地续聊失败后补发完整输入
 
 如果网关找不到上一轮历史，客户端去掉 `previous_response_id` 并补发完整输入后成功，列表会把符合以下条件的失败折叠到成功请求。展开仍能看到 `previous_response_not_found`。这次本地失败没有上游执行记录，不计入渠道成功率。

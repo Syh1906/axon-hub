@@ -16,13 +16,26 @@ import (
 	"github.com/looplj/axonhub/internal/server/biz"
 )
 
+func collapseContinuations(filter *RequestLogFilterInput) bool {
+	return filter != nil && filter.CollapseContinuations != nil && *filter.CollapseContinuations
+}
+
+// PostgreSQL estimates the continuation joins across the full source table,
+// even when LIMIT and the status predicates stop the search after a few rows.
+func readRequestLog(ctx context.Context, query *ent.RequestQuery, filter *RequestLogFilterInput, read func(context.Context) error) error {
+	if collapseContinuations(filter) {
+		return query.ReadWithoutJIT(ctx, read)
+	}
+	return read(ctx)
+}
+
 // 列表与状态统计共用日志筛选，分页参数由列表单独处理。
 func (r *queryResolver) requestLogQuery(ctx context.Context, filter *RequestLogFilterInput) (*ent.RequestQuery, error) {
 	query := r.client.Request.Query()
 	if filter == nil {
 		return query, nil
 	}
-	if filter.CollapseContinuations != nil && *filter.CollapseContinuations {
+	if collapseContinuations(filter) {
 		query.Where(excludeContinuedRequests)
 	}
 	if len(filter.ChannelTagsIn) > 0 {

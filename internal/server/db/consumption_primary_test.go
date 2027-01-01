@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"testing"
 
 	"entgo.io/ent"
@@ -9,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/looplj/axonhub/internal/contexts"
+	dbent "github.com/looplj/axonhub/internal/ent"
 )
 
 type consumptionReadDriver struct{ reads int }
@@ -28,4 +31,26 @@ func TestConsumptionInvalidationReadsPrimary(t *testing.T) {
 	require.NoError(t, driver.Query(contexts.WithPrimaryRead(ctx), "SELECT id FROM requests", nil, nil))
 	require.Equal(t, 1, primary.reads)
 	require.Equal(t, 1, replica.reads)
+}
+
+type requestReadRoute struct {
+	consumptionReadDriver
+	stop error
+}
+
+func (d *requestReadRoute) BeginTx(context.Context, *sql.TxOptions) (dialect.Tx, error) {
+	return nil, d.stop
+}
+
+func TestRequestLogReadRoute(t *testing.T) {
+	primary := &requestReadRoute{stop: errors.New("primary")}
+	replica := &requestReadRoute{stop: errors.New("replica")}
+	client := dbent.NewClient(dbent.Driver(newRouterDriver(primary, replica)))
+	query := client.Request.Query()
+	unexpected := func(context.Context) error {
+		t.Fatal("must not read when opening the transaction failed")
+		return nil
+	}
+	require.ErrorIs(t, query.ReadWithoutJIT(t.Context(), unexpected), replica.stop)
+	require.ErrorIs(t, query.ReadWithoutJIT(contexts.WithPrimaryRead(t.Context()), unexpected), primary.stop)
 }
