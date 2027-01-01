@@ -9,6 +9,42 @@ import (
 	"github.com/looplj/axonhub/internal/objects"
 )
 
+// Sub2API 的额度和倍率互不依赖。两者接近同时返回时只写一次完整快照。
+func (s *Session) QuerySub2APIWithProgress(ctx context.Context, key string, previous *objects.UpstreamKeySnapshot, interval time.Duration, publish func(*objects.UpstreamKeySnapshot)) *objects.UpstreamKeySnapshot {
+	result := *previous
+	result.Provider, result.QueryVersion = s.Provider, QueryVersion
+	now := time.Now().UTC()
+	next := now.Add(interval)
+	type part struct {
+		apply func()
+		ok    bool
+	}
+	ready := make(chan part, 2)
+	startRead(ctx, "key_balance", s.beginBalance(ctx, key, false, nil), func(balances []objects.UpstreamBalance, err error) {
+		ready <- part{func() { recordBalance(&result, now, next, balances, err) }, err == nil}
+	})
+	startRead(ctx, "key_rate", func() (*objects.UpstreamRateSnapshot, error) {
+		return s.sub2APIRate(ctx, key)
+	}, func(rate *objects.UpstreamRateSnapshot, err error) {
+		ready <- part{func() { s.recordRate(&result, now, next, rate, err) }, err == nil}
+	})
+	first := <-ready
+	first.apply()
+	if first.ok {
+		select {
+		case second := <-ready:
+			second.apply()
+			return &result
+		case <-time.After(500 * time.Millisecond):
+			partial := result
+			publish(&partial)
+		case <-ctx.Done():
+		}
+	}
+	(<-ready).apply()
+	return &result
+}
+
 func parseSub2APIBalance(data map[string]any) ([]objects.UpstreamBalance, error) {
 	valid, ok := data["isValid"].(bool)
 	if !ok {

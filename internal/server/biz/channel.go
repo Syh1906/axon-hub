@@ -183,11 +183,11 @@ type ChannelService struct {
 	// skip the business operation.
 	EventBus *events.Bus
 
-	httpClient           *httpclient.HttpClient
-	upstreamRefreshOnce  sync.Once
-	upstreamRefreshLocks [64]chan struct{}
-	todayUsageCache      channelTodayUsageCache
-	usageHours           channelUsageHourCache
+	httpClient        *httpclient.HttpClient
+	upstreamRefreshMu sync.Mutex
+	upstreamRefreshes map[int]*upstreamFlight
+	todayUsageCache   channelTodayUsageCache
+	usageHours        channelUsageHourCache
 
 	// healthGate holds process-local health-gated routing state (fork).
 	healthGateOnce sync.Once

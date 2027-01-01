@@ -6,13 +6,42 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/enttest"
 	"github.com/looplj/axonhub/internal/objects"
+	"github.com/looplj/axonhub/internal/server/biz/upstream"
 	"github.com/stretchr/testify/require"
 )
+
+func TestUpstreamRateSyncSkipsFreshChannelsInBatch(t *testing.T) {
+	db := enttest.NewEntClient(t, "sqlite3", "file:channel-rate-batch?mode=memory&_fk=0")
+	defer db.Close()
+	ctx := authz.WithTestBypass(context.Background())
+	next := time.Now().Add(time.Hour)
+	for i := range 10 {
+		ch := createAutoPriceTestChannel(t, ctx, db, fmt.Sprint("sync-", i), []string{"model"})
+		ch = ch.Update().SetSettings(&objects.ChannelSettings{Upstream: &objects.ChannelUpstreamSettings{
+			Enabled: true, CostMode: objects.ChannelCostModeUpstream, RefreshIntervalMinutes: 10,
+		}}).SaveX(ctx)
+		ref := upstream.KeyRef(ch.Credentials.GetAllAPIKeys()[0])
+		snapshot := upstream.EmptySnapshot()
+		snapshot.RateState, snapshot.NextRateCheckAt = objects.UpstreamQuerySuccess, &next
+		db.ChannelUpstreamStatus.Create().SetChannelID(ch.ID).SetKeyFingerprint(ref).
+			SetConfigFingerprint(upstreamConfigFingerprint(ch, ref)).SetSnapshot(snapshot).SaveX(ctx)
+	}
+	var queries atomic.Int64
+	client := ent.NewClient(ent.Driver(db.Driver()), ent.Debug(), ent.Log(func(args ...any) {
+		if strings.Contains(fmt.Sprint(args...), "query=") {
+			queries.Add(1)
+		}
+	}))
+	svc := &ChannelService{AbstractService: &AbstractService{db: client}}
+	svc.syncUpstreamRates(ctx)
+	require.EqualValues(t, 2, queries.Load())
+}
 
 func TestChannelUpstreamStatesBatchReads(t *testing.T) {
 	db := enttest.NewEntClient(t, "sqlite3", "file:channel-batch-read?mode=memory&_fk=0")

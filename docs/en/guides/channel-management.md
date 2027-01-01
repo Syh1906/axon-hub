@@ -112,6 +112,8 @@ When identifying a site for the first time, AxonHub uses a source that returns a
 
 The channel list refreshes balances, rates, and today’s local usage independently. If a query fails, the list keeps any balances returned by successful queries and identifies what could not be updated. New API account balances and key quotas are queried separately. If account authentication fails, the rate details show that the rate lookup was skipped.
 
+On entry, the list shows saved balances and rates and automatically refreshes only channels due for a check. Manual refresh still requests fresh data. During a batch refresh, each row shows its result and becomes available for another refresh as soon as that channel finishes. If a Sub2API balance and rate arrive far apart, one may appear while the refresh icon is still spinning for that channel.
+
 | Provider | Additional configuration | Query support |
 | --- | --- | --- |
 | New API | No account is required for key limits. Current group rates require an account access token. The account ID is filled automatically when possible; otherwise the form asks for it. | Key limits, verified account balance and the user-specific rate of the key's current group |

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -92,6 +93,76 @@ func TestUpstreamRefreshManualPriorityAndInvalidation(t *testing.T) {
 	require.Equal(t, objects.ChannelCostModeManual, db.Channel.GetX(ctx, ch.ID).Settings.Upstream.CostMode)
 }
 
+func TestAssignedRefreshPublishesRateWhileBalanceWaits(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	var balances, rates atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/usage":
+			if balances.Add(1) == 1 {
+				close(started)
+			}
+			<-release
+			_, _ = w.Write([]byte(`{"isValid":true,"balance":21}`))
+		case "/v1/sub2api/billing":
+			rates.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token", "effective_rate_multiplier": 0.7, "observed_at": time.Now().UTC()})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	svc, db := setupTestChannelService(t)
+	defer db.Close()
+	svc.httpClient = httpclient.NewHttpClient()
+	ctx := channelAutoPriceTestContext(db)
+	const key = "fixture-progress"
+	ch := createAutoPriceTestChannel(t, ctx, db, "progress", []string{"model"})
+	ch = ch.Update().SetBaseURL(server.URL).SetCredentials(objects.ChannelCredentials{APIKeys: []string{key}}).
+		SetSettings(&objects.ChannelSettings{Upstream: &objects.ChannelUpstreamSettings{Enabled: true, RefreshIntervalMinutes: 10},
+			KeySettings: []objects.ChannelKeySettings{{KeyRef: upstream.KeyRef(key), AccountRef: "wallet"}}}).
+		SetUpstreamCredentials(&objects.ChannelUpstreamCredentials{Accounts: []objects.UpstreamAccountCredentials{{Ref: "wallet", Provider: objects.UpstreamProviderSub2API}}}).SaveX(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer unblock()
+	refresh := func() {
+		defer func() {
+			if problem := recover(); problem != nil {
+				t.Errorf("refresh panic: %v", problem)
+			}
+		}()
+		result, err := svc.RefreshAssignedChannelUpstreams(ctx, ch.ID, true, false)
+		if err != nil || result.Refreshed != 1 || result.Failed != 0 {
+			t.Errorf("assigned refresh failed: %v", err)
+		}
+	}
+	wg.Go(refresh)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("balance was not requested")
+	}
+	wg.Go(refresh)
+	require.Eventually(t, func() bool {
+		rows, err := svc.ChannelUpstreamStates(ctx, []int{ch.ID})
+		if err != nil {
+			return false
+		}
+		key := rows[0].Keys[0].Snapshot
+		return key.Rate != nil && key.Rate.Multiplier.String() == "0.7" && key.BalanceUpdatedAt == nil
+	}, 3*time.Second, 50*time.Millisecond)
+	unblock()
+	wg.Wait()
+	require.EqualValues(t, 1, balances.Load())
+	require.EqualValues(t, 1, rates.Load())
+	stored, err := svc.ChannelUpstreamStates(ctx, []int{ch.ID})
+	require.NoError(t, err)
+	require.False(t, stored[0].RefreshDue)
+	require.Equal(t, "21", stored[0].Keys[0].Snapshot.Balances[0].Amount.String())
+}
+
 func TestAppliedUpstreamRateExpiryAndZero(t *testing.T) {
 	now := time.Now()
 	settings := objects.ChannelUpstreamSettings{Enabled: true, RefreshIntervalMinutes: 10, CostMode: objects.ChannelCostModeUpstream}
@@ -118,14 +189,7 @@ func TestUpstreamQueryBudgetAndCanceledLock(t *testing.T) {
 	require.Equal(t, 2*time.Second, parentDeadline.Sub(queryDeadline))
 	svc, db := setupTestChannelService(t)
 	defer db.Close()
-	svc.upstreamRefreshOnce.Do(func() {
-		for i := range svc.upstreamRefreshLocks {
-			svc.upstreamRefreshLocks[i] = make(chan struct{}, 1)
-		}
-	})
-	lock := svc.upstreamRefreshLocks[1]
-	lock <- struct{}{}
-	defer func() { <-lock }()
+	svc.upstreamRefreshes = map[int]*upstreamFlight{1: {done: make(chan struct{})}}
 	waitCtx, waitCancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer waitCancel()
 	_, _, err := svc.refreshChannelUpstream(waitCtx, 1, true, true, refreshExplicitKey, "key")

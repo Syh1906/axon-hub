@@ -194,8 +194,13 @@ func TestUpstreamRefreshGraphQLCommitsEachKeyOutsideRequestTransaction(t *testin
 
 func TestAccountBalanceRefreshRechecksKeyConfig(t *testing.T) {
 	var calls atomic.Int32
+	var unavailable atomic.Bool
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		if unavailable.Load() {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/v1/usage" {
 			_, _ = w.Write([]byte(`{"isValid":true,"balance":12}`))
@@ -206,6 +211,12 @@ func TestAccountBalanceRefreshRechecksKeyConfig(t *testing.T) {
 	defer provider.Close()
 	db := enttest.NewEntClient(t, "sqlite3", "file:balance-refresh-config?mode=memory&cache=shared&_fk=0")
 	defer db.Close()
+	db.ChannelUpstreamStatus.Intercept(ent.InterceptFunc(func(next ent.Querier) ent.Querier {
+		return ent.QuerierFunc(func(ctx context.Context, query ent.Query) (ent.Value, error) {
+			require.Nil(t, ent.TxFromContext(ctx), "外部查询不能占用请求级数据库事务")
+			return next.Query(ctx, query)
+		})
+	}))
 	ctx := authz.WithTestBypass(context.Background())
 	keys := []string{"fixture-one", "fixture-two"}
 	first, second := upstream.KeyRef(keys[0]), upstream.KeyRef(keys[1])
@@ -243,12 +254,59 @@ func TestAccountBalanceRefreshRechecksKeyConfig(t *testing.T) {
 		}
 	}
 	check(first, true, 1, 0)
+	checkChannel := func(wantCalls int) {
+		t.Helper()
+		before := calls.Load()
+		var response struct {
+			RefreshAssignedChannelUpstreams struct {
+				Refreshed, Skipped, Failed      int
+				RemainingKeyRefs, FailedKeyRefs []string
+				Channels                        []struct{ RefreshDue bool }
+			}
+		}
+		require.NoError(t, gql.Post(`mutation($id: ID!) {
+			refreshAssignedChannelUpstreams(channelId: $id, force: true, includeDisabled: true) {
+				refreshed skipped failed remainingKeyRefs failedKeyRefs channels { refreshDue }
+			}
+		}`, &response, client.Var("id", id)))
+		result := response.RefreshAssignedChannelUpstreams
+		require.Empty(t, result.RemainingKeyRefs)
+		require.Empty(t, result.FailedKeyRefs)
+		require.Zero(t, result.Failed)
+		require.False(t, result.Channels[0].RefreshDue)
+		require.Equal(t, wantCalls, int(calls.Load()-before))
+	}
+	checkChannel(4)
 	ch.Update().SetDisabledAPIKeys([]objects.DisabledAPIKey{{Key: keys[1], DisabledAt: time.Now()}}).ExecX(ctx)
+	checkChannel(2)
 	check(second, true, 0, 1)
 	check(second, false, 1, 0)
 	settings.KeySettings = settings.KeySettings[:1]
 	ch.Update().ClearDisabledAPIKeys().SetSettings(settings).ExecX(ctx)
+	checkChannel(2)
 	check(second, true, 0, 1)
 	ch.Update().SetCredentials(objects.ChannelCredentials{APIKeys: keys[:1]}).ExecX(ctx)
 	check(second, true, 0, 1)
+	settings.Upstream = &objects.ChannelUpstreamSettings{Enabled: true, RefreshIntervalMinutes: 10}
+	ch.Update().SetSettings(settings).ExecX(ctx)
+	unavailable.Store(true)
+	checkChannel(2)
+	unavailable.Store(false)
+	before := calls.Load()
+	page := func(force bool) int {
+		t.Helper()
+		var response struct{ RefreshAssignedChannelUpstreams struct{ Refreshed int } }
+		require.NoError(t, gql.Post(`mutation($id: ID!, $force: Boolean!) {
+			refreshAssignedChannelUpstreams(channelId: $id, force: $force) { refreshed }
+		}`, &response, client.Var("id", id), client.Var("force", force)))
+		return response.RefreshAssignedChannelUpstreams.Refreshed
+	}
+	require.Zero(t, page(false))
+	require.Equal(t, before, calls.Load())
+	require.Equal(t, 1, page(true), "手动整页刷新应重新查询已恢复的接口")
+	require.Equal(t, before+2, calls.Load())
+	settings.Upstream.Enabled = false
+	ch.Update().SetSettings(settings).ExecX(ctx)
+	require.Zero(t, page(true), "整页刷新仍然跳过已关闭同步的渠道")
+	require.Equal(t, before+2, calls.Load())
 }

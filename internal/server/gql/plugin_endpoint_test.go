@@ -637,6 +637,7 @@ var pluginMutationFieldSnapshot = []string{
 	"previewKeyManagement",
 	"previewPromptProtectionRule",
 	"probeChannelAddress",
+	"refreshAssignedChannelUpstreams",
 	"refreshChannelUpstreams",
 	"refreshProvidersCatalog",
 	"removeUserFromProject",

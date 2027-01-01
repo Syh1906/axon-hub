@@ -1,4 +1,4 @@
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -302,21 +302,21 @@ test('a key edit invalidates every containing batch and preserves unrelated snap
   } finally { client.clear(); }
 });
 
-function loadRefreshMutation(client, { graphqlRequest, refreshChannelTodayUsage, toast }) {
+function loadRefreshMutation(client, { graphqlRequest, refreshChannelTodayUsage, toast, onPageRefresh, summary }) {
   const source = ts.transpileModule(readFileSync(new URL('./channel-upstream.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
   }).outputText;
   const dependencies = {
-    react: {}, zod: { z },
+    react: { useEffect: effect => effect(), useRef: current => ({ current }) }, zod: { z },
     '@/lib/load-error': { loadErrorRequestId: () => undefined },
-    '@tanstack/react-query': { useQueryClient: () => client, useMutation: options => options },
+    '@tanstack/react-query': { useQueryClient: () => client, useMutation: options => ({ ...options, mutate: onPageRefresh }) },
     'react-i18next': { useTranslation: () => ({ t: value => value }) },
     sonner: { toast },
     '@/lib/error-parser': {
       formatSafeGraphQLError: () => ({ kind: 'unknown', message: 'failed' }),
       notifyGraphQLError: () => ({ kind: 'unknown', message: 'failed' }),
     },
-    './schema': { channelUpstreamStateSchema: z.unknown() },
+    './schema': { channelUpstreamStateSchema: z.unknown(), channelUpstreamSummarySchema: z.unknown() },
     './channel-upstream-refresh': upstreamRefresh,
     './channel-usage': { refreshChannelTodayUsage },
     '@/gql/graphql': { graphqlRequest },
@@ -326,8 +326,45 @@ function loadRefreshMutation(client, { graphqlRequest, refreshChannelTodayUsage,
     assert.ok(name in dependencies, `unexpected dependency: ${name}`);
     return dependencies[name];
   }, exports);
-  return exports.useRefreshChannelUpstreams();
+  if (summary) return exports.channelUpstreamSummaryOptions;
+  return onPageRefresh ? exports.useRefreshUpstreamOnPage : exports.useRefreshChannelUpstreams();
 }
+
+test('重新进入渠道页时缓存的未到期状态不能盖过当前到期判断', async () => {
+  const client = new QueryClient();
+  const requests = [];
+  const enter = loadRefreshMutation(client, { onPageRefresh: variables => requests.push(variables.channelIds) });
+  const getOptions = loadRefreshMutation(client, {
+    summary: true,
+    graphqlRequest: async () => ({ channelUpstreamStates: [{ ...channel('a'), refreshDue: true }] }),
+  });
+  const options = getOptions(['a']);
+  client.setQueryData(options.queryKey, [{ ...channel('a'), refreshDue: false }], { updatedAt: Date.now() - 10_000 });
+  const observer = new QueryObserver(client, options);
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    await new Promise(setImmediate);
+    const result = observer.getCurrentResult();
+    assert.equal(result.fetchStatus, 'idle');
+    enter(['a'], new Map(result.data.map(row => [row.channelId, row.refreshDue])), true);
+    assert.deepEqual(requests, [['a']]);
+  } finally { unsubscribe(); client.clear(); }
+});
+
+test('进入列表只提交已到期且已有快照的渠道，未到期时不发出刷新请求', () => {
+  const client = new QueryClient();
+  const requests = [];
+  const enter = loadRefreshMutation(client, { onPageRefresh: variables => requests.push(variables.channelIds) });
+  try {
+    const ids = ['due', 'fresh', 'loading'];
+    const ready = new Map([['due', true], ['fresh', false]]);
+    enter(ids, ready, false);
+    enter(['fresh'], ready, true);
+    assert.deepEqual(requests, []);
+    enter(ids, ready, true);
+    assert.deepEqual(requests, [['due']]);
+  } finally { client.clear(); }
+});
 
 test('旧刷新被跳过后只补上尚未收到的新地址，并保留已经刷出的新余额', async () => {
   const old = managementState('a', '', 0, 10);
@@ -357,6 +394,241 @@ test('旧刷新被跳过后只补上尚未收到的新地址，并保留已经�
   }
 });
 
+test('列表刷新按渠道提交，先显示已返回的行并允许再次点击，不被迟到的汇总覆盖', async () => {
+  const client = new QueryClient();
+  const ids = ['slow', 'fast'];
+  const page = ['channel-upstream', ids];
+  const rows = ids.map(id => ({ ...channel(id, [key('one', { accountRef: 'wallet' })]), accounts: [{ ref: 'wallet' }] }));
+  client.setQueryData(page, rows);
+  const wait = Promise.withResolvers();
+  const calls = [];
+  const mutation = loadRefreshMutation(client, {
+    graphqlRequest: async (query, variables) => {
+      calls.push(variables.channelId);
+      if (!variables.channelId) return { channelUpstreamStates: rows };
+      if (variables.channelId === 'slow') await wait.promise;
+      const current = rows.find(row => row.channelId === variables.channelId);
+      return { refreshAssignedChannelUpstreams: {
+        channels: [{ ...current, version: 1 }], refreshed: 1, failed: 0, skipped: 0, remainingKeyRefs: [], failedKeyRefs: [],
+      } };
+    },
+  });
+  const pending = client.getMutationCache().build(client, mutation).execute({ channelIds: ids, assignedOnly: true, silent: true, force: true });
+  try {
+    await new Promise(setImmediate);
+    assert.deepEqual(calls, ids);
+    assert.equal(client.getQueryData(page)[1].version, 1);
+    assert.deepEqual(channelsWithoutPendingRefresh(client, ids), ['fast']);
+    await publishUpstreamStates(client, [{ ...rows[1], version: 2 }]);
+    wait.resolve();
+    assert.equal((await pending).refreshed, 2);
+    assert.deepEqual(client.getQueryData(page).map(row => row.version), [1, 2]);
+  } finally {
+    wait.resolve();
+    await pending;
+    client.clear();
+  }
+});
+
+test('摘要不能替代详情，已刷新的完整状态可以同时更新两处', async () => {
+  const client = new QueryClient();
+  const summary = ['channel-upstream', ['a'], 'summary'];
+  const full = ['channel-upstream', ['a']];
+  const row = channel('a');
+  try {
+    client.setQueryData(summary, [{ channelId: 'a', settings: {}, provider: 'SUB2_API' }]);
+    const reads = [];
+    const states = await readCachedUpstreamStates(client, ['a'], async ids => {
+      reads.push(ids);
+      return [row];
+    }, true);
+    assert.deepEqual(reads, [['a']]);
+    assert.deepEqual(states, [row]);
+    client.setQueryData(full, states);
+    const updated = { ...row, version: 2 };
+    await publishUpstreamStates(client, [updated]);
+    assert.deepEqual(client.getQueryData(summary), [updated]);
+    assert.deepEqual(client.getQueryData(full), [updated]);
+  } finally { client.clear(); }
+});
+
+test('余额超时仍继续剩余 Key，仅报告本轮失败项，已结束的渠道独立解锁', async () => {
+  const client = new QueryClient();
+  const state = {
+    ...channel('a', [
+      key('slow', { accountRef: 'wallet', snapshot: { balanceState: 'ERROR', rateState: 'SUCCESS' } }),
+      key('done', { accountRef: 'wallet' }),
+      key('next', { accountRef: 'wallet' }),
+      key('disabled', { accountRef: 'wallet', disabled: true }),
+    ]),
+    accounts: [{ ref: 'wallet' }],
+  };
+  const calls = [];
+  const changes = [];
+  const queue = upstreamRefresh.assignedRefreshQueue(client);
+  const unsubscribe = queue.subscribe('a', () => changes.push(queue.pending.has('a')));
+  const page = ['channel-upstream', ['a', 'b'], 'summary'];
+  client.setQueryData(page, [state, channel('b')]);
+  try {
+    const result = await upstreamRefresh.refreshAssignedChannels(client, ['a', 'b'], { channelIds: ['a', 'b'], assignedOnly: true, force: true },
+      async id => {
+        if (id === 'b') throw new Error('unavailable');
+        return {
+          channels: [state], refreshed: 1, failed: 1, skipped: 0, failedKeyRefs: ['slow'], remainingKeyRefs: ['next', 'disabled'],
+        };
+      },
+      async (id, ref) => {
+        calls.push([id, ref]);
+        return { channels: [{ ...state, version: 2 }], refreshed: 1, failed: 0, skipped: 0 };
+      });
+    assert.deepEqual(calls, [['a', 'next']]);
+    assert.deepEqual(result.issues, ['balance', 'request']);
+    assert.deepEqual(changes, [true, false]);
+    assert.equal(result.refreshed, 1);
+    assert.equal(result.failed, 2);
+    assert.equal(client.getQueryData(page)[0].version, 2);
+    assert.equal(queue.pending.size, 0);
+  } finally {
+    unsubscribe();
+    client.clear();
+  }
+});
+
+test('慢余额查询首次补读已取得倍率后，停止补读并等待完整余额', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const client = new QueryClient();
+  const page = ['channel-upstream', ['a'], 'summary'];
+  const row = { ...channel('a'), provider: 'SUB2_API' };
+  const wait = Promise.withResolvers();
+  let reads = 0;
+  const observer = new QueryObserver(client, {
+    queryKey: page, staleTime: Infinity, initialData: [row],
+    queryFn: async () => {
+      reads++;
+      return [{ ...row, version: 'rate', keys: [key('a', { snapshot: { rateCheckedAt: '2026-12-31T01:00:00Z' } })] }];
+    },
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  const work = upstreamRefresh.refreshAssignedChannels(client, ['a'], { channelIds: ['a'], assignedOnly: true },
+    async () => {
+      await wait.promise;
+      return { channels: [{ ...row, version: 'both' }], refreshed: 1, failed: 0, skipped: 0, failedKeyRefs: [], remainingKeyRefs: [] };
+    }, () => assert.fail('no extra key calls'));
+  try {
+    t.mock.timers.tick(2000);
+    await new Promise(setImmediate);
+    assert.equal(client.getQueryData(page)[0].version, 'rate');
+    t.mock.timers.tick(8000);
+    assert.equal(reads, 1);
+    wait.resolve();
+    await work;
+    assert.equal(client.getQueryData(page)[0].version, 'both');
+  } finally {
+    wait.resolve();
+    await work;
+    unsubscribe();
+    client.clear();
+  }
+});
+
+test('首次查询还没有来源快照，已关联的 Sub2API 倍率稍晚落库也能在超时前展示', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const client = new QueryClient();
+  const page = ['channel-upstream', ['a'], 'summary'];
+  const row = { ...channel('a'), provider: 'UNKNOWN', accounts: [{ ref: 'wallet', provider: 'SUB2_API' }] };
+  const wait = Promise.withResolvers();
+  let reads = 0;
+  const observer = new QueryObserver(client, {
+    queryKey: page, staleTime: Infinity, initialData: [row],
+    queryFn: async () => ++reads === 1 ? [row] : [{
+      ...row, provider: 'SUB2_API', keys: [key('a', { snapshot: { rateCheckedAt: '2026-12-31T01:00:00Z' } })],
+    }],
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  const work = upstreamRefresh.refreshAssignedChannels(client, ['a'], { channelIds: ['a'], assignedOnly: true, force: true },
+    async () => {
+      await wait.promise;
+      return { channels: [row], refreshed: 1, failed: 0, skipped: 0, failedKeyRefs: [], remainingKeyRefs: [] };
+    }, () => assert.fail('不应重新请求上游'));
+  try {
+    for (const elapsed of [1600, 3000, 12000]) {
+      t.mock.timers.tick(elapsed);
+      await new Promise(setImmediate);
+    }
+    assert.equal(client.getQueryData(page)[0].provider, 'SUB2_API');
+    assert.equal(reads, 2);
+  } finally {
+    wait.resolve();
+    await work;
+    unsubscribe();
+    client.clear();
+  }
+});
+
+test('列表补读未完成时，先返回的行无需等待整批重读就能解锁', async () => {
+  const client = new QueryClient();
+  const page = ['channel-upstream', ['a','b'], 'summary'];
+  const rows = [channel('a'), channel('b')];
+  const wait = Promise.withResolvers();
+  const observer = new QueryObserver(client, {
+    queryKey: page, initialData: rows, refetchOnMount: 'always',
+    queryFn: async () => { await wait.promise; return rows; },
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  const work = upstreamRefresh.refreshAssignedChannels(client, ['a'], { channelIds: ['a'], assignedOnly: true, force: true },
+    async () => ({ channels: [{ ...rows[0], version: 2 }], refreshed: 1, failed: 0, skipped: 0, failedKeyRefs: [], remainingKeyRefs: [] }),
+    () => assert.fail('no key calls'));
+  try {
+    await new Promise(setImmediate);
+    assert.equal(client.getQueryData(page)[0].version, 2);
+    assert.deepEqual(channelsWithoutPendingRefresh(client, ['a']), ['a']);
+  } finally {
+    wait.resolve();
+    await work;
+    unsubscribe();
+    client.clear();
+  }
+});
+
+test('曾经不支持的已关联 Key 允许手动续查，自动续查继续跳过', async () => {
+  const state = { ...channel('a', [key('one', { accountRef: 'wallet', snapshot: { balanceState: 'UNSUPPORTED', rateState: 'UNSUPPORTED' } })]), accounts: [{ ref: 'wallet' }] };
+  const calls = [];
+  for (const force of [false, true]) {
+    await refreshUpstreamChannels([state], { channelIds: ['a'], assignedOnly: true, force }, async (_id, ref) => {
+      calls.push([force, ref]);
+      return { channels: [state], refreshed: 1, failed: 0, skipped: 0 };
+    }, new Set(['one']));
+  }
+  assert.deepEqual(calls, [[true, 'one']]);
+});
+
+test('整页和翻页共用三个刷新位置，慢请求完成前其他渠道可以继续', async () => {
+  const client = new QueryClient();
+  const queue = upstreamRefresh.assignedRefreshQueue(client);
+  const gate = Promise.withResolvers();
+  const started = [];
+  let running = 0;
+  let peak = 0;
+  const run = id => queue.run(id, async () => {
+    started.push(id);
+    peak = Math.max(peak, ++running);
+    if (id === 'a') await gate.promise;
+    else await Promise.resolve();
+    running--;
+  });
+  const first = run('a');
+  try {
+    await Promise.all(['b', 'c', 'd', 'e'].map(run));
+    assert.equal(peak, 3);
+    assert.deepEqual(started, ['a','b','c','d','e']);
+    assert.deepEqual(channelsWithoutPendingRefresh(client, started), ['b','c','d','e']);
+  } finally {
+    gate.resolve();
+    await first;
+    client.clear();
+  }
+});
+
 test('the actual refresh hook reads new keys for manual work and reuses snapshots only when explicitly requested', async () => {
   const client = new QueryClient();
   const old = channel('a', [key('removed')]);
@@ -369,6 +641,10 @@ test('the actual refresh hook reads new keys for manual work and reuses snapshot
       if (query.includes('query ChannelUpstreamStates')) {
         calls.push('read');
         return { channelUpstreamStates: [current] };
+      }
+      if (variables.channelId) {
+        calls.push(['channel', variables.channelId]);
+        return { refreshAssignedChannelUpstreams: { channels: [current], refreshed: 1, skipped: 0, failed: 0, remainingKeyRefs: [], failedKeyRefs: [] } };
       }
       calls.push([variables.keyRef, variables.assignedOnly]);
       return { refreshChannelUpstreams: { channels: [current], refreshed: 1, skipped: 0, failed: 0 } };
@@ -383,7 +659,7 @@ test('the actual refresh hook reads new keys for manual work and reuses snapshot
     assert.deepEqual(calls, [['added', false]]);
     calls.length = 0;
     await mutation.mutationFn({ channelIds: ['a'], force: true, refreshUsage: true, assignedOnly: true });
-    assert.deepEqual(calls, ['usage', 'read', ['added', true]]);
+    assert.deepEqual(calls, ['usage', ['channel', 'a']]);
     // 手动读取发现新快照，即便不用访问供应商，也必须发布到原批次。
     client.setQueryData(['channel-upstream', ['a', 'b']], [old, channel('b')]);
     await mutation.onSuccess({ channels: [current], refreshed: 0, failed: 0 }, { channelIds: ['a'] });

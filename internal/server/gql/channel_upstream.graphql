@@ -107,6 +107,7 @@ type ChannelUpstreamKeyState {
 }
 
 type ChannelUpstreamState {
+  refreshDue: Boolean!
   enabledCredentialCount: Int!
   channelId: ID!
   settings: ChannelUpstreamSettings!
@@ -133,6 +134,9 @@ type UpstreamAccountVerification {
 }
 
 type RefreshChannelUpstreamsResult {
+  remainingKeyRefs: [String!]!
+  failedKeyRefs: [String!]!
+  superseded: Boolean!
   channels: [ChannelUpstreamState!]!
   refreshed: Int!
   skipped: Int!
@@ -169,4 +173,5 @@ extend type Mutation {
   revealChannelCredential(channelId: ID!, keyRef: String, accountRef: String): String!
   probeChannelAddress(url: String!, channelId: ID): ChannelAddressProbe!
   refreshChannelUpstreams(channelIds: [ID!]!, force: Boolean! = false, includeDisabled: Boolean! = false, keyRef: String!, assignedOnly: Boolean! = false): RefreshChannelUpstreamsResult!
+  refreshAssignedChannelUpstreams(channelId: ID!, force: Boolean! = false, includeDisabled: Boolean! = false): RefreshChannelUpstreamsResult!
 }

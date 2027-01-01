@@ -6,7 +6,7 @@ import { QueryLoadAlert } from '@/components/query-load-alert';
 import { createChannelControlStore, type ChannelControlData } from '../data/channel-control-store';
 import { channelControlBatches, channelLiveQueryOptions } from '../data/channel-control-query';
 import { channelProbeQueryOptions } from '../data/channel-probe';
-import { channelUpstreamQueryOptions, useRefreshUpstreamOnPage } from '../data/channel-upstream';
+import { channelUpstreamSummaryOptions, useRefreshUpstreamOnPage } from '../data/channel-upstream';
 import { channelTodayUsageQueryOptions } from '../data/channel-usage';
 import type { Channel } from '../data/schema';
 
@@ -53,7 +53,7 @@ function ChannelControlQueries({ ids, batches, active, load, health, upstream, u
     ...channelProbeQueryOptions(batch), enabled: visible && health && active.has(i),
   })), combine: controlResults });
   const upstreams = useQueries({ queries: batches.map((batch, i) => {
-    const options = channelUpstreamQueryOptions(batch);
+    const options = channelUpstreamSummaryOptions(batch);
     const polling = visible && active.has(i);
     return {
       ...options,
@@ -68,11 +68,13 @@ function ChannelControlQueries({ ids, batches, active, load, health, upstream, u
     // 保留入页快照。滚动或返回前台时，仅为当前批次补过期数据，失败由同一查询显示。
     for (const i of active) {
       const batch = batches[i];
-      if (batch) void client.fetchQuery(channelUpstreamQueryOptions(batch)).catch(() => {});
+      if (batch) void client.fetchQuery(channelUpstreamSummaryOptions(batch)).catch(() => {});
     }
   }, [active, batches, client, upstream, visible]);
   const usages = useQueries({ queries: usageBatches.map((batch) => ({ ...channelTodayUsageQueryOptions(batch), enabled: usage })), combine: controlResults });
-  const readyIds = useMemo(() => new Set(upstreams.flatMap((result, i) => result.ready ? batches[i] : [])), [upstreams, batches]);
+  const readyIds = useMemo(() => new Map(upstreams.flatMap((result) =>
+    result.ready ? result.data!.map((state) => [state.channelId, state.refreshDue] as const) : []
+  )), [upstreams]);
   useRefreshUpstreamOnPage(ids, readyIds, visible && canWrite && upstream);
   useEffect(() => store.retain(ids), [store, ids]);
   useEffect(() => {

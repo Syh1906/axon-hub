@@ -63,30 +63,38 @@ func (s *Session) query(ctx context.Context, key string, previous *objects.Upstr
 			}
 			err = &QueryError{Code: code}
 		}
-		result.RateCheckedAt, result.NextRateCheckAt = &now, &next
-		if err != nil {
-			result.RateState, result.RateErrorCode = ErrorState(err), ErrorCode(err)
-			if s.Provider == objects.UpstreamProviderNewAPI && s.AccountErrorCode != "" {
-				result.RateErrorCode = "ACCOUNT_QUERY_FAILED"
-			}
-			if result.RateState != objects.UpstreamQueryError {
-				result.Rate = nil
-			}
-		} else {
-			result.Rate, result.RateState, result.RateErrorCode = rate, objects.UpstreamQuerySuccess, ""
-			if rate.ValidUntil != nil && rate.ValidUntil.Before(next) {
-				result.NextRateCheckAt = rate.ValidUntil
-			}
-		}
+		s.recordRate(&result, now, next, rate, err)
 	}
 	if balanceDue {
 		balances, err := readBalance()
-		result.BalanceCheckedAt, result.NextBalanceCheckAt = &now, &next
-		if err != nil {
-			result.BalanceState, result.BalanceErrorCode = ErrorState(err), ErrorCode(err)
-		} else {
-			result.Balances, result.BalanceState, result.BalanceErrorCode, result.BalanceUpdatedAt = balances, objects.UpstreamQuerySuccess, "", &now
-		}
+		recordBalance(&result, now, next, balances, err)
 	}
 	return &result
+}
+
+func (s *Session) recordRate(result *objects.UpstreamKeySnapshot, now, next time.Time, rate *objects.UpstreamRateSnapshot, err error) {
+	result.RateCheckedAt, result.NextRateCheckAt = &now, &next
+	if err != nil {
+		result.RateState, result.RateErrorCode = ErrorState(err), ErrorCode(err)
+		if s.Provider == objects.UpstreamProviderNewAPI && s.AccountErrorCode != "" {
+			result.RateErrorCode = "ACCOUNT_QUERY_FAILED"
+		}
+		if result.RateState != objects.UpstreamQueryError {
+			result.Rate = nil
+		}
+	} else {
+		result.Rate, result.RateState, result.RateErrorCode = rate, objects.UpstreamQuerySuccess, ""
+		if rate.ValidUntil != nil && rate.ValidUntil.Before(next) {
+			result.NextRateCheckAt = rate.ValidUntil
+		}
+	}
+}
+
+func recordBalance(result *objects.UpstreamKeySnapshot, now, next time.Time, balances []objects.UpstreamBalance, err error) {
+	result.BalanceCheckedAt, result.NextBalanceCheckAt = &now, &next
+	if err != nil {
+		result.BalanceState, result.BalanceErrorCode = ErrorState(err), ErrorCode(err)
+	} else {
+		result.Balances, result.BalanceState, result.BalanceErrorCode, result.BalanceUpdatedAt = balances, objects.UpstreamQuerySuccess, "", &now
+	}
 }

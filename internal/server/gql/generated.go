@@ -978,6 +978,7 @@ type ComplexityRoot struct {
 		Keys                   func(childComplexity int) int
 		ManualMultiplier       func(childComplexity int) int
 		Provider               func(childComplexity int) int
+		RefreshDue             func(childComplexity int) int
 		Settings               func(childComplexity int) int
 	}
 
@@ -1889,6 +1890,7 @@ type ComplexityRoot struct {
 		PreviewKeyManagement                  func(childComplexity int, rows []*biz.KeyManagementRow) int
 		PreviewPromptProtectionRule           func(childComplexity int, input PromptProtectionRulePreviewInput) int
 		ProbeChannelAddress                   func(childComplexity int, url string, channelID *objects.GUID) int
+		RefreshAssignedChannelUpstreams       func(childComplexity int, channelID objects.GUID, force bool, includeDisabled bool) int
 		RefreshChannelUpstreams               func(childComplexity int, channelIds []*objects.GUID, force bool, includeDisabled bool, keyRef string, assignedOnly bool) int
 		RefreshProvidersCatalog               func(childComplexity int) int
 		RemoveUserFromProject                 func(childComplexity int, input RemoveUserFromProjectInput) int
@@ -2651,10 +2653,13 @@ type ComplexityRoot struct {
 	}
 
 	RefreshChannelUpstreamsResult struct {
-		Channels  func(childComplexity int) int
-		Failed    func(childComplexity int) int
-		Refreshed func(childComplexity int) int
-		Skipped   func(childComplexity int) int
+		Channels         func(childComplexity int) int
+		Failed           func(childComplexity int) int
+		FailedKeyRefs    func(childComplexity int) int
+		Refreshed        func(childComplexity int) int
+		RemainingKeyRefs func(childComplexity int) int
+		Skipped          func(childComplexity int) int
+		Superseded       func(childComplexity int) int
 	}
 
 	RegexAssociation struct {
@@ -4088,6 +4093,7 @@ type MutationResolver interface {
 	RevealChannelCredential(ctx context.Context, channelID objects.GUID, keyRef *string, accountRef *string) (string, error)
 	ProbeChannelAddress(ctx context.Context, url string, channelID *objects.GUID) (*objects.ChannelAddressProbe, error)
 	RefreshChannelUpstreams(ctx context.Context, channelIds []*objects.GUID, force bool, includeDisabled bool, keyRef string, assignedOnly bool) (*objects.RefreshChannelUpstreamsResult, error)
+	RefreshAssignedChannelUpstreams(ctx context.Context, channelID objects.GUID, force bool, includeDisabled bool) (*objects.RefreshChannelUpstreamsResult, error)
 	InterruptRequest(ctx context.Context, requestID objects.GUID) (bool, error)
 	TerminateRequestSession(ctx context.Context, requestID objects.GUID, bindingVersion string) (bool, error)
 	CreatePrompt(ctx context.Context, input ent.CreatePromptInput) (*ent.Prompt, error)
@@ -8051,6 +8057,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.ChannelUpstreamState.Provider(childComplexity), true
+	case "ChannelUpstreamState.refreshDue":
+		if e.complexity.ChannelUpstreamState.RefreshDue == nil {
+			break
+		}
+
+		return e.complexity.ChannelUpstreamState.RefreshDue(childComplexity), true
 	case "ChannelUpstreamState.settings":
 		if e.complexity.ChannelUpstreamState.Settings == nil {
 			break
@@ -12186,6 +12198,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Mutation.ProbeChannelAddress(childComplexity, args["url"].(string), args["channelId"].(*objects.GUID)), true
+	case "Mutation.refreshAssignedChannelUpstreams":
+		if e.complexity.Mutation.RefreshAssignedChannelUpstreams == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_refreshAssignedChannelUpstreams_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.complexity.Mutation.RefreshAssignedChannelUpstreams(childComplexity, args["channelId"].(objects.GUID), args["force"].(bool), args["includeDisabled"].(bool)), true
 	case "Mutation.refreshChannelUpstreams":
 		if e.complexity.Mutation.RefreshChannelUpstreams == nil {
 			break
@@ -16518,18 +16541,36 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.RefreshChannelUpstreamsResult.Failed(childComplexity), true
+	case "RefreshChannelUpstreamsResult.failedKeyRefs":
+		if e.complexity.RefreshChannelUpstreamsResult.FailedKeyRefs == nil {
+			break
+		}
+
+		return e.complexity.RefreshChannelUpstreamsResult.FailedKeyRefs(childComplexity), true
 	case "RefreshChannelUpstreamsResult.refreshed":
 		if e.complexity.RefreshChannelUpstreamsResult.Refreshed == nil {
 			break
 		}
 
 		return e.complexity.RefreshChannelUpstreamsResult.Refreshed(childComplexity), true
+	case "RefreshChannelUpstreamsResult.remainingKeyRefs":
+		if e.complexity.RefreshChannelUpstreamsResult.RemainingKeyRefs == nil {
+			break
+		}
+
+		return e.complexity.RefreshChannelUpstreamsResult.RemainingKeyRefs(childComplexity), true
 	case "RefreshChannelUpstreamsResult.skipped":
 		if e.complexity.RefreshChannelUpstreamsResult.Skipped == nil {
 			break
 		}
 
 		return e.complexity.RefreshChannelUpstreamsResult.Skipped(childComplexity), true
+	case "RefreshChannelUpstreamsResult.superseded":
+		if e.complexity.RefreshChannelUpstreamsResult.Superseded == nil {
+			break
+		}
+
+		return e.complexity.RefreshChannelUpstreamsResult.Superseded(childComplexity), true
 
 	case "RegexAssociation.exclude":
 		if e.complexity.RegexAssociation.Exclude == nil {
@@ -23247,6 +23288,27 @@ func (ec *executionContext) field_Mutation_probeChannelAddress_args(ctx context.
 		return nil, err
 	}
 	args["channelId"] = arg1
+	return args, nil
+}
+
+func (ec *executionContext) field_Mutation_refreshAssignedChannelUpstreams_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "channelId", ec.unmarshalNID2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐGUID)
+	if err != nil {
+		return nil, err
+	}
+	args["channelId"] = arg0
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "force", ec.unmarshalNBoolean2bool)
+	if err != nil {
+		return nil, err
+	}
+	args["force"] = arg1
+	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "includeDisabled", ec.unmarshalNBoolean2bool)
+	if err != nil {
+		return nil, err
+	}
+	args["includeDisabled"] = arg2
 	return args, nil
 }
 
@@ -45922,6 +45984,35 @@ func (ec *executionContext) fieldContext_ChannelUpstreamSettings_costMode(_ cont
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type ChannelCostMode does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _ChannelUpstreamState_refreshDue(ctx context.Context, field graphql.CollectedField, obj *objects.ChannelUpstreamState) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_ChannelUpstreamState_refreshDue,
+		func(ctx context.Context) (any, error) {
+			return obj.RefreshDue, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_ChannelUpstreamState_refreshDue(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ChannelUpstreamState",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
 		},
 	}
 	return fc, nil
@@ -69841,6 +69932,8 @@ func (ec *executionContext) fieldContext_Mutation_setChannelNewAPIManagementURL(
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "refreshDue":
+				return ec.fieldContext_ChannelUpstreamState_refreshDue(ctx, field)
 			case "enabledCredentialCount":
 				return ec.fieldContext_ChannelUpstreamState_enabledCredentialCount(ctx, field)
 			case "channelId":
@@ -69902,6 +69995,8 @@ func (ec *executionContext) fieldContext_Mutation_updateChannelUpstream(ctx cont
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "refreshDue":
+				return ec.fieldContext_ChannelUpstreamState_refreshDue(ctx, field)
 			case "enabledCredentialCount":
 				return ec.fieldContext_ChannelUpstreamState_enabledCredentialCount(ctx, field)
 			case "channelId":
@@ -70014,6 +70109,8 @@ func (ec *executionContext) fieldContext_Mutation_saveChannelUpstreamAccount(ctx
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "refreshDue":
+				return ec.fieldContext_ChannelUpstreamState_refreshDue(ctx, field)
 			case "enabledCredentialCount":
 				return ec.fieldContext_ChannelUpstreamState_enabledCredentialCount(ctx, field)
 			case "channelId":
@@ -70075,6 +70172,8 @@ func (ec *executionContext) fieldContext_Mutation_deleteChannelUpstreamAccount(c
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "refreshDue":
+				return ec.fieldContext_ChannelUpstreamState_refreshDue(ctx, field)
 			case "enabledCredentialCount":
 				return ec.fieldContext_ChannelUpstreamState_enabledCredentialCount(ctx, field)
 			case "channelId":
@@ -70136,6 +70235,8 @@ func (ec *executionContext) fieldContext_Mutation_updateChannelKeySettings(ctx c
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "refreshDue":
+				return ec.fieldContext_ChannelUpstreamState_refreshDue(ctx, field)
 			case "enabledCredentialCount":
 				return ec.fieldContext_ChannelUpstreamState_enabledCredentialCount(ctx, field)
 			case "channelId":
@@ -70197,6 +70298,8 @@ func (ec *executionContext) fieldContext_Mutation_setChannelKeySessionReuse(ctx 
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "refreshDue":
+				return ec.fieldContext_ChannelUpstreamState_refreshDue(ctx, field)
 			case "enabledCredentialCount":
 				return ec.fieldContext_ChannelUpstreamState_enabledCredentialCount(ctx, field)
 			case "channelId":
@@ -70350,6 +70453,12 @@ func (ec *executionContext) fieldContext_Mutation_refreshChannelUpstreams(ctx co
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "remainingKeyRefs":
+				return ec.fieldContext_RefreshChannelUpstreamsResult_remainingKeyRefs(ctx, field)
+			case "failedKeyRefs":
+				return ec.fieldContext_RefreshChannelUpstreamsResult_failedKeyRefs(ctx, field)
+			case "superseded":
+				return ec.fieldContext_RefreshChannelUpstreamsResult_superseded(ctx, field)
 			case "channels":
 				return ec.fieldContext_RefreshChannelUpstreamsResult_channels(ctx, field)
 			case "refreshed":
@@ -70370,6 +70479,63 @@ func (ec *executionContext) fieldContext_Mutation_refreshChannelUpstreams(ctx co
 	}()
 	ctx = graphql.WithFieldContext(ctx, fc)
 	if fc.Args, err = ec.field_Mutation_refreshChannelUpstreams_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Mutation_refreshAssignedChannelUpstreams(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Mutation_refreshAssignedChannelUpstreams,
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.resolvers.Mutation().RefreshAssignedChannelUpstreams(ctx, fc.Args["channelId"].(objects.GUID), fc.Args["force"].(bool), fc.Args["includeDisabled"].(bool))
+		},
+		nil,
+		ec.marshalNRefreshChannelUpstreamsResult2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐRefreshChannelUpstreamsResult,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Mutation_refreshAssignedChannelUpstreams(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Mutation",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "remainingKeyRefs":
+				return ec.fieldContext_RefreshChannelUpstreamsResult_remainingKeyRefs(ctx, field)
+			case "failedKeyRefs":
+				return ec.fieldContext_RefreshChannelUpstreamsResult_failedKeyRefs(ctx, field)
+			case "superseded":
+				return ec.fieldContext_RefreshChannelUpstreamsResult_superseded(ctx, field)
+			case "channels":
+				return ec.fieldContext_RefreshChannelUpstreamsResult_channels(ctx, field)
+			case "refreshed":
+				return ec.fieldContext_RefreshChannelUpstreamsResult_refreshed(ctx, field)
+			case "skipped":
+				return ec.fieldContext_RefreshChannelUpstreamsResult_skipped(ctx, field)
+			case "failed":
+				return ec.fieldContext_RefreshChannelUpstreamsResult_failed(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type RefreshChannelUpstreamsResult", field.Name)
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_refreshAssignedChannelUpstreams_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
 		ec.Error(ctx, err)
 		return fc, err
 	}
@@ -86430,6 +86596,8 @@ func (ec *executionContext) fieldContext_Query_channelUpstreamStates(ctx context
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "refreshDue":
+				return ec.fieldContext_ChannelUpstreamState_refreshDue(ctx, field)
 			case "enabledCredentialCount":
 				return ec.fieldContext_ChannelUpstreamState_enabledCredentialCount(ctx, field)
 			case "channelId":
@@ -89292,6 +89460,93 @@ func (ec *executionContext) fieldContext_ReasoningEffortMapping_to(_ context.Con
 	return fc, nil
 }
 
+func (ec *executionContext) _RefreshChannelUpstreamsResult_remainingKeyRefs(ctx context.Context, field graphql.CollectedField, obj *objects.RefreshChannelUpstreamsResult) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_RefreshChannelUpstreamsResult_remainingKeyRefs,
+		func(ctx context.Context) (any, error) {
+			return obj.RemainingKeyRefs, nil
+		},
+		nil,
+		ec.marshalNString2ᚕstringᚄ,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_RefreshChannelUpstreamsResult_remainingKeyRefs(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "RefreshChannelUpstreamsResult",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _RefreshChannelUpstreamsResult_failedKeyRefs(ctx context.Context, field graphql.CollectedField, obj *objects.RefreshChannelUpstreamsResult) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_RefreshChannelUpstreamsResult_failedKeyRefs,
+		func(ctx context.Context) (any, error) {
+			return obj.FailedKeyRefs, nil
+		},
+		nil,
+		ec.marshalNString2ᚕstringᚄ,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_RefreshChannelUpstreamsResult_failedKeyRefs(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "RefreshChannelUpstreamsResult",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _RefreshChannelUpstreamsResult_superseded(ctx context.Context, field graphql.CollectedField, obj *objects.RefreshChannelUpstreamsResult) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_RefreshChannelUpstreamsResult_superseded,
+		func(ctx context.Context) (any, error) {
+			return obj.Superseded, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_RefreshChannelUpstreamsResult_superseded(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "RefreshChannelUpstreamsResult",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _RefreshChannelUpstreamsResult_channels(ctx context.Context, field graphql.CollectedField, obj *objects.RefreshChannelUpstreamsResult) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -89316,6 +89571,8 @@ func (ec *executionContext) fieldContext_RefreshChannelUpstreamsResult_channels(
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
+			case "refreshDue":
+				return ec.fieldContext_ChannelUpstreamState_refreshDue(ctx, field)
 			case "enabledCredentialCount":
 				return ec.fieldContext_ChannelUpstreamState_enabledCredentialCount(ctx, field)
 			case "channelId":
@@ -156174,6 +156431,11 @@ func (ec *executionContext) _ChannelUpstreamState(ctx context.Context, sel ast.S
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("ChannelUpstreamState")
+		case "refreshDue":
+			out.Values[i] = ec._ChannelUpstreamState_refreshDue(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "enabledCredentialCount":
 			out.Values[i] = ec._ChannelUpstreamState_enabledCredentialCount(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -163144,6 +163406,13 @@ func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet)
 		case "refreshChannelUpstreams":
 			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
 				return ec._Mutation_refreshChannelUpstreams(ctx, field)
+			})
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "refreshAssignedChannelUpstreams":
+			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
+				return ec._Mutation_refreshAssignedChannelUpstreams(ctx, field)
 			})
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
@@ -171067,6 +171336,21 @@ func (ec *executionContext) _RefreshChannelUpstreamsResult(ctx context.Context, 
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("RefreshChannelUpstreamsResult")
+		case "remainingKeyRefs":
+			out.Values[i] = ec._RefreshChannelUpstreamsResult_remainingKeyRefs(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "failedKeyRefs":
+			out.Values[i] = ec._RefreshChannelUpstreamsResult_failedKeyRefs(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "superseded":
+			out.Values[i] = ec._RefreshChannelUpstreamsResult_superseded(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "channels":
 			out.Values[i] = ec._RefreshChannelUpstreamsResult_channels(ctx, field, obj)
 			if out.Values[i] == graphql.Null {

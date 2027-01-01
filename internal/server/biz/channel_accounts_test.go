@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,6 +137,7 @@ func TestNewAPISelectedAccountBalanceDoesNotDependOnKeyGroup(t *testing.T) {
 }
 
 func TestChannelAccountsIndependentAuthAndBalance(t *testing.T) {
+	var accounts, groups, metadata, quotas, details atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		accountID, quota := 1, 5000000
@@ -145,8 +147,10 @@ func TestChannelAccountsIndependentAuthAndBalance(t *testing.T) {
 		var data any
 		switch r.URL.Path {
 		case "/api/status":
+			metadata.Add(1)
 			data = map[string]any{"quota_per_unit": 500000, "quota_display_type": "USD"}
 		case "/api/user/self":
+			accounts.Add(1)
 			data = map[string]any{"id": accountID, "quota": quota, "used_quota": 0, "group": "standard"}
 		case "/api/token/search":
 			key := r.URL.Query().Get("token")
@@ -157,10 +161,13 @@ func TestChannelAccountsIndependentAuthAndBalance(t *testing.T) {
 			}
 			data = map[string]any{"items": items}
 		case "/api/token/10", "/api/token/20":
+			details.Add(1)
 			data = map[string]any{"id": accountID * 10, "user_id": accountID, "group": "standard"}
 		case "/api/user/self/groups":
+			groups.Add(1)
 			data = map[string]any{"standard": map[string]any{"ratio": 0.2}}
 		case "/api/usage/token/":
+			quotas.Add(1)
 			data = map[string]any{"object": "token_usage", "total_available": 500000, "total_granted": 500000, "total_used": 0}
 		default:
 			t.Errorf("unexpected upstream path %s", r.URL.Path)
@@ -212,6 +219,27 @@ func TestChannelAccountsIndependentAuthAndBalance(t *testing.T) {
 	for _, key := range state.Keys {
 		require.Equal(t, "0.2", key.UpstreamMultiplier.String())
 	}
+	accounts.Store(0)
+	groups.Store(0)
+	metadata.Store(0)
+	quotas.Store(0)
+	details.Store(0)
+	batch, err := svc.RefreshAssignedChannelUpstreams(ctx, ch.ID, true, true)
+	require.NoError(t, err)
+	require.Empty(t, batch.RemainingKeyRefs)
+	require.Zero(t, batch.Failed)
+	require.Equal(t, "30", batch.Channels[0].BalanceSummary.Balances[0].Amount.String())
+	require.EqualValues(t, 2, accounts.Load())
+	require.EqualValues(t, 2, groups.Load())
+	require.EqualValues(t, 1, metadata.Load())
+	require.EqualValues(t, 3, quotas.Load())
+	require.EqualValues(t, 3, details.Load())
+	short, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	part, err := svc.RefreshAssignedChannelUpstreams(short, ch.ID, true, true)
+	require.NoError(t, err)
+	require.Equal(t, []string{state.Keys[1].KeyRef, state.Keys[2].KeyRef}, part.RemainingKeyRefs)
+	require.EqualValues(t, 4, quotas.Load())
 	encoded, err := json.Marshal(state)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "fixture-account")

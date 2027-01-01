@@ -40,6 +40,7 @@ export const upstreamAccountSchema = z.object({
 export type UpstreamAccount = z.infer<typeof upstreamAccountSchema>;
 export const channelUpstreamStateSchema = z.object({
   channelId: z.string(),
+  refreshDue: z.boolean(),
   provider: z.enum(['UNKNOWN', 'NEW_API', 'SUB2_API', 'DEEPSEEK', 'MOONSHOT', 'OPENAI_BILLING']),
   accounts: z.array(upstreamAccountSchema),
   balanceSummary: z.object({
@@ -95,6 +96,19 @@ export const channelUpstreamStateSchema = z.object({
   ),
 });
 export type ChannelUpstreamState = z.infer<typeof channelUpstreamStateSchema>;
+const listedKey = channelUpstreamStateSchema.shape.keys.element;
+export const channelUpstreamSummarySchema = channelUpstreamStateSchema.pick({
+  channelId: true, refreshDue: true, provider: true, balanceSummary: true,
+}).extend({
+  accounts: z.array(upstreamAccountSchema.pick({ ref: true, name: true, provider: true })),
+  settings: channelUpstreamStateSchema.shape.settings.pick({ enabled: true, costMode: true, managementURLRevision: true }),
+  keys: z.array(listedKey.pick({
+    keyRef: true, label: true, remark: true, accountRef: true, disabled: true, upstreamMultiplier: true,
+  }).extend({
+    applied: appliedSchema.pick({ value: true, source: true }),
+    snapshot: listedKey.shape.snapshot.pick({ balanceCheckedAt: true, rateCheckedAt: true, balances: true }),
+  })),
+});
 export type UpstreamKey = ChannelUpstreamState['keys'][number];
 export type UpstreamBalance = z.infer<typeof balanceSchema>;
 export type UpstreamInput = Pick<ChannelUpstreamState['settings'], 'enabled' | 'refreshIntervalMinutes' | 'costMode'> & {
@@ -668,7 +682,7 @@ export const channelTodayUsageSchema = z.object({
 export const channelSchema = z.object({
   todayUsage: channelTodayUsageSchema.optional(),
   todayUsageError: z.boolean().optional(),
-  upstreamState: channelUpstreamStateSchema.optional(),
+  upstreamState: channelUpstreamSummarySchema.optional(),
   upstreamLoadError: z.boolean().optional(),
   id: z.string(),
   createdAt: z.string(),

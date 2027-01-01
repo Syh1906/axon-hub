@@ -7,7 +7,9 @@ package gql
 
 import (
 	"context"
+	"fmt"
 
+	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/objects"
 )
 
@@ -63,6 +65,14 @@ func (r *mutationResolver) ProbeChannelAddress(ctx context.Context, url string, 
 // RefreshChannelUpstreams is the resolver for the refreshChannelUpstreams field.
 func (r *mutationResolver) RefreshChannelUpstreams(ctx context.Context, channelIds []*objects.GUID, force bool, includeDisabled bool, keyRef string, assignedOnly bool) (*objects.RefreshChannelUpstreamsResult, error) {
 	return r.channelService.RefreshChannelUpstreams(ctx, objects.IntGuids(channelIds), force, includeDisabled, &keyRef, assignedOnly)
+}
+
+// RefreshAssignedChannelUpstreams is the resolver for the refreshAssignedChannelUpstreams field.
+func (r *mutationResolver) RefreshAssignedChannelUpstreams(ctx context.Context, channelID objects.GUID, force bool, includeDisabled bool) (*objects.RefreshChannelUpstreamsResult, error) {
+	if channelID.Type != ent.TypeChannel || channelID.ID <= 0 {
+		return nil, fmt.Errorf("invalid channel ID")
+	}
+	return r.channelService.RefreshAssignedChannelUpstreams(ctx, channelID.ID, force, includeDisabled)
 }
 
 // ChannelUpstreamStates is the resolver for the channelUpstreamStates field.

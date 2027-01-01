@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { z } from 'zod';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { graphqlRequest } from '@/gql/graphql';
@@ -10,17 +10,21 @@ import {
   channelsWithoutPendingRefresh,
   readCachedUpstreamStates,
   publishUpstreamStates,
+  pendingChannelIds,
+  assignedRefreshQueue,
+  refreshAssignedChannels,
+  type AssignedRefreshResult,
   refreshUpstreamChannels,
   type UpstreamRefreshOptions,
 } from './channel-upstream-refresh';
-import { channelUpstreamStateSchema, type UpstreamInput } from './schema';
+import { channelUpstreamStateSchema, channelUpstreamSummarySchema, type UpstreamInput } from './schema';
 import { refreshChannelTodayUsage } from './channel-usage';
 import { loadErrorRequestId } from '@/lib/load-error';
 
 export type { ChannelUpstreamState, UpstreamKey, UpstreamBalance, UpstreamInput } from './schema';
 
 const balanceFields = 'kind amount used limit unlimited currency unit accountRef expiresAt usageStart usageEnd';
-export const upstreamStateFields = `channelId provider manualMultiplier keySessionReuse
+export const upstreamStateFields = `channelId refreshDue provider manualMultiplier keySessionReuse
   accounts { ref name provider accountId hasToken verifiedAt keyCount complete updatedAt balanceErrorCode autoCreated balances { ${balanceFields} } balance { ${balanceFields} } }
   balanceSummary { accountCount knownAccountCount unassignedKeyCount complete balances { ${balanceFields} } }
   settings { enabled costMode refreshIntervalMinutes newAPIManagementURL managementURLRevision }
@@ -31,9 +35,17 @@ export const upstreamStateFields = `channelId provider manualMultiplier keySessi
     }
   }`;
 
-export function channelUpstreamQueryOptions(channelIds: string[]) {
+const summaryFields = `channelId refreshDue provider
+  accounts { ref name provider }
+  balanceSummary { accountCount knownAccountCount unassignedKeyCount complete balances { ${balanceFields} } }
+  settings { enabled costMode managementURLRevision }
+  keys { keyRef label remark accountRef disabled upstreamMultiplier applied { value source }
+    snapshot { balanceCheckedAt rateCheckedAt balances { ${balanceFields} } }
+  }`;
+
+function upstreamQuery<T>(channelIds: string[], fields: string, schema: z.ZodType<T>, summary: boolean) {
   return {
-    queryKey: ['channel-upstream', channelIds],
+    queryKey: summary ? ['channel-upstream', channelIds, 'summary'] : ['channel-upstream', channelIds],
     gcTime: 5 * 60_000,
     staleTime: 30_000,
     refetchInterval: 30_000,
@@ -41,14 +53,23 @@ export function channelUpstreamQueryOptions(channelIds: string[]) {
     enabled: channelIds.length > 0,
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
       const data = await graphqlRequest<{ channelUpstreamStates: unknown }>(
-        `query ChannelUpstreamStates($channelIds: [ID!]!) { channelUpstreamStates(channelIds: $channelIds) { ${upstreamStateFields} } }`,
+        `query ChannelUpstreamStates($channelIds: [ID!]!) { channelUpstreamStates(channelIds: $channelIds) { ${fields} } }`,
         { channelIds },
         undefined,
         { signal }
       );
-      return z.array(channelUpstreamStateSchema).parse(data.channelUpstreamStates);
+      return z.array(schema).parse(data.channelUpstreamStates);
     },
   };
+}
+
+export function channelUpstreamSummaryOptions(channelIds: string[]) {
+  // 缓存用于即时展示。切回列表时由本地摘要重新判断到期状态，不能沿用离开时的判断。
+  return { ...upstreamQuery(channelIds, summaryFields, channelUpstreamSummarySchema, true), refetchOnMount: 'always' as const };
+}
+
+function channelUpstreamQueryOptions(channelIds: string[]) {
+  return upstreamQuery(channelIds, upstreamStateFields, channelUpstreamStateSchema, false);
 }
 
 export function useChannelUpstreamStates(channelIds: string[]) {
@@ -56,13 +77,16 @@ export function useChannelUpstreamStates(channelIds: string[]) {
 }
 
 export function useUpstreamRefreshPending(channelId?: string) {
-  return (
-    useIsMutating({
-      mutationKey: ['channel-upstream-refresh'],
-      predicate: (mutation) =>
-        !channelId || (mutation.state.variables as { channelIds?: string[] })?.channelIds?.includes(channelId) === true,
-    }) > 0
+  const queue = assignedRefreshQueue(useQueryClient());
+  const pending = useSyncExternalStore(
+    useCallback((notify: () => void) => channelId ? queue.subscribe(channelId, notify) : () => {}, [channelId, queue]),
+    () => !!channelId && queue.pending.has(channelId)
   );
+  const mutating = useIsMutating({
+    mutationKey: ['channel-upstream-refresh'],
+    predicate: (mutation) => !channelId || pendingChannelIds(mutation.state.variables as UpstreamRefreshOptions).includes(channelId),
+  });
+  return pending || mutating > 0;
 }
 
 export function useRefreshChannelUpstreams() {
@@ -83,9 +107,7 @@ export function useRefreshChannelUpstreams() {
           });
         });
       }
-      const states = await readCachedUpstreamStates(queryClient, ids,
-        (batch) => queryClient.fetchQuery({ ...channelUpstreamQueryOptions(batch), staleTime: 0 }), variables.reuseSnapshot === true);
-      return refreshUpstreamChannels(states, variables, async (channelId, keyRef) => {
+      const refreshKey = async (channelId: string, keyRef: string) => {
         const data = await graphqlRequest<{
           refreshChannelUpstreams: { channels: unknown; refreshed: number; skipped: number; failed: number };
         }>(
@@ -100,11 +122,30 @@ export function useRefreshChannelUpstreams() {
           ...data.refreshChannelUpstreams,
           channels: z.array(channelUpstreamStateSchema).parse(data.refreshChannelUpstreams.channels),
         };
-      });
+      };
+      if (variables.assignedOnly && !variables.keyRef) {
+        return refreshAssignedChannels(queryClient, ids, variables, async (channelId) => {
+          const data = await graphqlRequest<{ refreshAssignedChannelUpstreams: AssignedRefreshResult }>(
+            `mutation RefreshAssignedChannelUpstreams($channelId: ID!, $force: Boolean!, $includeDisabled: Boolean!) {
+              refreshAssignedChannelUpstreams(channelId: $channelId, force: $force, includeDisabled: $includeDisabled) {
+                channels { ${upstreamStateFields} } refreshed skipped failed remainingKeyRefs failedKeyRefs superseded
+              }
+            }`,
+            { channelId, force: variables.force ?? false, includeDisabled: variables.includeDisabled ?? false }
+          );
+          const result = data.refreshAssignedChannelUpstreams;
+          return { ...result, channels: z.array(channelUpstreamStateSchema).length(1).parse(result.channels) };
+        }, refreshKey);
+      }
+      const states = await readCachedUpstreamStates(queryClient, ids,
+        (batch) => queryClient.fetchQuery({ ...channelUpstreamQueryOptions(batch), staleTime: 0 }), variables.reuseSnapshot === true);
+      return refreshUpstreamChannels(states, variables, refreshKey);
     },
     onSuccess: async ({ channels, failed, refreshed, issues, superseded }, variables) => {
       if (variables.reuseSnapshot && !refreshed && !failed && !superseded?.size) return;
-      if (!(await publishUpstreamStates(queryClient, channels, { superseded }))) return;
+      if (!variables.assignedOnly || variables.keyRef) {
+        if (!(await publishUpstreamStates(queryClient, channels, { superseded }))) return;
+      } else if (superseded?.size) return;
       if (failed && !variables.silent) {
         toast.warning(t('channels.upstream.incomplete', {
           items: issues.map((issue) => t(`channels.upstream.issue.${issue}`)).join(t('channels.upstream.issueSeparator')),
@@ -128,9 +169,9 @@ export function useRefreshChannelUpstreams() {
   });
 }
 
-export function useRefreshUpstreamOnPage(channelIds: string[], readyIds: ReadonlySet<string>, canWrite: boolean) {
+export function useRefreshUpstreamOnPage(channelIds: string[], readyIds: ReadonlyMap<string, boolean>, canWrite: boolean) {
   const queryClient = useQueryClient();
-  const { mutate, isPending } = useRefreshChannelUpstreams();
+  const { mutate } = useRefreshChannelUpstreams();
   const lastPage = useRef<string[]>([]);
   const waiting = useRef(new Set<string>());
   useEffect(() => {
@@ -140,14 +181,14 @@ export function useRefreshUpstreamOnPage(channelIds: string[], readyIds: Readonl
       for (const id of channelsNeedingPageRefresh(lastPage.current, channelIds)) waiting.current.add(id);
       lastPage.current = channelIds;
     }
-    if (!canWrite || isPending) return;
+    if (!canWrite) return;
     // 单批快照失败只延后该批；已成功的渠道沿用原有刷新并发上限。
     const ready = [...waiting.current].filter((id) => readyIds.has(id));
     if (!ready.length) return;
     for (const id of ready) waiting.current.delete(id);
-    const ids = channelsWithoutPendingRefresh(queryClient, ready);
+    const ids = channelsWithoutPendingRefresh(queryClient, ready.filter((id) => readyIds.get(id)));
     if (ids.length) mutate({ channelIds: ids, silent: true, reuseSnapshot: true, assignedOnly: true });
-  }, [channelIds, readyIds, canWrite, isPending, mutate, queryClient]);
+  }, [channelIds, readyIds, canWrite, mutate, queryClient]);
 }
 
 export function useSaveChannelUpstream(channelId: string) {

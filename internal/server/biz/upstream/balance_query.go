@@ -84,6 +84,14 @@ func (s *Session) beginBalance(ctx context.Context, key string, rateDue bool, de
 	}
 }
 
+// 同一轮、同一站点的公开计价单位可共用，认证和分组只在原账号内使用。
+func (s *Session) ReuseSiteMetadata(site *Session) {
+	if s.Provider == objects.UpstreamProviderNewAPI && site != nil && s.Client == site.Client {
+		s.Metadata = site.Metadata
+		s.metadataChecked = true
+	}
+}
+
 func (s *Session) prepareNewAPI(ctx context.Context, key string, balanceDue bool) {
 	credentials := s.credentials
 	checkAccount := credentials != nil && credentials.AccountToken != "" && s.AccountCheckedAt == nil

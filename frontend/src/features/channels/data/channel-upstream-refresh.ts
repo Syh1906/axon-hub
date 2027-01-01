@@ -15,7 +15,7 @@ export function hasUsableUpstreamRate(key: UpstreamKey, now = Date.now()) {
 export async function publishUpstreamStates(
   client: QueryClient,
   channels: ChannelUpstreamState[],
-  options: { savedAddress?: boolean; superseded?: ReadonlySet<string> } = {}
+  options: { savedAddress?: boolean; superseded?: ReadonlySet<string>; backgroundRefetch?: boolean } = {}
 ) {
   const states = new Map(channels.map((state) => [state.channelId, state]));
   const filters = {
@@ -36,7 +36,7 @@ export async function publishUpstreamStates(
         if (cachedRevision > incomingRevision) {
           states.delete(cached.channelId);
         } else if (
-          cachedRevision === incomingRevision && keepKnownRevision(cached.channelId) &&
+          query.queryKey[2] !== 'summary' && cachedRevision === incomingRevision && keepKnownRevision(cached.channelId) &&
           query.state.dataUpdatedAt >= (observedAt.get(cached.channelId) ?? 0)
         ) {
           states.set(cached.channelId, cached);
@@ -92,7 +92,9 @@ export async function publishUpstreamStates(
     }, { updatedAt: query.state.dataUpdatedAt });
   }
   if (incomplete.size) {
-    await client.invalidateQueries({ queryKey: filters.queryKey, predicate: (query) => incomplete.has(query.queryHash) });
+    const refetch = client.invalidateQueries({ queryKey: filters.queryKey, predicate: (query) => incomplete.has(query.queryHash) });
+    // 已发布的行可以立即解锁，其他行的补读和失败重试由列表查询负责。
+    if (!options.backgroundRefetch) await refetch;
   }
   return true;
 }
@@ -126,7 +128,7 @@ export async function readCachedUpstreamStates(
 ) {
   const states = new Map<string, ChannelUpstreamState>();
   const queries = (reuseSnapshot ? client.getQueryCache().findAll({ queryKey: ['channel-upstream'] }) : [])
-    .filter(({ state }) => !state.isInvalidated && !state.error && Date.now() - state.dataUpdatedAt < 30_000)
+    .filter(({ state, queryKey }) => queryKey[2] !== 'summary' && !state.isInvalidated && !state.error && Date.now() - state.dataUpdatedAt < 30_000)
     .sort((a, b) => a.state.dataUpdatedAt - b.state.dataUpdatedAt);
   for (const query of queries) {
     for (const state of (query.state.data as ChannelUpstreamState[] | undefined) ?? []) states.set(state.channelId, state);
@@ -138,13 +140,30 @@ export async function readCachedUpstreamStates(
   return ids.flatMap((id) => states.has(id) ? [states.get(id)!] : []);
 }
 type RefreshResult = { channels: ChannelUpstreamState[]; refreshed: number; skipped: number; failed: number };
+type RefreshIssue = 'balance' | 'account' | 'rate' | 'request';
+export type AssignedRefreshResult = RefreshResult & { remainingKeyRefs: string[]; failedKeyRefs: string[]; superseded: boolean };
+
+function collectIssues(issues: Set<RefreshIssue>, state: ChannelUpstreamState, ref: string) {
+  const row = state.keys.find((item) => item.keyRef === ref);
+  if (!row) {
+    issues.add('request');
+    return;
+  }
+  const snapshot = row.snapshot;
+  if (snapshot.rateErrorCode === 'ACCOUNT_QUERY_FAILED' ||
+      state.accounts?.some((account) => account.ref === row.accountRef && !!account.balanceErrorCode)) issues.add('account');
+  if (snapshot.balanceState === 'ERROR' || snapshot.balanceState === 'AUTH_REQUIRED') issues.add('balance');
+  if (snapshot.rateErrorCode !== 'ACCOUNT_QUERY_FAILED' && snapshot.rateErrorCode !== 'ACCOUNT_NOT_CONNECTED' &&
+      ['ERROR', 'AUTH_REQUIRED', 'UNMATCHED'].includes(snapshot.rateState)) issues.add('rate');
+}
 
 export async function refreshUpstreamChannels(
   states: ChannelUpstreamState[],
   options: UpstreamRefreshOptions,
-  refreshKey: (channelId: string, keyRef: string) => Promise<RefreshResult>
+  refreshKey: (channelId: string, keyRef: string) => Promise<RefreshResult>,
+  remaining?: ReadonlySet<string>
 ) {
-  const issues = new Set<'balance' | 'account' | 'rate' | 'request'>();
+  const issues = new Set<RefreshIssue>();
   const result: RefreshResult = { channels: [], refreshed: 0, skipped: 0, failed: 0 };
   const superseded = new Set<string>();
   const requested = new Set(options.channelIds);
@@ -160,6 +179,7 @@ export async function refreshUpstreamChannels(
       if (options.keyRef && !keys.length) throw new Error('Upstream key no longer exists');
       if (state.settings.enabled || options.includeDisabled) {
         for (const target of keys) {
+          if (remaining && !remaining.has(target.keyRef)) continue;
           const key = options.assignedOnly && latest !== state ? latest.keys.find((item) => item.keyRef === target.keyRef) : target;
           if (!key) continue;
           const account = latest.accounts?.find((account) => account.ref === key.accountRef);
@@ -167,6 +187,7 @@ export async function refreshUpstreamChannels(
           const hasAccountBalance = account?.provider === 'NEW_API' && account.hasToken;
           if (
             !options.includeDisabled &&
+            !(options.force && options.assignedOnly) &&
             !hasAccountBalance &&
             key.snapshot.balanceState === 'UNSUPPORTED' &&
             key.snapshot.rateState === 'UNSUPPORTED'
@@ -184,19 +205,7 @@ export async function refreshUpstreamChannels(
             refreshed ||= response.refreshed > 0;
             if (response.failed > 0) {
               failed = true;
-              const row = latest.keys.find((item) => item.keyRef === key.keyRef);
-              const snapshot = row?.snapshot;
-              if (!snapshot) {
-                issues.add('request');
-                continue;
-              }
-              if (snapshot.rateErrorCode === 'ACCOUNT_QUERY_FAILED' ||
-                  latest.accounts?.some((account) => account.ref === key.accountRef && !!account.balanceErrorCode)) {
-                issues.add('account');
-              }
-              if (snapshot.balanceState === 'ERROR' || snapshot.balanceState === 'AUTH_REQUIRED') issues.add('balance');
-              if (snapshot.rateErrorCode !== 'ACCOUNT_QUERY_FAILED' && snapshot.rateErrorCode !== 'ACCOUNT_NOT_CONNECTED' &&
-                  ['ERROR', 'AUTH_REQUIRED', 'UNMATCHED'].includes(snapshot.rateState)) issues.add('rate');
+              collectIssues(issues, latest, key.keyRef);
             }
           } catch {
             // 单 Key 失败不撤销其他 Key 的成功结果，也不阻止后续 Key。
@@ -228,6 +237,151 @@ export function channelsNeedingPageRefresh(previous: string[], current: string[]
 export function channelsWithoutPendingRefresh(client: QueryClient, ids: string[]) {
   const pending = new Set(client.getMutationCache()
     .findAll({ mutationKey: ['channel-upstream-refresh'], status: 'pending' })
-    .flatMap((mutation) => (mutation.state.variables as UpstreamRefreshOptions).channelIds));
-  return ids.filter((id) => !pending.has(id));
+    .flatMap((mutation) => pendingChannelIds(mutation.state.variables as UpstreamRefreshOptions)));
+  const queue = assignedRefreshQueue(client);
+  return ids.filter((id) => !pending.has(id) && !queue.pending.has(id));
+}
+
+// 整页操作只汇总提示。排队、提交和写回期间的忙碌状态由每个渠道独立持有。
+export function pendingChannelIds(options: UpstreamRefreshOptions) {
+  return options.assignedOnly && !options.keyRef ? [] : options.channelIds;
+}
+
+function createRefreshQueue() {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  const pending = new Map<string, number>();
+  const listeners = new Map<string, Set<() => void>>();
+  return {
+    pending,
+    subscribe(id: string, listener: () => void) {
+      const subscribers = listeners.get(id) ?? new Set<() => void>();
+      listeners.set(id, subscribers);
+      subscribers.add(listener);
+      return () => {
+        subscribers.delete(listener);
+        if (!subscribers.size) listeners.delete(id);
+      };
+    },
+    async run(id: string, task: () => Promise<void>) {
+      pending.set(id, (pending.get(id) ?? 0) + 1);
+      listeners.get(id)?.forEach((notify) => notify());
+      if (active >= 3) await new Promise<void>((resolve) => waiting.push(resolve));
+      else active++;
+      try {
+        await task();
+      } finally {
+        const next = waiting.shift();
+        if (next) next();
+        else active--;
+        const remaining = pending.get(id)! - 1;
+        if (remaining) pending.set(id, remaining);
+        else pending.delete(id);
+        listeners.get(id)?.forEach((notify) => notify());
+      }
+    },
+  };
+}
+
+const queues = new WeakMap<QueryClient, ReturnType<typeof createRefreshQueue>>();
+
+export function assignedRefreshQueue(client: QueryClient) {
+  let queue = queues.get(client);
+  if (!queue) {
+    queue = createRefreshQueue();
+    queues.set(client, queue);
+  }
+  return queue;
+}
+
+// 只补读仍在查看的 Sub2API 渠道。首次查询前来源可能仅记录在关联账号上。
+function previewSub2APIProgress(client: QueryClient, id: string) {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout>;
+  const delays = [1500, 2000, 5500];
+  const read = async (attempt: number) => {
+    const queries = client.getQueryCache().findAll({ queryKey: ['channel-upstream'], type: 'active' });
+    const row = (query: typeof queries[number]) =>
+      (query.state.data as ChannelUpstreamState[] | undefined)?.find((state) => state.channelId === id);
+    const targets = queries.filter((query) => {
+      const state = row(query);
+      return state?.provider === 'SUB2_API' || state?.accounts.some((account) => account.provider === 'SUB2_API');
+    });
+    if (!targets.length) return;
+    const previous = targets.map(row);
+    await client.refetchQueries({ predicate: (query) => targets.includes(query) }, { cancelRefetch: false });
+    if (stopped || attempt + 1 === delays.length) return;
+    const changed = targets.some((query, index) => {
+      const old = previous[index];
+      return row(query)?.keys.some((key, i) => {
+        const before = old?.keys[i]?.snapshot;
+        return key.snapshot.balanceCheckedAt !== before?.balanceCheckedAt || key.snapshot.rateCheckedAt !== before?.rateCheckedAt;
+      });
+    });
+    if (!changed) schedule(attempt + 1);
+  };
+  function schedule(attempt: number) {
+    timer = setTimeout(() => void read(attempt), delays[attempt]);
+  }
+  schedule(0);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}
+
+export async function refreshAssignedChannels(
+  client: QueryClient,
+  ids: string[],
+  options: UpstreamRefreshOptions,
+  refreshChannel: (id: string) => Promise<AssignedRefreshResult>,
+  refreshKey: (id: string, keyRef: string) => Promise<RefreshResult>
+) {
+  const issues = new Set<RefreshIssue>();
+  const superseded = new Set<string>();
+  const result: RefreshResult = { channels: [], refreshed: 0, skipped: 0, failed: 0 };
+  const queue = assignedRefreshQueue(client);
+  const refreshOne = async (id: string) => {
+    const stopPreview = previewSub2APIProgress(client, id);
+    let batch: AssignedRefreshResult;
+    try {
+      batch = await refreshChannel(id);
+    } catch {
+      issues.add('request');
+      result.failed++;
+      return;
+    } finally {
+      stopPreview();
+    }
+    let state = batch.channels[0];
+    let refreshed = batch.refreshed > 0;
+    let failed = batch.failed > 0;
+    if (batch.superseded) superseded.add(id);
+    for (const ref of batch.failedKeyRefs) collectIssues(issues, state, ref);
+    if (batch.remainingKeyRefs.length) {
+      // 慢 Key 后续的查询各自获得完整的时间预算，不重发本批已执行的请求。
+      if (refreshed) await publishUpstreamStates(client, [state], { backgroundRefetch: true });
+      const rest = await refreshUpstreamChannels(
+        [state],
+        { ...options, channelIds: [id] },
+        refreshKey,
+        new Set(batch.remainingKeyRefs)
+      );
+      state = rest.channels[0];
+      refreshed ||= rest.refreshed > 0;
+      failed ||= rest.failed > 0;
+      if (rest.superseded.size) superseded.add(id);
+      for (const issue of rest.issues) issues.add(issue);
+    }
+    if (!options.reuseSnapshot || refreshed || failed || superseded.has(id)) {
+      if (!(await publishUpstreamStates(client, [state], { superseded, backgroundRefetch: true }))) superseded.add(id);
+    }
+    result.channels.push(state);
+    if (refreshed) result.refreshed++;
+    if (failed) result.failed++;
+    if (!refreshed && !failed) result.skipped++;
+  };
+  await Promise.all(ids.map((id) => queue.run(id, () => refreshOne(id))));
+  if (result.failed && !issues.size) issues.add('request');
+  return { ...result, superseded, issues: [...issues].sort() };
 }

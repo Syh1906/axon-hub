@@ -123,40 +123,53 @@ func (svc *ChannelService) upstreamState(ctx context.Context, ch *ent.Channel) (
 	return upstreamStateFromSnapshots(ch, rows), nil
 }
 
-func upstreamStateFromSnapshots(ch *ent.Channel, rows []*ent.ChannelUpstreamStatus) *objects.ChannelUpstreamState {
+func currentUpstreamSnapshots(ch *ent.Channel, rows []*ent.ChannelUpstreamStatus) map[string]*objects.UpstreamKeySnapshot {
 	byKey := make(map[string]*objects.UpstreamKeySnapshot, len(rows))
 	for _, row := range rows {
+		snapshot := row.Snapshot
+		if snapshot == nil || snapshot.QueryVersion < upstream.QueryVersion && snapshot.Provider == objects.UpstreamProviderUnknown &&
+			(snapshot.BalanceState == objects.UpstreamQueryUnsupported || snapshot.BalanceState == objects.UpstreamQueryAuthRequired) {
+			continue
+		}
 		if row.ConfigFingerprint == upstreamConfigFingerprint(ch, row.KeyFingerprint) {
-			byKey[row.KeyFingerprint] = row.Snapshot
+			byKey[row.KeyFingerprint] = snapshot
 		}
 	}
+	return byKey
+}
+
+func upstreamStateFromSnapshots(ch *ent.Channel, rows []*ent.ChannelUpstreamStatus) *objects.ChannelUpstreamState {
+	byKey := currentUpstreamSnapshots(ch, rows)
 	state := &objects.ChannelUpstreamState{ChannelID: objects.GUID{ID: ch.ID, Type: ent.TypeChannel}, Settings: ch.Settings.UpstreamSettings(), ManualMultiplier: channelManualMultiplier(ch), Provider: objects.UpstreamProviderUnknown, Keys: []*objects.ChannelUpstreamKeyState{}, KeySessionReuse: ch.Settings == nil || !ch.Settings.DisableKeySessionReuse}
 	state.EnabledCredentialCount = len(lo.Uniq(ch.Credentials.GetEnabledCredentialRefs(ch.DisabledAPIKeys)))
 	if ch.Type == channel.TypeAnthropicGcp && ch.Credentials.GCP != nil && ch.Credentials.GCP.JSONData != "" {
 		// This channel authenticates with the service account instead of rotating API keys.
 		state.EnabledCredentialCount = 1
 	}
-	enabled := ch.Credentials.GetEnabledAPIKeys(ch.DisabledAPIKeys)
+	enabled := lo.SliceToMap(ch.Credentials.GetEnabledAPIKeys(ch.DisabledAPIKeys), func(key string) (string, bool) { return key, true })
+	now := time.Now()
 	for _, key := range lo.Uniq(ch.Credentials.GetAllAPIKeys()) {
 		ref := upstream.KeyRef(key)
 		snapshot := byKey[ref]
 		if snapshot == nil {
 			snapshot = upstream.EmptySnapshot()
 		}
-		if snapshot.QueryVersion < upstream.QueryVersion && snapshot.Provider == objects.UpstreamProviderUnknown && (snapshot.BalanceState == objects.UpstreamQueryUnsupported || snapshot.BalanceState == objects.UpstreamQueryAuthRequired) {
-			snapshot = upstream.EmptySnapshot()
-		}
 		if snapshot.Provider != objects.UpstreamProviderUnknown {
 			state.Provider = snapshot.Provider
 		}
 		keySettings := ch.Settings.KeySettingsFor(ref)
-		item := &objects.ChannelUpstreamKeyState{KeyRef: ref, Label: upstream.MaskKey(key), Remark: keySettings.Remark, Priority: keySettings.Priority, AccountRef: keySettings.AccountRef, Disabled: !slices.Contains(enabled, key), Snapshot: snapshot, Applied: appliedUpstreamMultiplier(state.Settings, state.ManualMultiplier, snapshot, time.Now())}
+		item := &objects.ChannelUpstreamKeyState{KeyRef: ref, Label: upstream.MaskKey(key), Remark: keySettings.Remark, Priority: keySettings.Priority, AccountRef: keySettings.AccountRef, Disabled: !enabled[key], Snapshot: snapshot, Applied: appliedUpstreamMultiplier(state.Settings, state.ManualMultiplier, snapshot, now)}
+		if !state.RefreshDue && state.Settings.Enabled && !item.Disabled && ch.Status != channel.StatusArchived {
+			if account := ch.UpstreamCredentials.Account(item.AccountRef); account != nil {
+				state.RefreshDue = upstreamChecksDue(item.Snapshot, account, state.Settings, refreshAssignedKey, false, false, now).any()
+			}
+		}
 		if snapshot.Rate != nil {
 			item.UpstreamMultiplier = lo.ToPtr(snapshot.Rate.Multiplier)
 		}
 		state.Keys = append(state.Keys, item)
 	}
-	populateUpstreamAccounts(ch, state, time.Now())
+	populateUpstreamAccounts(ch, state, now)
 	return state
 }
 
@@ -173,7 +186,9 @@ func (svc *ChannelService) ChannelUpstreamStates(ctx context.Context, ids []int)
 		return states, nil
 	}
 	client := svc.entFromContext(ctx)
-	channels, err := client.Channel.Query().Where(channel.IDIn(ids...)).All(ctx)
+	channels, err := client.Channel.Query().Where(channel.IDIn(ids...)).
+		Select(channel.FieldID, channel.FieldStatus, channel.FieldType, channel.FieldBaseURL, channel.FieldSettings,
+			channel.FieldCredentials, channel.FieldDisabledAPIKeys, channel.FieldUpstreamCredentials).All(ctx)
 	if err != nil {
 		return nil, err
 	}

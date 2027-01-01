@@ -247,6 +247,7 @@ type ChannelUpstreamKeyState struct {
 }
 
 type ChannelUpstreamState struct {
+	RefreshDue             bool                           `json:"refreshDue"`
 	EnabledCredentialCount int                            `json:"enabledCredentialCount"`
 	ChannelID              GUID                           `json:"channelId"`
 	Settings               ChannelUpstreamSettings        `json:"settings"`
@@ -273,8 +274,11 @@ type UpstreamAccountVerification struct {
 }
 
 type RefreshChannelUpstreamsResult struct {
-	Channels  []*ChannelUpstreamState `json:"channels"`
-	Refreshed int                     `json:"refreshed"`
-	Skipped   int                     `json:"skipped"`
-	Failed    int                     `json:"failed"`
+	RemainingKeyRefs []string                `json:"remainingKeyRefs"`
+	FailedKeyRefs    []string                `json:"failedKeyRefs"`
+	Superseded       bool                    `json:"superseded"`
+	Channels         []*ChannelUpstreamState `json:"channels"`
+	Refreshed        int                     `json:"refreshed"`
+	Skipped          int                     `json:"skipped"`
+	Failed           int                     `json:"failed"`
 }
