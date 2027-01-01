@@ -310,7 +310,7 @@ function previewSub2APIProgress(client: QueryClient, id: string) {
     if (!targets.length) return;
     const previous = targets.map(row);
     await client.refetchQueries({ predicate: (query) => targets.includes(query) }, { cancelRefetch: false });
-    if (stopped || attempt + 1 === delays.length) return;
+    if (stopped) return;
     const changed = targets.some((query, index) => {
       const old = previous[index];
       return row(query)?.keys.some((key, i) => {
@@ -318,7 +318,16 @@ function previewSub2APIProgress(client: QueryClient, id: string) {
         return key.snapshot.balanceCheckedAt !== before?.balanceCheckedAt || key.snapshot.rateCheckedAt !== before?.rateCheckedAt;
       });
     });
-    if (!changed) schedule(attempt + 1);
+    if (changed) {
+      // 已关闭的详情只标记过期，重新打开时再取完整字段。补读期间打开的详情也要同步。
+      await client.invalidateQueries({
+        queryKey: ['channel-upstream'],
+        predicate: (query) => query.queryKey[2] !== 'summary' && !targets.includes(query) &&
+          (query.queryKey[1] as string[]).includes(id),
+      }, { cancelRefetch: false });
+    } else if (attempt + 1 < delays.length) {
+      schedule(attempt + 1);
+    }
   };
   function schedule(attempt: number) {
     timer = setTimeout(() => void read(attempt), delays[attempt]);

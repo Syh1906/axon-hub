@@ -51,6 +51,51 @@ func TestSub2APIBalanceView(t *testing.T) {
 	}
 }
 
+func TestSub2APIUnavailableBalanceReplacesPreviousAmount(t *testing.T) {
+	for _, body := range []string{
+		`{"mode":"quota_limited","isValid":true,"balance_available":false,"expires_at":"2030-01-01T00:00:00Z","rate_limits":[{"window":"5h"}]}`,
+		`{"mode":"unrestricted","isValid":true,"planName":"Weekly","balance_available":false}`,
+	} {
+		client := balanceTestClient(t, func(*http.Request) (time.Duration, int, string) {
+			return 0, 200, body
+		})
+		s := client.NewSession(objects.UpstreamProviderSub2API, nil)
+		old := EmptySnapshot()
+		balances, err := parseSub2APIBalance(map[string]any{"isValid": true, "balance": "10"})
+		require.NoError(t, err)
+		old.Balances = balances
+		result := s.Query(t.Context(), "fixture", old, true, false, time.Minute)
+		require.Equal(t, objects.UpstreamQuerySuccess, result.BalanceState)
+		require.Len(t, result.Balances, 1)
+		require.Nil(t, result.Balances[0].Amount)
+		require.False(t, result.Balances[0].Unlimited)
+		if strings.Contains(body, "expires_at") {
+			require.NotNil(t, result.Balances[0].ExpiresAt)
+		}
+	}
+	_, err := parseSub2APIBalance(map[string]any{"mode": "unrestricted", "isValid": true})
+	require.Equal(t, "INVALID_RESPONSE", ErrorCode(err))
+}
+
+func TestDetectionPrefersBalanceOverRateOnlyKey(t *testing.T) {
+	client := balanceTestClient(t, func(r *http.Request) (time.Duration, int, string) {
+		switch r.URL.Path {
+		case "/v1/usage":
+			return 0, 200, `{"mode":"quota_limited","isValid":true,"balance_available":false}`
+		case "/v1/dashboard/billing/subscription":
+			return 0, 200, `{"hard_limit_usd":50,"start_date":"2026-12-01","end_date":"2027-01-01"}`
+		case "/v1/dashboard/billing/usage":
+			return 0, 200, `{"total_usage":1275}`
+		default:
+			return 0, 404, `{}`
+		}
+	})
+	s := client.NewSession(objects.UpstreamProviderUnknown, nil)
+	result := s.Query(t.Context(), "fixture", EmptySnapshot(), true, false, time.Minute)
+	require.Equal(t, objects.UpstreamProviderBilling, result.Provider)
+	require.Equal(t, "37.25", result.Balances[0].Amount.String())
+}
+
 // 使用虚拟时钟验证真实的请求截止时间，避免依赖外网或等待生产超时时长。
 func TestSlowBalanceIndependentOfRate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

@@ -74,7 +74,14 @@ func parseSub2APIBalance(data map[string]any) ([]objects.UpstreamBalance, error)
 		balance.ExpiresAt = timestamp(record(data["subscription"])["expires_at"])
 	}
 	if balance.Amount == nil && balance.Used == nil && !balance.Unlimited {
-		return nil, &QueryError{Code: "INVALID_RESPONSE"}
+		// A rate-only key or a plan without a current subscription can explicitly
+		// report no amount. Replace the old snapshot and retain any key expiry.
+		missing := data["balance_available"] == false && data["balance"] == nil &&
+			data["quota"] == nil && data["remaining"] == nil && data["subscription"] == nil &&
+			(text(data["mode"]) == "quota_limited" || text(data["mode"]) == "unrestricted")
+		if !missing {
+			return nil, &QueryError{Code: "INVALID_RESPONSE"}
+		}
 	}
 	return []objects.UpstreamBalance{balance}, nil
 }

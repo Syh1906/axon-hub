@@ -114,7 +114,7 @@ The channel list refreshes balances, rates, and today’s local usage independen
 
 On entry, the list shows saved balances and rates and automatically refreshes only channels due for a check. Manual refresh still requests fresh data. During a batch refresh, each row shows its result and becomes available for another refresh as soon as that channel finishes. If a Sub2API balance and rate arrive far apart, one may appear while the refresh icon is still spinning for that channel.
 
-AxonHub requests Sub2API balances with `GET /v1/usage?view=balance`. Sites that support this view can skip historical, daily and per-model statistics. Wallet and subscription results may omit lifetime spending. AxonHub also reads the full response from older sites that ignore the parameter, without making a second request. Response time depends on the upstream implementation.
+AxonHub requests Sub2API balances with `GET /v1/usage?view=balance`. Sites that support this view can skip historical, daily and per-model statistics. Wallet and subscription results may omit lifetime spending. For a rate-only key or missing subscription, an explicit `balance_available: false` clears the previous amount and shows the balance as unavailable. AxonHub also reads the full response from older sites that ignore the parameter, without making a second request. Response time depends on the upstream implementation.
 
 | Provider | Additional configuration | Query support |
 | --- | --- | --- |

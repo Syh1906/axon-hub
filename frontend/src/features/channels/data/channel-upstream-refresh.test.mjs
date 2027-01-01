@@ -509,6 +509,17 @@ test('慢余额查询首次补读已取得倍率后，停止补读并等待完�
     },
   });
   const unsubscribe = observer.subscribe(() => {});
+  const detail = ['channel-upstream', ['a']];
+  let detailReads = 0;
+  const dialog = new QueryObserver(client, {
+    queryKey: detail, staleTime: 30_000, initialData: [row],
+    queryFn: async () => {
+      detailReads++;
+      return [{ ...row, version: 'rate', detail: true }];
+    },
+  });
+  dialog.subscribe(() => {})();
+  let closeDialog;
   const work = upstreamRefresh.refreshAssignedChannels(client, ['a'], { channelIds: ['a'], assignedOnly: true },
     async () => {
       await wait.promise;
@@ -518,14 +529,22 @@ test('慢余额查询首次补读已取得倍率后，停止补读并等待完�
     t.mock.timers.tick(2000);
     await new Promise(setImmediate);
     assert.equal(client.getQueryData(page)[0].version, 'rate');
+    assert.equal(detailReads, 0);
+    closeDialog = dialog.subscribe(() => {});
+    await new Promise(setImmediate);
+    assert.equal(detailReads, 1);
+    assert.equal(client.getQueryData(detail)[0].version, 'rate');
+    assert.equal(client.getQueryData(detail)[0].detail, true);
     t.mock.timers.tick(8000);
     assert.equal(reads, 1);
     wait.resolve();
     await work;
     assert.equal(client.getQueryData(page)[0].version, 'both');
+    assert.equal(client.getQueryData(detail)[0].version, 'both');
   } finally {
     wait.resolve();
     await work;
+    closeDialog?.();
     unsubscribe();
     client.clear();
   }

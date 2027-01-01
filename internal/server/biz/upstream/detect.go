@@ -46,7 +46,7 @@ func (s *Session) detectAndQuery(parent context.Context, key string, balanceDue 
 	timer := time.NewTimer(stagger)
 	defer timer.Stop()
 	finished := make([]bool, len(providers))
-	var best, recognized *candidate
+	var best, noAmount, recognized *candidate
 	start(0)
 	for next, pending := 1, 1; pending > 0; {
 		var tick <-chan time.Time
@@ -60,12 +60,19 @@ func (s *Session) detectAndQuery(parent context.Context, key string, balanceDue 
 			if c.snapshot == nil {
 				s.recordDetectionError(c.err)
 			} else {
-				if recognized == nil || c.index < recognized.index {
-					recognized = &c
+				success := c.snapshot.BalanceState == objects.UpstreamQuerySuccess
+				usable := !balanceDue || c.session.Account != nil || success && slices.ContainsFunc(c.snapshot.Balances, func(b objects.UpstreamBalance) bool {
+					return b.Amount != nil || b.Unlimited || b.Limit != nil || b.Used != nil
+				})
+				// 有金额的来源优先，其次是明确未提供额度的来源，最后才报告识别到的协议错误。
+				target := &recognized
+				if usable {
+					target = &best
+				} else if success {
+					target = &noAmount
 				}
-				usable := !balanceDue || c.snapshot.BalanceState == objects.UpstreamQuerySuccess || c.session.Account != nil
-				if usable && (best == nil || c.index < best.index) {
-					best = &c
+				if *target == nil || c.index < (*target).index {
+					*target = &c
 				}
 			}
 			if best != nil {
@@ -87,6 +94,10 @@ func (s *Session) detectAndQuery(parent context.Context, key string, balanceDue 
 			pending++
 			timer.Reset(stagger)
 		}
+	}
+	if noAmount != nil {
+		*s = *noAmount.session
+		return noAmount.snapshot
 	}
 	if recognized != nil {
 		*s = *recognized.session
