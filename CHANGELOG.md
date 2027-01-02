@@ -1,3 +1,10 @@
+## [v1.0.0-rc1-fork.71] - 2027-01-02
+
+- [Responses 缓存诊断](docs/zh/guides/codex-integration.md#websocket-与-http-回退)记录脱敏的缓存键、工具定义和实际握手会话摘要，区分历史失配原因。可从执行记录比对相邻轮次，不增加正文留存。
+- 渠道可通过[独立请求头](docs/zh/guides/request-override.md#让上游在重连后识别同一会话)提示上游优先选择同一账号，保留并发流隔离。默认不添加提示，启用前需确认上游支持的头名。
+- 混合历史模式比较大项时，忽略 JSON 字符串外的结构空白，减少仅因排版变化导致的完整历史重传。工具参数、消息内容和顺序仍须一致。
+- 从 fork.70 升级无需数据库迁移或新增必填配置。镜像及回退说明见[发布说明](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.71)。
+
 ## [v1.0.0-rc1-fork.70] - 2027-01-02
 
 - 修复流式工具调用成功后渠道仍被标为不稳或误熔断的问题，减少并发请求在渠道选择阶段遇到的 `503 service_unavailable`。详见[负载均衡指南](docs/zh/guides/load-balance.md)。

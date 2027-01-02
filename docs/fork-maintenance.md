@@ -1,6 +1,8 @@
 # Fork 维护台账
 
-## 未发布：Responses 缓存诊断、上游账号亲和与历史比较（2027-01-02）
+## Responses 缓存诊断、上游账号亲和与历史比较（v1.0.0-rc1-fork.71）
+
+从 fork.70 升级不需要数据库迁移或新增必填配置。账号亲和默认关闭，不改变会话头。同步时核对[模板校验](../internal/server/biz/channel_merge_test.go)和[请求头覆盖](../internal/server/orchestrator/override.go)：模型条件未命中时不写空头，也不覆盖前序渠道规则。回退前移除使用 `{{.UpstreamAffinity}}` 的规则，见[发布说明](https://github.com/Syh1906/axon-hub/releases/tag/v1.0.0-rc1-fork.71)。
 
 - [渠道请求头覆盖](zh/guides/request-override.md#让上游在重连后识别同一会话)可选发送独立账号提示。同步时核对[原生流隔离、匿名禁用与 HTTP 回退](../internal/server/orchestrator/affinity_wire_test.go)，以及 [HTTP 客户端缺键续聊](../internal/server/api/responses_protocol_continuation_test.go)。
 - [执行诊断](zh/guides/codex-integration.md#websocket-与-http-回退)沿用派发快照的可选 JSON 字段，无数据库迁移。同步时用[恢复测试](../internal/server/api/responses_replay_test.go)与[回退测试](../internal/server/orchestrator/responses_transfer_persistence_test.go)核对最终协议和上传确认，用[摘要测试](../llm/transformer/openai/responses/cache_diagnostics_test.go)核对调用方隔离和物理握手。
