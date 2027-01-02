@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/looplj/axonhub/internal/objects"
+	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 	"github.com/looplj/axonhub/llm/transformer/shared"
@@ -50,7 +51,28 @@ func recordResponsesUpload(selection *objects.RequestExecutionSelection, size, c
 	selection.Transfer = &t
 }
 
-func observeResponsesUpload(selection *objects.RequestExecutionSelection, trace *httpclient.TransportTrace, trackTier bool) {
+// A completed handshake and a prefix decision precede even a local frame-size
+// refusal. Neither is evidence that the application payload was sent.
+func observeWebSocketCache(selection *objects.RequestExecutionSelection, trace *httpclient.TransportTrace, sent bool) {
+	if selection.Cache == nil || selection.UpstreamTransport != responses.TransportWebSocket {
+		return
+	}
+	ws := trace.Snapshot().WebSocket
+	if ws == nil {
+		return
+	}
+	evidence := *selection.Cache
+	evidence.Handshake = ws.SessionTag
+	evidence.Connection, evidence.Reason, evidence.PoolMiss = ws.Connection, ws.Reason, ws.PoolMiss
+	evidence.MismatchAt, evidence.MismatchDetail, evidence.MismatchIndex = ws.MismatchAt, ws.MismatchDetail, ws.MismatchIndex
+	if sent && ws.FrameBytes > 0 {
+		evidence.OutboundKey, evidence.Tools = ws.CacheKeyTag, ws.ToolsTag
+	}
+	selection.Cache = &evidence
+}
+
+func observeResponsesUpload(ctx context.Context, selection *objects.RequestExecutionSelection, req *httpclient.Request, trackTier bool) {
+	trace := req.TransportTrace
 	size, compressed, wsMode, sent := trace.UploadedPayload()
 	if trackTier {
 		selection.OutboundTierSent = new(sent)
@@ -58,14 +80,26 @@ func observeResponsesUpload(selection *objects.RequestExecutionSelection, trace 
 	if selection.Transfer == nil {
 		return
 	}
-	if sent {
-		if size > 0 {
-			recordResponsesUpload(selection, size, compressed, wsMode)
-		}
+	if sent && size > 0 {
+		recordResponsesUpload(selection, size, compressed, wsMode)
+	}
+	if selection.UpstreamTransport == responses.TransportWebSocket {
+		observeWebSocketCache(selection, trace, sent)
 		return
 	}
-	_, headers := trace.ResponseTimes()
-	if headers == nil {
+	if !sent {
+		if _, headers := trace.ResponseTimes(); headers == nil {
+			return
+		}
+	}
+	cache := selection.Cache
+	if cache != nil {
+		evidence := *cache
+		evidence.OutboundKey, evidence.Tools = responses.HTTPResponseCacheTags(ctx, req.Body)
+		cache = &evidence
+	}
+	if sent {
+		selection.Cache = cache
 		return
 	}
 	// HTTP/2 can deliver response headers while the body is still being
@@ -77,11 +111,23 @@ func observeResponsesUpload(selection *objects.RequestExecutionSelection, trace 
 			return false
 		}
 		recordResponsesUpload(final, n, encoded, mode)
+		final.Cache = cache
 		if trackTier {
 			final.OutboundTierSent = new(true)
 		}
 		return true
 	})
+}
+
+func inboundCacheEvidence(ctx context.Context, key *string) *objects.ResponsesCacheEvidence {
+	if biz.PeerDictionaryScope(ctx) == "" {
+		return nil
+	}
+	evidence := &objects.ResponsesCacheEvidence{Scope: responses.CacheDiagnosticScope(ctx)}
+	if key != nil {
+		evidence.InboundKey = responses.CacheKeyTag(ctx, *key)
+	}
+	return evidence
 }
 
 func upstreamHistoryRejected(err error) bool {

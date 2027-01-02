@@ -34,7 +34,7 @@ func newTransferAttempt(ctx context.Context, db *ent.Client) *ent.RequestExecuti
 func TestResponsesTransferLateHTTP2UploadAfterHandshakeFallback(t *testing.T) {
 	ctx, db := setupTest(t)
 	_, service, _, _ := setupTestServices(t, db)
-	ctx, cancel := context.WithTimeout(shared.WithResponsesWebSocket(ctx), 5*time.Second)
+	ctx, cancel := context.WithTimeout(shared.WithSessionScope(shared.WithResponsesWebSocket(ctx), "owner"), 5*time.Second)
 	defer cancel()
 	read := make(chan struct{})
 	startReading := sync.OnceFunc(func() { close(read) })
@@ -64,7 +64,7 @@ func TestResponsesTransferLateHTTP2UploadAfterHandshakeFallback(t *testing.T) {
 	image := make([]byte, 5<<20)
 	_, err := rand.NewChaCha8([32]byte{}).Read(image)
 	require.NoError(t, err)
-	body := base64.StdEncoding.AppendEncode([]byte(`{"model":"model","input":"`), image)
+	body := base64.StdEncoding.AppendEncode([]byte(`{"model":"model","prompt_cache_key":"outbound","input":"`), image)
 	body = append(body, '"', '}')
 	client := httpclient.NewHttpClientWithProxy(&httpclient.ProxyConfig{Type: httpclient.ProxyTypeDisabled}, httpclient.WithInsecureSkipVerify(true))
 	defer client.CloseIdleConnections()
@@ -72,6 +72,7 @@ func TestResponsesTransferLateHTTP2UploadAfterHandshakeFallback(t *testing.T) {
 	defer ws.Close()
 	exec := newTransferAttempt(ctx, db)
 	exec.Selection.Transfer.ClientMode = "full"
+	exec.Selection.Cache = inboundCacheEvidence(ctx, new("inbound"))
 	commitHistory := exec.Selection.ObserveResponsesHistory()
 	request := &httpclient.Request{
 		URL: upgrade.URL, Method: http.MethodPost, Body: body, ContentType: "application/json", TransportTrace: new(httpclient.TransportTrace),
@@ -87,6 +88,9 @@ func TestResponsesTransferLateHTTP2UploadAfterHandshakeFallback(t *testing.T) {
 	pending := db.RequestExecution.GetX(ctx, exec.ID).Selection
 	require.Equal(t, "websocket_handshake_failed", pending.TransportFallbackReason)
 	require.Nil(t, pending.Transfer.UpstreamBytes)
+	require.NotNil(t, pending.Cache)
+	require.Empty(t, pending.Cache.OutboundKey)
+	require.Empty(t, pending.Cache.Tools)
 	require.Empty(t, pending.Transfer.UpstreamMode)
 	startReading()
 	for stream.Next() {
@@ -96,6 +100,13 @@ func TestResponsesTransferLateHTTP2UploadAfterHandshakeFallback(t *testing.T) {
 	require.NoError(t, service.UpdateRequestExecutionFinalized(ctx, exec, requestexecution.StatusCompleted, "", "ok", []byte(`{}`), nil, "", nil))
 	final := db.RequestExecution.GetX(ctx, exec.ID).Selection
 	require.Equal(t, "http", final.UpstreamTransport)
+	require.NotNil(t, final.Cache)
+	require.Empty(t, final.Cache.Handshake)
+	require.Empty(t, final.Cache.Connection)
+	require.NotEmpty(t, final.Cache.InboundKey)
+	require.NotEqual(t, final.Cache.InboundKey, final.Cache.OutboundKey)
+	require.Equal(t, responses.CacheKeyTag(ctx, "outbound"), final.Cache.OutboundKey)
+	require.Equal(t, pending.Cache.Scope, final.Cache.Scope)
 	require.Equal(t, "full", final.Transfer.UpstreamMode)
 	require.Equal(t, "stored", final.Transfer.History)
 	require.Equal(t, new(len(body)), final.Transfer.UpstreamBytes)
@@ -105,6 +116,72 @@ func TestResponsesTransferLateHTTP2UploadAfterHandshakeFallback(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+}
+
+func TestResponsesTransferUnconfirmedBody(t *testing.T) {
+	ctx, db := setupTest(t)
+	ctx = shared.WithSessionScope(ctx, "owner")
+	_, service, _, _ := setupTestServices(t, db)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close")
+		w.WriteHeader(http.StatusExpectationFailed)
+	}))
+	defer server.Close()
+	client := httpclient.NewHttpClient()
+	defer client.CloseIdleConnections()
+	exec := newTransferAttempt(ctx, db)
+	exec.Selection.UpstreamTransport = responses.TransportHTTP
+	exec.Selection.Cache = inboundCacheEvidence(ctx, new("input"))
+	recorder := dispatchRecordingExecutor{Executor: client, service: service, execution: exec}
+	_, err := recorder.Do(ctx, &httpclient.Request{
+		URL: server.URL, Method: http.MethodPost, Headers: http.Header{"Expect": {"100-continue"}},
+		Body: []byte(`{"prompt_cache_key":"unsent","tools":[]}`), TransportTrace: new(httpclient.TransportTrace),
+	})
+	require.Error(t, err)
+	require.NoError(t, persistRequestExecutionFailure(ctx, service, exec, err, nil, nil, "", nil))
+	rejected := db.RequestExecution.GetX(ctx, exec.ID).Selection
+	require.NotEmpty(t, rejected.Cache.InboundKey)
+	require.Nil(t, rejected.Transfer.UpstreamBytes)
+	require.Empty(t, rejected.Cache.OutboundKey)
+	require.Empty(t, rejected.Cache.Tools)
+
+	exec = newTransferAttempt(ctx, db)
+	exec.Selection.UpstreamTransport = responses.TransportWebSocket
+	exec.Selection.Cache = inboundCacheEvidence(ctx, new("input"))
+	recorder.execution = exec
+	wire := &httpclient.Request{TransportTrace: new(httpclient.TransportTrace)}
+	wire.TransportTrace.RecordWebSocket(httpclient.WebSocketTimings{
+		Connection: "new", SessionTag: "handshake", CacheKeyTag: "unsent", ToolsTag: "tools",
+		MismatchAt: "prev_output", MismatchDetail: "content", MismatchIndex: new(2),
+	})
+	require.ErrorIs(t, recorder.record(ctx, wire, httpclient.ErrRequestMayHaveExecuted), httpclient.ErrRequestMayHaveExecuted)
+	failed := db.RequestExecution.GetX(ctx, exec.ID).Selection.Cache
+	require.Equal(t, "handshake", failed.Handshake)
+	require.Equal(t, "new", failed.Connection)
+	require.Equal(t, "prev_output", failed.MismatchAt)
+	require.Equal(t, "content", failed.MismatchDetail)
+	require.Equal(t, new(2), failed.MismatchIndex)
+	require.Empty(t, failed.OutboundKey)
+	require.Empty(t, failed.Tools)
+
+	exec = newTransferAttempt(ctx, db)
+	exec.Selection.UpstreamTransport = responses.TransportWebSocket
+	exec.Selection.Cache = inboundCacheEvidence(ctx, new("input"))
+	recorder.execution = exec
+	wire.TransportTrace = new(httpclient.TransportTrace)
+	wire.TransportTrace.RecordWebSocket(httpclient.WebSocketTimings{
+		Connection: "reused", SessionTag: "original", CacheKeyTag: "unsent", ToolsTag: "tools", Reason: "message_too_large",
+	})
+	local := errors.Join(httpclient.ErrRequestNotSent, httpclient.ErrWebSocketMessageTooLarge)
+	require.ErrorIs(t, recorder.record(ctx, wire, local), httpclient.ErrRequestNotSent)
+	require.NoError(t, persistRequestExecutionFailure(ctx, service, exec, local, nil, nil, "", nil))
+	pending := db.RequestExecution.GetX(ctx, exec.ID).Selection
+	require.Equal(t, objects.RequestExecutionDispatchPending, pending.Dispatch)
+	require.Nil(t, pending.Transfer.UpstreamBytes)
+	require.Equal(t, "original", pending.Cache.Handshake)
+	require.Equal(t, "message_too_large", pending.Cache.Reason)
+	require.Empty(t, pending.Cache.OutboundKey)
+	require.Empty(t, pending.Cache.Tools)
 }
 
 func TestResponsesTransferTerminalRepairsFailedDispatch(t *testing.T) {

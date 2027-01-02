@@ -170,6 +170,9 @@ func (m *persistRequestExecutionMiddleware) OnOutboundRawRequest(ctx context.Con
 			selection.ClientTransport = "websocket"
 		}
 		selection.Transfer = c.transfer()
+		if responses.IsResponsesFormat(format) && state.LlmRequest != nil {
+			selection.Cache = inboundCacheEvidence(ctx, state.LlmRequest.PromptCacheKey)
+		}
 	}
 	if isResponsesFormat(format) {
 		selection.UpstreamRef = biz.ResponsesUpstreamRef(request.URL, request.Headers)
@@ -316,6 +319,7 @@ func (e dispatchRecordingExecutor) record(ctx context.Context, req *httpclient.R
 	// to HTTP. These typed errors never represent a provider response.
 	if transportConfirmedUnsent(err) {
 		if s := e.execution.Selection; s.Transfer != nil {
+			observeWebSocketCache(s, req.TransportTrace, false)
 			if errors.Is(err, errResponsesHistoryRejected) {
 				s.Transfer.History = "rejected"
 			} else if errors.Is(err, shared.ErrResponsesContinuationUnavailable) || errors.Is(err, httpclient.ErrContinuationUnavailable) {
@@ -346,7 +350,7 @@ func (e dispatchRecordingExecutor) record(ctx context.Context, req *httpclient.R
 	snapshot := e.execution.CostSnapshot
 	trackTier := snapshot != nil && snapshot.ServiceTier != nil && snapshot.ServiceTier.Outbound != ""
 	if selection.Transfer != nil || trackTier {
-		observeResponsesUpload(&selection, req.TransportTrace, trackTier)
+		observeResponsesUpload(ctx, &selection, req, trackTier)
 	}
 	if err != nil && selection.Transfer != nil && upstreamHistoryRejected(err) {
 		selection.Transfer.History = "upstream_missing"

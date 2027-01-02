@@ -47,6 +47,22 @@ type ResponsesTransfer struct {
 	CompressedBytes *int   `json:"compressed_bytes,omitempty"`
 }
 
+// ResponsesCacheEvidence is internal dispatch metadata. Only compare tags
+// within a Scope: the diagnostic key rotates when the process starts.
+type ResponsesCacheEvidence struct {
+	Scope          string `json:"scope"`
+	InboundKey     string `json:"in,omitempty"`
+	OutboundKey    string `json:"out,omitempty"`
+	Tools          string `json:"tools,omitempty"`
+	Handshake      string `json:"handshake,omitempty"`
+	Connection     string `json:"connection,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+	PoolMiss       string `json:"pool_miss,omitempty"`
+	MismatchAt     string `json:"mismatch_at,omitempty"`
+	MismatchDetail string `json:"mismatch_detail,omitempty"`
+	MismatchIndex  *int   `json:"mismatch_index,omitempty"`
+}
+
 // RequestExecutionSelection is an immutable, credential-free snapshot of the
 // selected attempt. A later key remark/channel rename cannot rewrite history.
 type RequestExecutionSelection struct {
@@ -57,6 +73,7 @@ type RequestExecutionSelection struct {
 	UpstreamTransport       string                    `json:"upstream_transport,omitempty"`
 	TransportFallbackReason string                    `json:"transport_fallback_reason,omitempty"`
 	Transfer                *ResponsesTransfer        `json:"transfer,omitempty"`
+	Cache                   *ResponsesCacheEvidence   `json:"cache,omitempty"`
 	ChannelName             string                    `json:"channel_name"`
 	Provider                string                    `json:"provider"`
 	KeyHint                 string                    `json:"key_hint,omitempty"`

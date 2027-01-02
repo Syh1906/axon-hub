@@ -57,6 +57,7 @@
 | [独立发版与部署](development/release.md) | 两层上游追溯、独立版本、GitHub 发版与多机部署 |
 | [实体关系图](development/erd.md) | 数据库模型关系图 |
 | [转换流程](development/transformation-flow.md) | 请求/响应转换流程详解 |
+| [Responses 缓存诊断与上游账号亲和](feats/responses-affinity.md) | [长上下文缓存调查](surveys/responses-affinity.md)与会话隔离边界 |
 | [授权编码规范](development/authz-coding-guidelines.md) | 权限相关代码编写规范 |
 | [用量统计与消耗排行榜](development/consumption-statistics.md) | CCH 字段映射、计算口径、只读权限与升级边界 |
 | [密钥与分组限额方案](../solutions/api-key-group-budgets.md) | 待实施：CCH 五窗口限额、刷新与有效期、共享预算和请求调度 |

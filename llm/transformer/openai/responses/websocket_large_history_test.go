@@ -331,6 +331,7 @@ func TestWebSocketHybridLargeHistoryContinuationAndEdgeCases(t *testing.T) {
 		wsImg := runWSTurn(t, ctx, exec, srv.server.URL, h1, []byte(`{"model":"gpt-6.3-astra","input":[`+mutatedImg+`,`+turn1OutputClientEcho+`,{"type":"message","role":"user","content":[{"type":"input_text","text":"next"}]}]}`), policy)
 		require.Equal(t, "mismatch", wsImg.PrefixOutcome)
 		require.Equal(t, "image_item", wsImg.MismatchAt)
+		require.Equal(t, "digest_only", wsImg.MismatchDetail)
 		require.NotNil(t, wsImg.MismatchIndex)
 		require.Equal(t, 0, *wsImg.MismatchIndex)
 
@@ -341,6 +342,7 @@ func TestWebSocketHybridLargeHistoryContinuationAndEdgeCases(t *testing.T) {
 		wsOut := runWSTurn(t, ctx, exec, srv.server.URL, h2, []byte(`{"model":"gpt-6.3-astra","input":[`+imgItem+`,`+mutatedEcho+`,{"type":"message","role":"user","content":[{"type":"input_text","text":"next"}]}]}`), policy)
 		require.Equal(t, "mismatch", wsOut.PrefixOutcome)
 		require.Equal(t, "prev_output", wsOut.MismatchAt)
+		require.Equal(t, "content", wsOut.MismatchDetail)
 
 		// Case 3: History shrunk (previous turn had 1 input + 3 outputs = 4 items; next turn sends 1 item).
 		h3 := http.Header{"Session_id": {"sess-mis-shrunk"}}

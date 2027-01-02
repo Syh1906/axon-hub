@@ -64,6 +64,8 @@ type ResponsesRecord struct {
 
 type ResponsesLane struct {
 	id               string
+	affinityOnce     sync.Once
+	affinitySeed     string
 	budget           *ResponsesBudget
 	mu               sync.Mutex
 	record           ResponsesRecord
@@ -86,6 +88,13 @@ func NewResponsesLane(id string, budget *ResponsesBudget) *ResponsesLane {
 
 func (l *ResponsesLane) ID() string               { return l.id }
 func (l *ResponsesLane) Budget() *ResponsesBudget { return l.budget }
+
+// A continuation can omit the root's cache key. Even an absent hint must
+// stay absent: changing a handshake header would split the pool mid-lane.
+func (l *ResponsesLane) BindAffinitySeed(digest string) string {
+	l.affinityOnce.Do(func() { l.affinitySeed = digest })
+	return l.affinitySeed
+}
 
 func (l *ResponsesLane) Record() ResponsesRecord {
 	l.mu.Lock()

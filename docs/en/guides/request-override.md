@@ -20,6 +20,7 @@ AxonHub uses Go templates for dynamic value rendering. You can access the follow
 | `.Metadata` | Custom metadata map passed in the request. | `{{index .Metadata "user_id"}}` |
 | `.RequestHeader` | Filtered inbound client headers. Supports canonical/lowercase lookup and returns the first value. | `{{index .RequestHeader "X-Trace-Id"}}` |
 | `.PromptCacheKey` | The `prompt_cache_key` from the inbound request. It is an empty string when omitted. | `{{.PromptCacheKey}}` |
+| `.UpstreamAffinity` | Header overrides only. A stable account hint scoped by caller and channel. | `{{.UpstreamAffinity}}` |
 
 When embedding a template value inside JSON, use `toJSON` so quotes and other special characters are escaped correctly. For example: `{"session_id":{{toJSON .PromptCacheKey}}}`.
 
@@ -351,6 +352,19 @@ Override headers use the same operation format as override parameters:
   }
 ]
 ```
+
+### Preserve Upstream Account Affinity Across Reconnects
+
+Confirm which independent header the provider reads when selecting an account. Replace the example `X-Provider-Affinity` with that name and add this operation to the channel's header overrides:
+
+```json
+[{"op":"set","path":"X-Provider-Affinity","value":"{{.UpstreamAffinity}}"}]
+```
+
+- Use a non-anonymous API key or a signed-in user. The client `prompt_cache_key` takes precedence over `AH-Session-Id`. AxonHub can also extract native Codex, OpenCode, or Claude Code session IDs when tracing is enabled for that client. For example, sending only Codex `Session_id` requires Codex tracing.
+- AxonHub removes a client-supplied header of the same name before running the channel rules in order. An unmet condition or an empty hint leaves any earlier rule's value intact. Without the rule, AxonHub adds no hint and forwards ordinary custom headers as before. Do not forward a client-supplied account ID through `RequestHeader` instead.
+- Each native WS stream keeps the source from its first evaluation, including absence. HTTP clients continuing a recorded upstream WS session via `previous_response_id` inherit the parent response's source. Supply the same identifier again for a new session. The channel's header rules also apply on HTTP fallback.
+- The hint is not a credential and cannot guarantee account assignment. Saving `.UpstreamAffinity` in a body override or directly in `Session_id`, `Session-Id`, or `X-Session-Id` fails validation. Remove the rule to stop generating hints.
 
 ## Common Use Cases
 

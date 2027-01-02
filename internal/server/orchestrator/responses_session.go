@@ -48,6 +48,7 @@ type responsesSessionRecord struct {
 	input        []json.RawMessage
 	output       []json.RawMessage
 	sessionID    string
+	affinitySeed *string
 	updatedAt    time.Time
 	size         int
 	complete     bool
@@ -99,6 +100,13 @@ func (s *responsesSessionStore) prepareEnvelope(ctx context.Context, body []byte
 	// for target selection; a changed or lost socket requires scoped recovery.
 	owner := s.lookup(ctx, previousID)
 	ownsSocket := owner != nil && owner.origin.Generation != 0 && owner.origin.Format == "openai/responses-ws"
+	// A custom affinity header participates in the pool key. Restore its
+	// source with the scoped socket owner even for metadata-only records.
+	if ownsSocket && owner.affinitySeed != nil {
+		if attempt := shared.GetResponsesAttempt(ctx); attempt != nil {
+			attempt.AffinitySeed = owner.affinitySeed
+		}
+	}
 	if ownsSocket && allowDelta != nil && allowDelta(owner.origin) {
 		if owner.sessionID != "" {
 			sessionID = owner.sessionID
@@ -207,6 +215,7 @@ func (s *responsesSessionStore) lookupOrLoad(ctx context.Context, responseID str
 	record.complete = true
 	if metadata != nil {
 		record.origin = metadata.origin
+		record.affinitySeed = metadata.affinitySeed
 		record.pendingVideo = metadata.pendingVideo
 		if metadata.sessionID != "" {
 			sessionID = metadata.sessionID
@@ -298,6 +307,7 @@ func (s *responsesSessionStore) recordCompletion(ctx context.Context, requestBod
 	}
 	if attempt := shared.GetResponsesAttempt(ctx); attempt != nil {
 		record.origin = attempt.Origin()
+		record.affinitySeed = attempt.AffinitySeed
 	}
 	record.pendingVideo = pendingVideo || responses.PendingClientVideo(responseBody)
 	record.sessionID, _ = shared.GetSessionID(ctx)

@@ -18,7 +18,7 @@ const (
 	// Small items (<= 64 KiB, covering typical model outputs, text turns, and tool calls)
 	// stay raw so jsonRawEqual/equalJSONValues tolerates key-order differences introduced
 	// by NormalizeHistoryItem. Larger items (typically inline images; note that single
-	// outputs exceeding 64 KiB also fall into this tier) keep length + SHA-256 only.
+	// outputs exceeding 64 KiB also fall into this tier) keep compact length + SHA-256 only.
 	webSocketHybridInlineItemLimit = 64 << 10
 	// Conservative per-item overhead covering x64 webSocketHistoryItem (~72 B) plus slice/allocator overhead.
 	webSocketDigestItemMemoryBytes = 96
@@ -61,18 +61,58 @@ func containsImageMarker(raw []byte) bool {
 		bytes.Contains(raw, []byte(`data:image/`))
 }
 
-func buildHistoryItem(raw json.RawMessage) webSocketHistoryItem {
-	item := webSocketHistoryItem{
-		bytes:   len(raw),
-		isImage: containsImageMarker(raw),
+// compactHistoryDigest only accepts strict JSON. Hash original byte spans so
+// neither tool strings, number lexemes nor member order can be normalized away.
+func compactHistoryDigest(raw []byte) (digest [32]byte, size int, ok bool) {
+	if !jsontext.Value(raw).IsValid() {
+		return digest, 0, false
 	}
+	h := sha256.New()
+	start := 0
+	inString, escaped := false, false
+	for i, ch := range raw {
+		if inString {
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		if ch == '"' {
+			inString = true
+			continue
+		}
+		switch ch {
+		case ' ', '\t', '\r', '\n':
+			if i > start {
+				h.Write(raw[start:i])
+				size += i - start
+			}
+			start = i + 1
+		}
+	}
+	h.Write(raw[start:])
+	size += len(raw) - start
+	h.Sum(digest[:0])
+	return digest, size, true
+}
+
+func buildHistoryItem(raw json.RawMessage) (webSocketHistoryItem, bool) {
+	item := webSocketHistoryItem{isImage: containsImageMarker(raw)}
 	if len(raw) <= webSocketHybridInlineItemLimit {
+		if hasDuplicateJSONObjectKeys(raw) {
+			return item, false
+		}
 		// Copy small items so the retained slice never pins a multi-megabyte request buffer.
 		item.raw = bytes.Clone(raw)
-		return item
+		return item, true
 	}
-	item.digest = sha256.Sum256(raw)
-	return item
+	var ok bool
+	item.digest, item.bytes, ok = compactHistoryDigest(raw)
+	return item, ok
 }
 
 func historyItemMemoryBytes(item webSocketHistoryItem) int {
@@ -96,10 +136,10 @@ func buildHistoryEvidence(items []json.RawMessage, maxRetainedBytes int, shadow 
 		shadow:     shadow,
 	}
 	for _, raw := range items {
-		if len(raw) <= webSocketHybridInlineItemLimit && hasDuplicateJSONObjectKeys(raw) {
+		hi, ok := buildHistoryItem(raw)
+		if !ok {
 			return nil, "history_ambiguous"
 		}
-		hi := buildHistoryItem(raw)
 		ev.memoryBytes += historyItemMemoryBytes(hi)
 		if maxRetainedBytes > 0 && ev.memoryBytes > maxRetainedBytes {
 			return nil, "history_exceeded_limit"
@@ -126,10 +166,10 @@ func appendHistoryEvidence(base *webSocketHistoryEvidence, added []json.RawMessa
 	items := make([]webSocketHistoryItem, len(base.items), len(base.items)+len(added))
 	copy(items, base.items)
 	for _, raw := range added {
-		if len(raw) <= webSocketHybridInlineItemLimit && hasDuplicateJSONObjectKeys(raw) {
+		hi, ok := buildHistoryItem(raw)
+		if !ok {
 			return nil, "history_ambiguous"
 		}
-		hi := buildHistoryItem(raw)
 		memBytes += historyItemMemoryBytes(hi)
 		if maxRetainedBytes > 0 && memBytes > maxRetainedBytes {
 			return nil, "history_exceeded_limit"
@@ -149,15 +189,31 @@ func appendHistoryEvidence(base *webSocketHistoryEvidence, added []json.RawMessa
 
 func matchHistoryItem(expected webSocketHistoryItem, actual json.RawMessage) bool {
 	if expected.raw != nil {
+		// Formatting alone can push a formerly inline item over the limit.
+		// Apply the digest tier's strict comparison in both directions.
+		if len(actual) > webSocketHybridInlineItemLimit {
+			digest, size, ok := compactHistoryDigest(expected.raw)
+			if !ok {
+				return false
+			}
+			actualDigest, actualSize, valid := compactHistoryDigest(actual)
+			return valid && size == actualSize && digest == actualDigest
+		}
 		if hasDuplicateJSONObjectKeys(actual) {
 			return false
 		}
 		return jsonRawEqual(expected.raw, actual)
 	}
-	if len(actual) != expected.bytes {
+	switch {
+	case len(actual) < expected.bytes:
 		return false
+	case len(actual) == expected.bytes:
+		// Identical compact bytes inherit the retained item's strict validation.
+		return sha256.Sum256(actual) == expected.digest
+	default:
+		digest, size, ok := compactHistoryDigest(actual)
+		return ok && size == expected.bytes && digest == expected.digest
 	}
-	return sha256.Sum256(actual) == expected.digest
 }
 
 func classifyItemMismatch(idx, prevInputCount int, prevIsImage bool, currentItem json.RawMessage) string {

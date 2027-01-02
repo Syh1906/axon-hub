@@ -38,6 +38,8 @@ func verifyHTTPContinuation(t *testing.T, payloadSize int, disconnect, switchPro
 	t.Helper()
 	var connections, generations atomic.Int32
 	frames := make(chan []byte, 6)
+	const affinityHeader = "X-Provider-Affinity"
+	var firstAffinity string
 	upstream := responsesIntegrationServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !websocket.IsWebSocketUpgrade(r) {
 			http.Error(w, "test upstream expects WebSocket", http.StatusBadRequest)
@@ -56,6 +58,15 @@ func verifyHTTPContinuation(t *testing.T, payloadSize int, disconnect, switchPro
 				return
 			}
 			id := generations.Add(1)
+			if !switchProfile && id > 1 {
+				hint := r.Header.Get(affinityHeader)
+				if id == 2 {
+					firstAffinity = hint
+				}
+				if hint == "" || hint != firstAffinity || hint == "client-key" {
+					t.Errorf("turn %d lost the original account hint", id)
+				}
+			}
 			frames <- body
 			for _, event := range []string{
 				fmt.Sprintf(`{"type":"response.created","response":{"id":"r%d","status":"in_progress"}}`, id),
@@ -76,6 +87,10 @@ func verifyHTTPContinuation(t *testing.T, payloadSize int, disconnect, switchPro
 		create.SetEndpoints([]objects.ChannelEndpoint{{APIFormat: "openai/responses"}, {APIFormat: "openai/responses-ws"}})
 		if switchProfile {
 			create.SetSettings(&objects.ChannelSettings{TransformOptions: objects.TransformOptions{CodexPageContextCompatibility: true}})
+		} else {
+			create.SetSettings(&objects.ChannelSettings{HeaderOverrideOperations: []objects.OverrideOperation{{
+				Op: objects.OverrideOpSet, Path: affinityHeader, Value: `{{.UpstreamAffinity}}`,
+			}}})
 		}
 	})
 	gateway := responsesIntegrationGateway(t, client, handlers, project)
@@ -86,7 +101,7 @@ func verifyHTTPContinuation(t *testing.T, payloadSize int, disconnect, switchPro
 	warm := responsesIntegrationDial(t, gateway)
 	require.Equal(t, "r1", gjson.GetBytes(responsesIntegrationTurn(t, warm, `{"type":"response.create","model":"synthetic-model","input":"warm"}`), "response.id").String())
 	<-frames
-	body := `{"model":"synthetic-model","stream":true,"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + strings.Repeat("A", payloadSize) + `"}]}]}`
+	body := `{"model":"synthetic-model","stream":true,"prompt_cache_key":"client-key","input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + strings.Repeat("A", payloadSize) + `"}]}]}`
 	const page = `{"type":"function_call_output","id":"page","name":"codex_apps_open_page","namespace":"agent","output":"{\"page_id\":null}"}`
 	if switchProfile {
 		body = strings.Replace(body, `"input":[`, `"input":[`+page+`,`, 1)

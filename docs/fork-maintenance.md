@@ -1,5 +1,11 @@
 # Fork 维护台账
 
+## 未发布：Responses 缓存诊断、上游账号亲和与历史比较（2027-01-02）
+
+- [渠道请求头覆盖](zh/guides/request-override.md#让上游在重连后识别同一会话)可选发送独立账号提示。同步时核对[原生流隔离、匿名禁用与 HTTP 回退](../internal/server/orchestrator/affinity_wire_test.go)，以及 [HTTP 客户端缺键续聊](../internal/server/api/responses_protocol_continuation_test.go)。
+- [执行诊断](zh/guides/codex-integration.md#websocket-与-http-回退)沿用派发快照的可选 JSON 字段，无数据库迁移。同步时用[恢复测试](../internal/server/api/responses_replay_test.go)与[回退测试](../internal/server/orchestrator/responses_transfer_persistence_test.go)核对最终协议和上传确认，用[摘要测试](../llm/transformer/openai/responses/cache_diagnostics_test.go)核对调用方隔离和物理握手。
+- [混合历史](../llm/transformer/openai/responses/websocket_retention.go)大项摘要保留字符串、数字词法和键序，只忽略结构空白。原有模式开关不变。[差异测试](../llm/transformer/openai/responses/websocket_mismatch_test.go)覆盖大字符串、重复键与只观察不发送增量的 shadow 模式。
+
 ## 流式交付与渠道健康判定（v1.0.0-rc1-fork.70）
 
 流式工具调用可能先读到完成帧，随后才确认已写给客户端。旧版在交付结果确定前关闭中间件，导致 HTTP 渠道被标为不稳，WebSocket 渠道还可能累计连接故障并误熔断。

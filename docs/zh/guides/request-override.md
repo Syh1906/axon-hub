@@ -20,6 +20,7 @@ AxonHub 使用 Go 模板 (Go templates) 进行动态值渲染。你可以在模�
 | `.Metadata` | 请求中传递的自定义元数据 Map。 | `{{index .Metadata "user_id"}}` |
 | `.RequestHeader` | 过滤后的客户端入站请求头。支持规范写法/小写查找，并返回第一个值。 | `{{index .RequestHeader "X-Trace-Id"}}` |
 | `.PromptCacheKey` | 入站请求中的 `prompt_cache_key`；未提供时为空字符串。 | `{{.PromptCacheKey}}` |
+| `.UpstreamAffinity` | 仅用于请求头覆盖，按调用身份和渠道隔离的稳定账号亲和提示。 | `{{.UpstreamAffinity}}` |
 
 在 JSON 中嵌入模板值时，请使用 `toJSON`，以正确转义引号等特殊字符。例如：`{"session_id":{{toJSON .PromptCacheKey}}}`。
 
@@ -351,6 +352,19 @@ AxonHub 支持以下重写操作：
   }
 ]
 ```
+
+### 让上游在重连后识别同一会话
+
+先向上游确认它在选账号时读取哪个独立请求头。以下 `X-Provider-Affinity` 只是示例，请换成上游认可的名称，在该渠道的「重写请求头」中添加：
+
+```json
+[{"op":"set","path":"X-Provider-Affinity","value":"{{.UpstreamAffinity}}"}]
+```
+
+- 需要非匿名 API Key 或已登录的用户身份。优先使用客户端的 `prompt_cache_key`，其次使用 `AH-Session-Id`。开启相应客户端的追踪后，也可从 Codex、OpenCode 或 Claude Code 的原生会话标识中提取。例如，只传 Codex 的 `Session_id` 时，需要开启 Codex 追踪。
+- 配置后，网关先移除客户端传来的同名头，再按顺序执行渠道规则。条件未命中或提示为空时，上例不会清除前面规则已写入的值。未配置时网关不添加提示，普通自定义头仍按原规则透传。不要用 `RequestHeader` 直接转发客户端声称的账号标识。
+- 原生 WS 每条流首次求值时固定来源，包括首次无值的情况。HTTP 客户端用 `previous_response_id` 续接已记录的上游 WS 时也沿用父响应的来源。新会话需要重新提供相同来源值。握手失败回退 HTTP 时仍应用渠道的请求头规则。
+- 提示不是鉴权凭据，不能保证选中同一账号。不能把 `.UpstreamAffinity` 用在请求体或直接写入 `Session_id`、`Session-Id`、`X-Session-Id`，保存时会报错。移除这条规则即可停止生成提示。
 
 ## 常见用例
 

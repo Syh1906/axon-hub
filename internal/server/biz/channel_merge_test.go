@@ -465,6 +465,29 @@ func TestValidateBodyOverrideOperations(t *testing.T) {
 	}
 }
 
+func TestValidateOverrideAffinity(t *testing.T) {
+	op := objects.OverrideOperation{Op: objects.OverrideOpSet, Path: "prompt_cache_key", Value: `{{.UpstreamAffinity}}`}
+	require.ErrorContains(t, ValidateBodyOverrideOperations([]objects.OverrideOperation{op}), ".UpstreamAffinity")
+	require.ErrorContains(t, ValidateOverrideParameters(`{"prompt_cache_key":"{{.UpstreamAffinity}}"}`), ".UpstreamAffinity")
+	for _, alias := range []string{"session_id", "SESSION-ID", "X-Session-Id"} {
+		op.Path = alias
+		for _, value := range []string{
+			`{{if .Model}}{{toJSON $.UpstreamAffinity}}{{end}}`, `{{with .}}{{.UpstreamAffinity}}{{end}}`,
+			`{{($).UpstreamAffinity}}`, `{{(.).UpstreamAffinity}}`, `{{$r := .}}{{$r.UpstreamAffinity}}`,
+			`{{define "hint"}}{{.UpstreamAffinity}}{{end}}{{template "hint" .}}`,
+		} {
+			op.Value = value
+			require.ErrorContains(t, ValidateOverrideHeaders([]objects.OverrideOperation{op}), alias, value)
+			require.ErrorContains(t, ValidateBodyOverrideOperations([]objects.OverrideOperation{op}), ".UpstreamAffinity", value)
+		}
+	}
+	for _, value := range []string{`{{.Metadata.UpstreamAffinity}}`, `{{with .Metadata}}{{.UpstreamAffinity}}{{end}}`, `{{.Model}}.UpstreamAffinity`, `{{$m := .Metadata}}{{$m.UpstreamAffinity}}`} {
+		op.Value = value
+		require.NoError(t, ValidateOverrideHeaders([]objects.OverrideOperation{op}))
+		require.NoError(t, ValidateBodyOverrideOperations([]objects.OverrideOperation{op}))
+	}
+}
+
 func TestValidateOverrideHeaders(t *testing.T) {
 	tests := []struct {
 		name        string

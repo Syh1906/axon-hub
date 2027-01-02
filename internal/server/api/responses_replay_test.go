@@ -224,7 +224,7 @@ func testResponsesWebSocketUpstreamMissingHistory(t *testing.T, rejectionStatus 
 			require.NoError(t, h.SystemService.SetRetryPolicy(ctx, policy))
 			gateway := responsesIntegrationGateway(t, db, h, project)
 			conn := responsesIntegrationDial(t, gateway)
-			first := responsesIntegrationTurn(t, conn, `{"type":"response.create","model":"synthetic-model","input":"start"}`)
+			first := responsesIntegrationTurn(t, conn, `{"type":"response.create","model":"synthetic-model","input":"start","prompt_cache_key":"private-root"}`)
 			require.Equal(t, "r1", gjson.GetBytes(first, "response.id").Str, string(first))
 			require.NotEmpty(t, frames)
 			initial := <-frames
@@ -271,6 +271,17 @@ func testResponsesWebSocketUpstreamMissingHistory(t *testing.T, rejectionStatus 
 			executions := db.RequestExecution.Query().Order(ent.Asc("id")).AllX(ctx)
 			require.GreaterOrEqual(t, len(executions), 2)
 			rejected := executions[1]
+			rootCache := executions[0].Selection.Cache
+			require.NotNil(t, rootCache)
+			require.NotEmpty(t, rootCache.InboundKey)
+			require.NotEqual(t, "private-root", rootCache.InboundKey)
+			require.Equal(t, rootCache.InboundKey, rootCache.OutboundKey)
+			require.NotEmpty(t, rootCache.Handshake)
+			require.NotEqual(t, rootCache.InboundKey, rootCache.Handshake)
+			require.Equal(t, "new", rootCache.Connection)
+			require.NotNil(t, rejected.Selection.Cache)
+			require.Equal(t, "reused", rejected.Selection.Cache.Connection)
+			require.Equal(t, rootCache.Handshake, rejected.Selection.Cache.Handshake)
 			if mode == "budget_revoked" {
 				require.NotEqual(t, "response.completed", gjson.GetBytes(event, "type").Str, string(event))
 				require.Len(t, executions, 2, "revoked execution authority must stop recovery")

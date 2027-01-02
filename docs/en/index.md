@@ -58,6 +58,7 @@ Welcome to the AxonHub documentation center! This index will help you quickly fi
 | [Independent releases and deployment](development/release.md) | Two upstream levels, version identity, GitHub releases and multi-host deployment |
 | [Entity Relationship Diagram](development/erd.md) | Database model relationship diagrams |
 | [Transformation Flow](development/transformation-flow.md) | Request/response transformation process |
+| [Responses Cache Diagnostics and Upstream Account Affinity](feats/responses-affinity.md) | [Long-Context Cache Study](surveys/responses-affinity.md) and isolation boundaries |
 | [Authz Coding Guidelines](development/authz-coding-guidelines.md) | Guidelines for writing authorization code |
 | [Usage statistics and consumption leaderboard](development/consumption-statistics.md) | CCH metric mapping, calculations, read permission and upgrade boundaries |
 | [API key and group budget proposal (Chinese)](../solutions/api-key-group-budgets.md) | Proposed, not implemented: five spending windows, resets, expiration, shared budgets and request admission |

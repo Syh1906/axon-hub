@@ -105,6 +105,10 @@ type WebSocketTimings struct {
 	PrefixOutcome    string                `json:"prefix_outcome,omitempty"`
 	MismatchAt       string                `json:"mismatch_at,omitempty"`
 	MismatchIndex    *int                  `json:"mismatch_index,omitempty"`
+	MismatchDetail   string                `json:"mismatch_detail,omitempty"`
+	SessionTag       string                `json:"session_tag,omitempty"`
+	CacheKeyTag      string                `json:"cache_key_tag,omitempty"`
+	ToolsTag         string                `json:"tools_tag,omitempty"`
 	ShadowSavedBytes int                   `json:"shadow_saved_bytes,omitempty"`
 	Dial             *WebSocketDialTiming  `json:"dial,omitempty"`
 	Write            *WebSocketWriteTiming `json:"write,omitempty"`

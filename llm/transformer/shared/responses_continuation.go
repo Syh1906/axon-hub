@@ -82,9 +82,12 @@ func (o ResponsesOrigin) SameEndpoint(other ResponsesOrigin) bool {
 type ResponsesAttempt struct {
 	// Negotiated per socket, not part of the upstream identity.
 	PeerMessageLimit atomic.Int64
-	historyConflict  bool
-	mu               sync.Mutex
-	origin           ResponsesOrigin
+	// Set before dispatch. A non-nil empty seed pins an intentionally absent
+	// affinity header just as a non-empty digest pins an existing one.
+	AffinitySeed    *string
+	historyConflict bool
+	mu              sync.Mutex
+	origin          ResponsesOrigin
 }
 
 func (a *ResponsesAttempt) Origin() ResponsesOrigin {

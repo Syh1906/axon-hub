@@ -335,6 +335,15 @@ Codex 目录只使用当前密钥可访问且允许 Responses 客户端接入的
 
 客户端和上游都使用 WebSocket 时，网关为每条流分配独立的 `Session_id`。上游握手请求中已有的 `Session-Id` 和 `X-Session-Id` 也使用该流的 ID，避免上游因会话标识冲突而拒绝请求。HTTP 客户端转接上游 WebSocket 或握手失败后回退 HTTP 时，网关保留原出站请求的会话头。
 
+上游支持独立的账号亲和头时，可以[按渠道发送稳定提示](request-override.md#让上游在重连后识别同一会话)。多条流即使提示相同也不共享续聊状态。
+
+排查缓存突降时，用 `usage_logs.execution_id` 关联 `request_executions.id`，按同一调用方、会话和模型的执行开始时间比较相邻轮次。仅当 `usage_logs.prompt_cached_tokens_reported` 为真时，才用 `prompt_tokens - prompt_cached_tokens` 计算未命中量。请直接查数据库 `request_executions.selection` JSON 列里的 `cache`，页面复制的诊断不包含它。缺少证据不代表未命中。
+
+- 仅在 `scope` 相同时比较摘要。进程重启或调用身份变化会改变范围。`in` 是入站缓存键，`out` 是确认上传的出站缓存键，`handshake` 来自实际建立 WS 连接时的会话头。`conflict` 表示多个值不同，缺省表示未观察到值，`unknown` 表示无法确定。
+- `tools` 比较工具定义的 JSON 表示。WS 取最终帧编码前的值，结构空白不同可能使摘要不同，即使编码后内容相同。传输日志 `transport.websocket` 的 `session_tag`、`cache_key_tag`、`tools_tag` 分别对应 `handshake`、`out`、`tools`。日志可包含准备发送但未确认上传的值，先按执行编号核对。
+- 对照 `connection`、`reason`、`pool_miss` 与实际协议。`mismatch_at` 和 `mismatch_index` 定位不能续接的历史项，`mismatch_detail` 区分标识、正文、工具参数等差异，`digest_only` 表示不展开大项。混合历史的大项只忽略 JSON 字符串外的结构空白，不忽略工具参数字符串中的空白。
+- 结合渠道、密钥引用、推理等级与请求间隔判断。新建连接、全量上传和缓存键改变都不能单独证明账号轮换。
+
 建连失败且尚未发送 `response.create` 时，连接错误或 `404/405/426/501/502/503/504`（以及返回 JSON 的 `200`）可回退 HTTP。已配置 HTTP 备用端点的双协议渠道也可从空正文或仅含 `Bad Request` 的握手 400 回退。鉴权、限流和普通参数错误不触发协议回退。后续独立回合按该渠道端点、凭据和模型的有效证据选择出站传输。
 
 安全回退沿用同一请求和执行记录，回退原因保留在渠道过程中；HTTP 成功后不会另记一条失败请求。请求发出后收到 `1013: no available account` 并断线，表示该次请求没有取得结果，不属于发送前的回退；这条关闭消息也不能证明渠道不支持 WS，因此不会据此永久关闭渠道的 WS 配置。客户端另行发起的新请求仍有独立记录。

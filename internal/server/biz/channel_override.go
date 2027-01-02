@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+	"text/template/parse"
 
 	"github.com/samber/lo"
 
@@ -149,6 +150,155 @@ func NormalizeOverrideParameters(params string) string {
 	return params
 }
 
+// A metadata key or literal named UpstreamAffinity is not the header hint.
+// Inspect the syntax without executing any request-dependent template functions.
+func UsesUpstreamAffinity(value string) bool {
+	if !strings.Contains(value, ".UpstreamAffinity") || !strings.Contains(value, "{{") {
+		return false
+	}
+	if value == "{{.UpstreamAffinity}}" {
+		return true
+	}
+	t := parse.New("override")
+	t.Mode = parse.SkipFuncCheck
+	trees := make(map[string]*parse.Tree)
+	if _, err := t.Parse(value, "", "", trees); err != nil {
+		return false // The normal renderer owns invalid template reporting.
+	}
+	return affinityScope{dot: true, trees: trees}.reads(t.Root)
+}
+
+// Only root references denote the hint. In particular, with .Metadata
+// changes dot but not $, and a named template receives its own root.
+type affinityScope struct {
+	dot     bool
+	aliases []affinityAlias
+	trees   map[string]*parse.Tree
+}
+
+type affinityAlias struct {
+	name string
+	root bool
+}
+
+func (s affinityScope) isRootAlias(name string) bool {
+	for i := len(s.aliases) - 1; i >= 0; i-- {
+		if alias := s.aliases[i]; alias.name == name {
+			return alias.root
+		}
+	}
+	return name == "$"
+}
+
+func (s *affinityScope) declare(pipe *parse.PipeNode) {
+	if len(pipe.Decl) == 1 {
+		s.aliases = append(s.aliases, affinityAlias{pipe.Decl[0].Ident[0], s.root(pipe)})
+	}
+}
+
+func (s affinityScope) root(node parse.Node) bool {
+	switch n := node.(type) {
+	case *parse.DotNode:
+		return s.dot
+	case *parse.VariableNode:
+		return len(n.Ident) == 1 && s.isRootAlias(n.Ident[0])
+	case *parse.PipeNode:
+		if n == nil {
+			return false
+		}
+		// A non-empty result of and is always its last argument. For a
+		// chained command that argument is the preceding pipeline result.
+		for i := len(n.Cmds) - 1; i >= 0; i-- {
+			args := n.Cmds[i].Args
+			if i == 0 && len(args) == 1 {
+				return s.root(args[0])
+			}
+			if fn, ok := args[0].(*parse.IdentifierNode); !ok || fn.Ident != "and" {
+				return false
+			}
+			if i == 0 {
+				return s.root(args[len(args)-1])
+			}
+		}
+	}
+	return false
+}
+
+func (s affinityScope) reads(node parse.Node) bool {
+	switch n := node.(type) {
+	case *parse.FieldNode:
+		return s.dot && n.Ident[0] == "UpstreamAffinity"
+	case *parse.VariableNode:
+		return len(n.Ident) > 1 && s.isRootAlias(n.Ident[0]) && n.Ident[1] == "UpstreamAffinity"
+	case *parse.ChainNode:
+		return s.reads(n.Node) || s.root(n.Node) && n.Field[0] == "UpstreamAffinity"
+	case *parse.ListNode:
+		if n == nil {
+			return false
+		}
+		for _, child := range n.Nodes {
+			if s.reads(child) {
+				return true
+			}
+			if action, ok := child.(*parse.ActionNode); ok {
+				s.declare(action.Pipe)
+			}
+		}
+	case *parse.ActionNode:
+		return s.reads(n.Pipe)
+	case *parse.PipeNode:
+		if n != nil {
+			for _, cmd := range n.Cmds {
+				for _, arg := range cmd.Args {
+					if s.reads(arg) {
+						return true
+					}
+				}
+			}
+		}
+	case *parse.IfNode:
+		return s.branch(n.BranchNode, s.dot)
+	case *parse.WithNode:
+		return s.branch(n.BranchNode, s.root(n.Pipe))
+	case *parse.RangeNode:
+		return s.branch(n.BranchNode, false)
+	case *parse.TemplateNode:
+		if s.reads(n.Pipe) {
+			return true
+		}
+		if t := s.trees[n.Name]; t != nil && s.root(n.Pipe) {
+			delete(s.trees, n.Name) // Only inspect each root invocation once, including recursion.
+			return affinityScope{dot: true, trees: s.trees}.reads(t.Root)
+		}
+	}
+	return false
+}
+
+func (s affinityScope) branch(n parse.BranchNode, dot bool) bool {
+	if s.reads(n.Pipe) {
+		return true
+	}
+	s.declare(n.Pipe)
+	body := s
+	body.dot = dot
+	return body.reads(n.List) || s.reads(n.ElseList)
+}
+
+func IsResponsesSessionHeader(name string) bool {
+	switch http.CanonicalHeaderKey(name) {
+	case "Session_id", "Session-Id", "X-Session-Id":
+		return true
+	}
+	return false
+}
+
+func validateBodyAffinity(op objects.OverrideOperation) error {
+	if UsesUpstreamAffinity(op.Value) || UsesUpstreamAffinity(op.Condition) {
+		return fmt.Errorf(".UpstreamAffinity is only available in header overrides, not body operation %q", op.Op)
+	}
+	return nil
+}
+
 // ValidateOverrideParameters checks that params is valid JSON (object or array)
 // and that it does not contain the "stream" field (frontend parity).
 func ValidateOverrideParameters(params string) error {
@@ -163,6 +313,9 @@ func ValidateOverrideParameters(params string) error {
 	}
 
 	for _, op := range ops {
+		if err := validateBodyAffinity(op); err != nil {
+			return err
+		}
 		if (op.Op == objects.OverrideOpSet || op.Op == objects.OverrideOpSetIfAbsent) && strings.EqualFold(op.Path, "stream") {
 			return fmt.Errorf("override parameters cannot contain the field \"stream\"")
 		}
@@ -180,6 +333,9 @@ func ValidateOverrideParameters(params string) error {
 // - set/set_if_absent/array_*: cannot target the "stream" field.
 func ValidateBodyOverrideOperations(ops []objects.OverrideOperation) error {
 	for i, op := range ops {
+		if err := validateBodyAffinity(op); err != nil {
+			return err
+		}
 		switch op.Op {
 		case objects.OverrideOpSet, objects.OverrideOpSetIfAbsent:
 			if strings.TrimSpace(op.Path) == "" {
@@ -244,6 +400,9 @@ func ValidateOverrideHeaders(ops []objects.OverrideOperation) error {
 		case objects.OverrideOpSet:
 			if strings.TrimSpace(op.Path) == "" {
 				return fmt.Errorf("header operation at index %d (set) has an empty path", i)
+			}
+			if IsResponsesSessionHeader(op.Path) && UsesUpstreamAffinity(op.Value) {
+				return fmt.Errorf("header operation at index %d: use a separate header for .UpstreamAffinity, not %q", i, op.Path)
 			}
 		case objects.OverrideOpDelete:
 			if strings.TrimSpace(op.Path) == "" {

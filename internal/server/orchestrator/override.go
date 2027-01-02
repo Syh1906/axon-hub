@@ -3,6 +3,8 @@ package orchestrator
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"mime"
@@ -18,9 +20,12 @@ import (
 
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/objects"
+	"github.com/looplj/axonhub/internal/pkg/clientsession"
+	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/pipeline"
+	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
 // RenderContext is the context used for rendering override templates.
@@ -100,7 +105,7 @@ func buildRenderContext(llmReq *llm.Request, requestModel string) RenderContext 
 }
 
 // renderTemplate renders a Go template string against RenderContext. Returns the original value on error.
-func renderTemplate(ctx context.Context, value string, renderCtx RenderContext) string {
+func renderTemplate(ctx context.Context, value string, renderCtx any) string {
 	if !strings.Contains(value, "{{") || !strings.Contains(value, "}}") {
 		return value
 	}
@@ -148,7 +153,7 @@ func renderOverrideValue(ctx context.Context, value string, renderCtx RenderCont
 
 // evaluateCondition renders the condition template and returns true
 // if the result (trimmed) equals "true". Empty condition means always execute.
-func evaluateCondition(ctx context.Context, condition string, renderCtx RenderContext) bool {
+func evaluateCondition(ctx context.Context, condition string, renderCtx any) bool {
 	if condition == "" {
 		return true
 	}
@@ -753,49 +758,152 @@ func applyBodyArrayRemove(body []byte, op objects.OverrideOperation) ([]byte, er
 	return sjson.SetBytes(body, op.Path, kept)
 }
 
+// The template engine calls this method only when a branch actually reads
+// the hint. An unrelated model condition must not bind the lane's first seed.
+type headerRenderContext struct {
+	RenderContext
+	resolve func() string
+	hint    string
+	read    bool
+	// Track the source, not the rendered string: templates can shorten or format the digest.
+	affinityHeaders map[string]bool
+	// For a dynamic template, the receiver may be metadata or the root.
+	// Only the original prefix is inherited; copy/rename can append values.
+	inherited map[string]int
+}
+
+func (r *headerRenderContext) discardInherited(headers http.Header, path string) {
+	if n := r.inherited[path]; n > 0 {
+		if values := headers[path]; len(values) > n {
+			headers[path] = values[n:]
+		} else {
+			delete(headers, path)
+		}
+		delete(r.inherited, path)
+	}
+}
+
+func (r *headerRenderContext) UpstreamAffinity() string {
+	r.read = true
+	if r.resolve != nil {
+		r.hint = r.resolve()
+		r.resolve = nil
+	}
+	return r.hint
+}
+
+// Preserve the original root value for existing templates such as {{toJSON .}}.
+func (r *headerRenderContext) data(value string) any {
+	if strings.Contains(value, ".UpstreamAffinity") {
+		return r
+	}
+	return r.RenderContext
+}
+
 func applyOverrideOperationToHeaders(
 	ctx context.Context,
 	headers http.Header,
 	op objects.OverrideOperation,
-	renderCtx RenderContext,
+	renderCtx *headerRenderContext,
 ) {
-	if !evaluateCondition(ctx, op.Condition, renderCtx) {
+	renderCtx.read = false
+	if !evaluateCondition(ctx, op.Condition, renderCtx.data(op.Condition)) {
+		if op.Op == objects.OverrideOpSet && renderCtx.read && renderCtx.hint == "" && strings.Contains(op.Value, ".UpstreamAffinity") {
+			renderCtx.discardInherited(headers, http.CanonicalHeaderKey(op.Path))
+		}
 		return
 	}
 
 	switch op.Op {
 	case objects.OverrideOpSet:
-		renderedValue := renderTemplate(ctx, op.Value, renderCtx)
-		// For backward compatibility, we still support "__AXONHUB_CLEAR__" to clear the header.
-		if renderedValue == "__AXONHUB_CLEAR__" {
-			headers.Del(op.Path)
+		path := http.CanonicalHeaderKey(op.Path)
+		if biz.IsResponsesSessionHeader(path) && biz.UsesUpstreamAffinity(op.Value) {
 			return
 		}
-
-		headers.Set(op.Path, renderedValue)
+		renderCtx.read = false
+		value := renderTemplate(ctx, op.Value, renderCtx.data(op.Value))
+		// A conditional value can render empty without evaluating the hint.
+		emptyHint := value == "" && (renderCtx.read || biz.UsesUpstreamAffinity(op.Value))
+		if emptyHint || renderCtx.read && biz.IsResponsesSessionHeader(path) {
+			renderCtx.discardInherited(headers, path)
+			return
+		}
+		delete(renderCtx.inherited, path)
+		if value == biz.ClearHeaderDirective {
+			headers.Del(path)
+			delete(renderCtx.affinityHeaders, path)
+			return
+		}
+		headers.Set(path, value)
+		if renderCtx.read {
+			if renderCtx.affinityHeaders == nil {
+				renderCtx.affinityHeaders = make(map[string]bool)
+			}
+			renderCtx.affinityHeaders[path] = true
+		} else {
+			delete(renderCtx.affinityHeaders, path)
+		}
 	case objects.OverrideOpDelete:
-		headers.Del(op.Path)
-	case objects.OverrideOpRename:
-		values := headers.Values(op.From)
-		if len(values) == 0 {
+		path := http.CanonicalHeaderKey(op.Path)
+		headers.Del(path)
+		delete(renderCtx.inherited, path)
+		delete(renderCtx.affinityHeaders, path)
+	case objects.OverrideOpRename, objects.OverrideOpCopy:
+		from, to := http.CanonicalHeaderKey(op.From), http.CanonicalHeaderKey(op.To)
+		values := headers.Values(from)
+		affinity := renderCtx.affinityHeaders[from]
+		if len(values) == 0 || affinity && biz.IsResponsesSessionHeader(to) {
 			return
 		}
-
-		headers.Del(op.From)
-
-		for _, v := range values {
-			headers.Add(op.To, v)
+		if op.Op == objects.OverrideOpRename {
+			headers.Del(from)
+			delete(renderCtx.inherited, from)
+			delete(renderCtx.affinityHeaders, from)
 		}
-	case objects.OverrideOpCopy:
-		values := headers.Values(op.From)
 		for _, v := range values {
-			headers.Add(op.To, v)
+			headers.Add(to, v)
+		}
+		if affinity {
+			renderCtx.affinityHeaders[to] = true
 		}
 	default:
 		log.Warn(ctx, "unknown header override operation",
 			log.String("op", op.Op),
 		)
 	}
+}
+
+// Use only client identities, never a gateway-generated trace or stream ID.
+// The lane holds a bounded digest, not a reference to a potentially large key.
+func upstreamAffinity(ctx context.Context, channelID int, key string) string {
+	scope := biz.PeerDictionaryScope(ctx)
+	if scope == "" || channelID <= 0 {
+		return ""
+	}
+	var seed string
+	attempt := shared.GetResponsesAttempt(ctx)
+	if attempt != nil && attempt.AffinitySeed != nil {
+		seed = *attempt.AffinitySeed
+	} else {
+		if strings.TrimSpace(key) == "" {
+			key = clientsession.FromContext(ctx)
+		}
+		if key != "" {
+			digest := sha256.Sum256([]byte(key))
+			seed = string(digest[:])
+		}
+		if lane := shared.GetResponsesLane(ctx); lane != nil {
+			seed = lane.BindAffinitySeed(seed)
+		}
+		if attempt != nil {
+			attempt.AffinitySeed = new(seed)
+		}
+	}
+	if seed == "" {
+		return ""
+	}
+	digest := sha256.Sum256(fmt.Appendf(nil, "axon-affinity-v1\x00%d\x00%s\x00%s", channelID, scope, seed))
+	return hex.EncodeToString(digest[:16])
 }
 
 // applyOverrideRequestHeaders creates a middleware that applies channel override headers.
@@ -815,9 +923,31 @@ func applyOverrideRequestHeaders(outbound *PersistentOutboundTransformer) pipeli
 			request.Headers = make(http.Header)
 		}
 
-		llmReq := outbound.state.LlmRequest
-		renderCtx := buildRenderContext(llmReq, outbound.state.OriginalModel)
-
+		base := buildRenderContext(outbound.state.LlmRequest, outbound.state.OriginalModel)
+		renderCtx := &headerRenderContext{RenderContext: base, resolve: func() string {
+			return upstreamAffinity(ctx, channel.ID, base.PromptCacheKey)
+		}}
+		// Strip inherited values once, before ordered channel rules. A false
+		// condition must never undo a preceding default or model-specific set.
+		for _, op := range overrideHeaders {
+			if op.Op != objects.OverrideOpSet || !strings.Contains(op.Value, ".UpstreamAffinity") {
+				continue
+			}
+			path := http.CanonicalHeaderKey(op.Path)
+			n := len(request.Headers[path])
+			if n == 0 || biz.IsResponsesSessionHeader(path) {
+				continue
+			}
+			if biz.UsesUpstreamAffinity(op.Value) {
+				delete(request.Headers, path)
+				delete(renderCtx.inherited, path)
+				continue
+			}
+			if renderCtx.inherited == nil {
+				renderCtx.inherited = make(map[string]int)
+			}
+			renderCtx.inherited[path] = n
+		}
 		for _, op := range overrideHeaders {
 			applyOverrideOperationToHeaders(ctx, request.Headers, op, renderCtx)
 		}

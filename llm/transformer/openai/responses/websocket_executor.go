@@ -483,6 +483,9 @@ func (e *WebSocketExecutor) acquireAndWrite(ctx context.Context, request *httpcl
 		if request.ResponsesWebSocket != nil {
 			lease.optimizeBeforeWrite = request.ResponsesWebSocket.OptimizeBeforeWrite
 		}
+		if request.TransportTrace != nil {
+			recordCacheHandshake(ctx, timing, lease.pooled, headers, payload)
+		}
 		_, err = lease.write(ctx, payload, request.OnReplayUnsafe, timing)
 		if err != nil {
 			if errors.Is(err, httpclient.ErrWebSocketMessageTooLarge) && !errors.Is(err, httpclient.ErrRequestMayHaveExecuted) {
@@ -566,6 +569,7 @@ type webSocketPoolKey struct {
 
 type pooledWebSocketConn struct {
 	firstHeaders        http.Header // delivered once, under the inFlight lease
+	sessionTag          string      // immutable evidence from the physical handshake, not the current turn
 	billingTierAck      bool
 	independentRequests bool
 	peerMessageLimit    int64
@@ -616,34 +620,34 @@ const (
 )
 
 type webSocketLease struct {
-	trace             *httpclient.TransportTrace
-	conn              *websocket.Conn
-	owner             *WebSocketExecutor
-	pooled            *pooledWebSocketConn
-	reused            bool
-	poolBypass        string
-	poolMiss          string
-	headerDiff        string
-	peerMessageLimit  int64
+	trace               *httpclient.TransportTrace
+	conn                *websocket.Conn
+	owner               *WebSocketExecutor
+	pooled              *pooledWebSocketConn
+	reused              bool
+	poolBypass          string
+	poolMiss            string
+	headerDiff          string
+	peerMessageLimit    int64
 	nextFullInput       []json.RawMessage
 	nextEvidence        *webSocketHistoryEvidence
 	historyLostReason   string
 	largeHistoryMode    httpclient.ResponsesWSLargeHistoryMode
 	optimizeBeforeWrite func(context.Context, []byte) []byte
 	once                sync.Once
-	generation        uint64
-	native            bool
-	frames            chan pooledWebSocketFrame
-	progressMu        sync.Mutex // Order upload and peer progress without holding the pool lock.
-	progress          func(httpclient.TransportPhase, time.Time)
-	namedStream       bool
-	uploaded          bool
-	uploadFinalizing  bool
-	pendingProgress   webSocketPendingProgress
-	pendingProgressAt time.Time
-	receivedFrame     bool
-	heartbeatScope    string
-	deadline          time.Time
+	generation          uint64
+	native              bool
+	frames              chan pooledWebSocketFrame
+	progressMu          sync.Mutex // Order upload and peer progress without holding the pool lock.
+	progress            func(httpclient.TransportPhase, time.Time)
+	namedStream         bool
+	uploaded            bool
+	uploadFinalizing    bool
+	pendingProgress     webSocketPendingProgress
+	pendingProgressAt   time.Time
+	receivedFrame       bool
+	heartbeatScope      string
+	deadline            time.Time
 }
 
 func (e *WebSocketExecutor) acquirePreparedLease(ctx context.Context, request *httpclient.Request, wsURL string, headers http.Header, payload webSocketCreatePayload, timing *httpclient.WebSocketTimings) (*webSocketLease, error) {
@@ -900,6 +904,7 @@ func (e *WebSocketExecutor) dialPooled(ctx context.Context, request *httpclient.
 
 	pc := &pooledWebSocketConn{
 		firstHeaders:        handshake,
+		sessionTag:          handshakeSessionTag(ctx, headers),
 		connectionID:        negotiatedConnectionID(headers, handshake),
 		peerMessageLimit:    peerMessageLimit(handshake),
 		billingTierAck:      handshake.Get(httpclient.BillingTierAckHeader) == "1",
@@ -1728,9 +1733,9 @@ func (lease *webSocketLease) independentRequest(reason string) (string, error) {
 	return reason, nil
 }
 
-func recordTimingPrefix(timing *httpclient.WebSocketTimings, mode, outcome, mismatchAt string, mismatchIdx int, savedBytes int) {
+func recordTimingPrefix(timing *httpclient.WebSocketTimings, mode, outcome, mismatchAt string, mismatchIdx int, savedBytes int) bool {
 	if timing == nil || timing.PrefixOutcome != "" {
-		return
+		return false
 	}
 	timing.PrefixMode = mode
 	timing.PrefixOutcome = outcome
@@ -1741,6 +1746,7 @@ func recordTimingPrefix(timing *httpclient.WebSocketTimings, mode, outcome, mism
 	if savedBytes > 0 {
 		timing.ShadowSavedBytes = savedBytes
 	}
+	return true
 }
 
 func prepareWebSocketPayloadForLease(payload webSocketCreatePayload, lease *webSocketLease, skipPrefixMatch bool) (string, error) {
@@ -1849,7 +1855,10 @@ func prepareWebSocketPayloadForLeaseWithTiming(payload webSocketCreatePayload, l
 			if lease.owner != nil {
 				lease.owner.counters.prefixMismatch.Add(1)
 			}
-			recordTimingPrefix(timing, "raw", "mismatch", mismatchAt, mismatchIdx, 0)
+			if recordTimingPrefix(timing, "raw", "mismatch", mismatchAt, mismatchIdx, 0) &&
+				mismatchIdx >= 0 && mismatchIdx < len(previousInput) && mismatchIdx < len(fullInput) {
+				timing.MismatchDetail = historyMismatchDetail(previousInput[mismatchIdx], fullInput[mismatchIdx])
+			}
 			return lease.independentRequest("history_changed")
 		case suffixStartsWithResponseOutput(suffix):
 			ensureNextEvidence()
@@ -1903,7 +1912,10 @@ func prepareWebSocketPayloadForLeaseWithTiming(payload webSocketCreatePayload, l
 		if lease.owner != nil {
 			lease.owner.counters.prefixMismatch.Add(1)
 		}
-		recordTimingPrefix(timing, modeLabel, "mismatch", mismatchAt, mismatchIdx, 0)
+		if recordTimingPrefix(timing, modeLabel, "mismatch", mismatchAt, mismatchIdx, 0) &&
+			mismatchIdx >= 0 && mismatchIdx < len(previousEvidence.items) && mismatchIdx < len(fullInput) {
+			timing.MismatchDetail = historyMismatchDetail(previousEvidence.items[mismatchIdx].raw, fullInput[mismatchIdx])
+		}
 		return lease.independentRequest("history_changed")
 	case suffixStartsWithResponseOutput(suffix):
 		if lease.nextEvidence == nil {
